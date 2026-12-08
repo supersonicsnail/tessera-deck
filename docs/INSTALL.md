@@ -6,7 +6,7 @@
 > This page is written for the main board: the **GUITION 7-inch IPS display dev board** (ESP32-P4 + ESP32-C6, 1024 × 600
 > capacitive touch screen), bought from [this AliExpress listing](https://www.aliexpress.com/item/1005010022828767.html).
 > The firmware runs on Espressif's ESP32-P4 Function EV Board support package, and the pin setup and screen layout
-> are written for this kit. Five more boards have firmware in the releases: the Elecrow CrowPanel Advance 7.0 ([CrowPanel Advance 7.0](CROWPANEL.md)) and, as an experiment, four ESP32-S3 boards ([ESP32-S3 boards](S3.md)). Those pages say what differs from the steps here. Any other board or display needs a port.
+> are written for this kit. More boards have firmware in the releases: the Elecrow CrowPanel Advance 7.0 ([CrowPanel Advance 7.0](CROWPANEL.md)), the Waveshare ESP32-P4-WIFI6-DB with the 10.1" screen ([Waveshare 10.1"](WS10.md), not tested on hardware yet) and, as an experiment, four ESP32-S3 boards ([ESP32-S3 boards](S3.md)). Those pages say what differs from the steps here. Any other board or display needs a port.
 
 <p align="center">
   <img src="images/board.jpg" alt="The GUITION 7-inch ESP32-P4 display dev board Tessera is made for" width="420"><br>
