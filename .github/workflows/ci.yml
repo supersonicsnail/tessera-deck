@@ -175,6 +175,9 @@ jobs:
           build/native/test_ui build/native/out
           TESSERA_SCREEN=800x480 build/native/test_ui build/native/out-800x480  # the small layout, as ui_init picks it for 800 x 480 screens
           TESSERA_SCREEN=1280x800 build/native/test_ui build/native/out-1280x800  # the large layout, for the 10.1" 1280 x 800 screen
+          # The 10.1" panel is 800 x 1280 portrait, turned to landscape on tessera-p4-ws10: every tap goes in as a raw panel point
+          TESSERA_SCREEN=1280x800 TESSERA_ROTATION=90 build/native/test_ui build/native/out-1280x800-r90
+          TESSERA_SCREEN=1280x800 TESSERA_ROTATION=270 build/native/test_ui build/native/out-1280x800-r270
       - name: Image cache benchmark
         if: needs.changes.outputs.firmware == 'true'
         shell: bash
@@ -201,6 +204,7 @@ jobs:
           - {board: tessera-s3-crowpanel7, target: esp32s3, defaults: boards/tessera-s3-crowpanel7.defaults}
           - {board: tessera-p4-crowpanel7, target: esp32p4, defaults: boards/crowpanel-p4-7.defaults}
           - {board: tessera-p4-v3, target: esp32p4, defaults: boards/tessera-p4-v3.defaults}
+          - {board: tessera-p4-ws10, target: esp32p4, defaults: boards/tessera-p4-ws10.defaults}  # compile only: not yet run on hardware
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.changes.outputs.firmware == 'true'

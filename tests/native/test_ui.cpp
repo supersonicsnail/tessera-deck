@@ -43,7 +43,16 @@ static std::filesystem::path output;
 static void save(const char* name){lv_refr_now(nullptr);std::ofstream out(output/name,std::ios::binary);out<<"P6\n"<<width<<" "<<height<<"\n255\n";assert(flushes);assert(*std::max_element(pixels.begin(),pixels.end())>128);for(size_t i=0;i<pixels.size();i+=3){out.put(pixels[i+2]);out.put(pixels[i+1]);out.put(pixels[i]);}}
 static void capture(const char* name){for(int i=0;i<6;++i)step();save(name);}
 static bool touching=false;static lv_point_t touch_at{};
-static void touch_read(lv_indev_t*,lv_indev_data_t* data){data->point=touch_at;data->state=touching?LV_INDEV_STATE_PRESSED:LV_INDEV_STATE_RELEASED;}
+/* TESSERA_ROTATION=90 or 270: the screen is a portrait panel (the Waveshare 10.1", 800 x 1280) run as landscape, as on
+ * tessera-p4-ws10. The touch controller then reports panel coordinates. A point the UI drew at (x, y) is on the panel
+ * where esp_lvgl_port's PPA path puts it (lcd_ppa.c: 90 -> (y, W-1-x), 270 -> (H-1-y, x)); LVGL must turn the touch
+ * there back into (x, y), so every tap below goes in as the raw panel point. */
+static int rotation=0;
+static lv_point_t panel_point(lv_point_t p){
+    if(rotation==90)return {p.y,width-1-p.x};
+    if(rotation==270)return {height-1-p.y,p.x};
+    return p;}
+static void touch_read(lv_indev_t*,lv_indev_data_t* data){data->point=panel_point(touch_at);data->state=touching?LV_INDEV_STATE_PRESSED:LV_INDEV_STATE_RELEASED;}
 static void tap(int x,int y){touch_at={x,y};touching=true;updates();touching=false;updates();}
 /* Keeps a finger down for about `ms` and lifts it. */
 static void hold(int x,int y,uint32_t ms){touch_at={x,y};touching=true;for(uint32_t t=0;t<ms;t+=40)step();touching=false;updates();}
@@ -807,8 +816,13 @@ int main(int argc,char** argv){
     alignas(64)static uint32_t buffer[1280*800];
     if(const char* size=getenv("TESSERA_SCREEN"))
         if(sscanf(size,"%dx%d",&width,&height)!=2||width<320||height<240||width*height>1280*800){fprintf(stderr,"TESSERA_SCREEN must be WxH, at most 1280x800 pixels\n");return 2;}
+    if(const char* turn=getenv("TESSERA_ROTATION")){rotation=atoi(turn);if(rotation!=0&&rotation!=90&&rotation!=270){fprintf(stderr,"TESSERA_ROTATION must be 0, 90 or 270\n");return 2;}}
     set_layout();
-    lv_init();lv_tick_set_cb(millis);pixels.resize(static_cast<size_t>(width)*height*3);auto* display=lv_display_create(width,height);
+    lv_init();lv_tick_set_cb(millis);pixels.resize(static_cast<size_t>(width)*height*3);
+    /* A rotated screen is created as the portrait panel and turned, as main.cpp does on tessera-p4-ws10. */
+    auto* display=rotation?lv_display_create(height,width):lv_display_create(width,height);
+    if(rotation){lv_display_set_rotation(display,rotation==90?LV_DISPLAY_ROTATION_90:LV_DISPLAY_ROTATION_270);
+        assert(lv_display_get_horizontal_resolution(display)==width&&lv_display_get_vertical_resolution(display)==height);}
     lv_display_set_color_format(display,LV_COLOR_FORMAT_XRGB8888);
     lv_display_set_buffers(display,buffer,nullptr,static_cast<uint32_t>(width*height*4),LV_DISPLAY_RENDER_MODE_FULL);lv_display_set_flush_cb(display,flush);lv_tick_inc(tick);deck_model_init();
     auto* touch=lv_indev_create();lv_indev_set_type(touch,LV_INDEV_TYPE_POINTER);lv_indev_set_read_cb(touch,touch_read);deck_model_note_host();

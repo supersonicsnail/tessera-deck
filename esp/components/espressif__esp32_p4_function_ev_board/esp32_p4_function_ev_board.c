@@ -23,7 +23,9 @@
 #include "sd_pwr_ctrl_by_on_chip_ldo.h"
 
 
-#if CONFIG_BSP_LCD_TYPE_1024_600
+#if CONFIG_TESSERA_BOARD_P4_WS10
+#include "esp_lcd_jd9365.h"
+#elif CONFIG_BSP_LCD_TYPE_1024_600
 #include "esp_lcd_ek79007.h"
 #include "esp_lcd_jd9165.h"
 #elif CONFIG_BSP_LCD_TYPE_HDMI
@@ -427,6 +429,57 @@ esp_codec_dev_handle_t bsp_audio_codec_microphone_init(void)
     return esp_codec_dev_new(&codec_es8311_dev_cfg);
 }
 
+#if CONFIG_TESSERA_BOARD_P4_WS10
+/* The 10.1-DSI-TOUCH-A has no backlight pin: the screen's own MCU at I2C 0x45 takes the level in register 0x96,
+ * 0 to 255, as in Waveshare's ESP32-P4-WIFI6-DB BSP. */
+static i2c_master_dev_handle_t lcd_backlight_handle = NULL;
+
+static esp_err_t bsp_backlight_write(uint8_t level)
+{
+    const uint8_t data[2] = {BSP_LCD_BACKLIGHT_BRIGHTNESS_REG, level};
+    return i2c_master_transmit(lcd_backlight_handle, data, sizeof(data), 100);
+}
+
+esp_err_t bsp_display_brightness_init(void)
+{
+    if (lcd_backlight_handle) {
+        return ESP_OK;
+    }
+    /* Not the abort macros: a screen whose MCU does not answer must not restart the panel in a loop. */
+    ESP_RETURN_ON_ERROR(bsp_i2c_init(), TAG, "I2C init failed");
+    const i2c_device_config_t backlight_config = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = BSP_LCD_BACKLIGHT_I2C_ADDRESS,
+        .scl_speed_hz = CONFIG_BSP_I2C_CLK_SPEED_HZ,
+    };
+    ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(i2c_handle, &backlight_config, &lcd_backlight_handle), TAG,
+                        "Backlight controller not added");
+    return ESP_OK;
+}
+
+esp_err_t bsp_display_brightness_deinit(void)
+{
+    if (lcd_backlight_handle) {
+        (void)bsp_backlight_write(0);
+        ESP_RETURN_ON_ERROR(i2c_master_bus_rm_device(lcd_backlight_handle), TAG, "Backlight controller not removed");
+        lcd_backlight_handle = NULL;
+    }
+    return ESP_OK;
+}
+
+esp_err_t bsp_display_brightness_set(int brightness_percent)
+{
+    if (brightness_percent > 100) {
+        brightness_percent = 100;
+    }
+    if (brightness_percent < 0) {
+        brightness_percent = 0;
+    }
+    ESP_RETURN_ON_ERROR(bsp_display_brightness_init(), TAG, "Backlight controller not ready");
+    ESP_LOGI(TAG, "Setting LCD backlight: %d%%", brightness_percent);
+    return bsp_backlight_write((uint8_t)(255U * (uint32_t)brightness_percent / 100U));
+}
+#else
 // Bit number used to represent command and parameter
 #define LCD_LEDC_CH            CONFIG_BSP_DISPLAY_BRIGHTNESS_LEDC_CH
 
@@ -493,6 +546,7 @@ esp_err_t bsp_display_brightness_set(int brightness_percent)
     BSP_ERROR_CHECK_RETURN_ERR(ledc_update_duty(LEDC_LOW_SPEED_MODE, LCD_LEDC_CH));
     return ESP_OK;
 }
+#endif  /* CONFIG_TESSERA_BOARD_P4_WS10 */
 
 esp_err_t bsp_display_backlight_off(void)
 {
@@ -621,7 +675,7 @@ static const jd9165_lcd_init_cmd_t lcd_cmd[] = {
     {0x11, (uint8_t[]){0x00}, 1, 120},
     {0x29, (uint8_t[]){0x00}, 1, 20},
 };
-#elif !CONFIG_TESSERA_BOARD_P4_CROWPANEL7  /* the CrowPanel panel (EK79007) needs no init table */
+#elif !CONFIG_TESSERA_BOARD_P4_CROWPANEL7 && !CONFIG_TESSERA_BOARD_P4_WS10  /* EK79007 and JD9365 use the driver's table */
 static const jd9165_lcd_init_cmd_t lcd_cmd[] = {
 
     {0x30, (uint8_t[]){0x00}, 1, 0},
@@ -702,7 +756,11 @@ esp_err_t bsp_display_new_with_handles(const bsp_display_config_t *config, bsp_l
         .num_data_lanes = BSP_LCD_MIPI_DSI_LANE_NUM,
         /* phy_clk_src left at 0: IDF then picks PLL_F20M on v1.x chips and XTAL on v3.x. The old
          * MIPI_DSI_PHY_CLK_SRC_DEFAULT is always PLL_F20M, and the v3.x HAL aborts on it (#21). */
+#if CONFIG_TESSERA_BOARD_P4_WS10
+        .lane_bit_rate_mbps = BSP_LCD_MIPI_DSI_LANE_BITRATE_MBPS,  /* 1500, Waveshare's rate for this screen */
+#else
         .lane_bit_rate_mbps = 750,
+#endif
     };
     esp_err_t bus_err = esp_lcd_new_dsi_bus(&bus_config, &mipi_dsi_bus);
     if (bus_err != ESP_OK) {
@@ -766,6 +824,44 @@ esp_err_t bsp_display_new_with_handles(const bsp_display_config_t *config, bsp_l
     ESP_GOTO_ON_ERROR(esp_lcd_dpi_panel_enable_dma2d(disp_panel), err, TAG, "LCD DMA2D init failed");
     /* No esp_lcd_panel_disp_on_off here: the EK79007 driver does not support it and returns ESP_ERR_NOT_SUPPORTED.
      * Its init ends with Sleep Out and the panel shows video without Display On, as in Elecrow's code. */
+#elif CONFIG_TESSERA_BOARD_P4_WS10
+    /* Waveshare 10.1-DSI-TOUCH-A: JD9365 through waveshare/esp_lcd_jd9365 with the driver's own init table (the one
+     * Waveshare's BSP uses for this screen), 2 lanes, 80 MHz pixel clock, 800 x 1280 at 60 Hz. The driver powers the
+     * panel up through the screen's MCU at I2C 0x45 on port 1, GPIO7/8: it reuses the bus opened here, so open it
+     * first. It also turns DMA2D on itself (IDF 6) and leaves the backlight at full, so it is switched off again
+     * below until the first frame is drawn. */
+    ESP_GOTO_ON_ERROR(bsp_i2c_init(), err, TAG, "I2C init failed");
+    ESP_LOGI(TAG, "Install JD9365 LCD control panel (Waveshare 10.1-DSI-TOUCH-A)");
+#if CONFIG_BSP_LCD_COLOR_FORMAT_RGB888
+    esp_lcd_dpi_panel_config_t dpi_config = JD9365_800_1280_PANEL_60HZ_DPI_CONFIG(LCD_COLOR_FMT_RGB888);
+#else
+    esp_lcd_dpi_panel_config_t dpi_config = JD9365_800_1280_PANEL_60HZ_DPI_CONFIG(LCD_COLOR_FMT_RGB565);
+#endif
+    dpi_config.num_fbs = CONFIG_BSP_LCD_DPI_BUFFER_NUMS;
+    jd9365_vendor_config_t vendor_config = {
+        .mipi_config = {
+            .dsi_bus = mipi_dsi_bus,
+            .dpi_config = &dpi_config,
+            .lane_num = BSP_LCD_MIPI_DSI_LANE_NUM,
+        },
+    };
+    esp_lcd_panel_dev_config_t lcd_dev_config = {
+        .bits_per_pixel = 16,
+        .rgb_ele_order = BSP_LCD_COLOR_SPACE,
+        .reset_gpio_num = BSP_LCD_RST,
+        .vendor_config = &vendor_config,
+    };
+    ESP_GOTO_ON_ERROR(esp_lcd_new_panel_jd9365(io, &lcd_dev_config, &disp_panel), err, TAG, "New LCD panel JD9365 failed");
+    ESP_GOTO_ON_ERROR(esp_lcd_panel_reset(disp_panel), err, TAG, "LCD panel reset failed");
+    ESP_GOTO_ON_ERROR(esp_lcd_panel_init(disp_panel), err, TAG, "LCD panel init failed");
+    ESP_GOTO_ON_ERROR(esp_lcd_panel_disp_on_off(disp_panel, true), err, TAG, "LCD panel ON failed");
+    /* 1280 x 800 at 60 Hz reads about 120 MB/s from PSRAM: highest read priority for the panel's DW-GDMA ports, as
+     * on the newer GUITION panel, so CPU use of PSRAM cannot starve a line. */
+    axi_icm_ll_set_dw_gdma_qos_arbiter_prio(0, 0, 15);
+    axi_icm_ll_set_dw_gdma_qos_arbiter_prio(1, 0, 15);
+    if (bsp_display_brightness_init() == ESP_OK) {
+        (void)bsp_display_brightness_set(0);  /* the application lights it once the boot screen is drawn */
+    }
 #elif CONFIG_BSP_LCD_TYPE_1024_600
     // create JD9165 control panel
     ESP_LOGI(TAG, "Install JD9165 LCD control panel");
@@ -954,8 +1050,9 @@ esp_err_t bsp_touch_new(const bsp_touch_config_t *config, esp_lcd_touch_handle_t
     };
     esp_lcd_panel_io_i2c_config_t tp_io_config = ESP_LCD_TOUCH_IO_I2C_GT911_CONFIG();
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_i2c(i2c_handle, &tp_io_config, &tp_io_handle), TAG, "");
-#if CONFIG_TESSERA_BOARD_P4_CROWPANEL7
-    /* Depending on the INT level at reset the GT911 answers at 0x5D or 0x14: try the backup address too. */
+#if CONFIG_TESSERA_BOARD_P4_CROWPANEL7 || CONFIG_TESSERA_BOARD_P4_WS10
+    /* Depending on the INT level at reset the GT911 (GT9271 on the 10.1" screen) answers at 0x5D or 0x14: try the
+     * backup address too. */
     esp_err_t touch_ret = esp_lcd_touch_new_i2c_gt911(tp_io_handle, &tp_cfg, ret_touch);
     if (touch_ret != ESP_OK) {
         esp_lcd_panel_io_del(tp_io_handle);

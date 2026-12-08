@@ -11,7 +11,29 @@ menu "Tessera board"
             bool "GUITION JC1060P470C (1024 x 600, JD9165, native USB)"
         config TESSERA_BOARD_P4_CROWPANEL7
             bool "Elecrow CrowPanel Advance 7.0 (1024 x 600, EK79007, USB-UART bridge)"
+        config TESSERA_BOARD_P4_WS10
+            bool "Waveshare ESP32-P4-WIFI6-DB + 10.1-DSI-TOUCH-A (1280 x 800, JD9365, USB-UART bridge)"
     endchoice
+
+    # The 10.1" Waveshare panel is 800 x 1280 portrait; Tessera runs it as 1280 x 800 landscape. The PPA turns each
+    # flushed area in hardware and LVGL turns the touch points to match. Which way round depends on how the panel is
+    # mounted (cable at the left or at the right), which is to be checked on the hardware (docs/WS10.md).
+    choice TESSERA_WS10_ROTATION
+        prompt "Landscape rotation"
+        depends on TESSERA_BOARD_P4_WS10
+        default TESSERA_WS10_ROTATION_90
+        config TESSERA_WS10_ROTATION_90
+            bool "90 degrees"
+        config TESSERA_WS10_ROTATION_270
+            bool "270 degrees"
+    endchoice
+
+    # LVGL display rotation in degrees: 0 on the landscape panels, 90 or 270 on a portrait panel run as landscape.
+    config TESSERA_DISPLAY_ROTATION
+        int
+        default 90 if TESSERA_WS10_ROTATION_90
+        default 270 if TESSERA_WS10_ROTATION_270
+        default 0
 
     choice TESSERA_BOARD
         prompt "Board"
@@ -37,6 +59,7 @@ menu "Tessera board"
         default "tessera-p4-v3" if TESSERA_BOARD_P4_GUITION && !ESP32P4_SELECTS_REV_LESS_V3
         default "tessera-p4" if TESSERA_BOARD_P4_GUITION
         default "tessera-p4-crowpanel7" if TESSERA_BOARD_P4_CROWPANEL7
+        default "tessera-p4-ws10" if TESSERA_BOARD_P4_WS10
         default "tessera-s3-ws7" if TESSERA_BOARD_S3_WS7
         default "tessera-s3-ws7b" if TESSERA_BOARD_S3_WS7B
         default "tessera-s3-8048s070" if TESSERA_BOARD_S3_8048S070

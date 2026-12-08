@@ -30,11 +30,13 @@ from typing import Callable
 FORMAT = 1
 BOARD_ID = 'tessera-p4'  # the default board of build_package
 CHIP = 'esp32p4'
-BOARD_CHIPS = {'tessera-p4': 'esp32p4', 'tessera-p4-v3': 'esp32p4', 'tessera-p4-crowpanel7': 'esp32p4', 'tessera-s3-ws7': 'esp32s3', 'tessera-s3-ws7b': 'esp32s3', 'tessera-s3-8048s070': 'esp32s3', 'tessera-s3-crowpanel7': 'esp32s3'}
-V3_BOARDS = frozenset({'tessera-p4-v3'})  # ESP32-P4 builds for chip revision v3.x; the other P4 builds are for v1.x
-P4_UART_BOARDS = frozenset({'tessera-p4-crowpanel7'})  # P4 boards whose host link is a USB-UART bridge (CH340)
+BOARD_CHIPS = {'tessera-p4': 'esp32p4', 'tessera-p4-v3': 'esp32p4', 'tessera-p4-crowpanel7': 'esp32p4', 'tessera-p4-ws10': 'esp32p4', 'tessera-s3-ws7': 'esp32s3', 'tessera-s3-ws7b': 'esp32s3', 'tessera-s3-8048s070': 'esp32s3', 'tessera-s3-crowpanel7': 'esp32s3'}
+V3_BOARDS = frozenset({'tessera-p4-v3', 'tessera-p4-ws10'})  # ESP32-P4 builds for chip revision v3.x; the other P4 builds are for v1.x
+P4_UART_BOARDS = frozenset({'tessera-p4-crowpanel7', 'tessera-p4-ws10'})  # P4 boards whose host link is a USB-UART bridge (CH340, CH343P)
+UART_ONLY_BOARDS = frozenset({'tessera-p4-ws10'})  # no USB port on the chip's own USB: never found on one
 BOARD_NAMES = {'tessera-p4': 'GUITION JC1060P470C', 'tessera-p4-v3': 'GUITION JC1060P470C (v3.x chip)',
                'tessera-p4-crowpanel7': 'Elecrow CrowPanel Advance 7.0 (ESP32-P4)',
+               'tessera-p4-ws10': 'Waveshare ESP32-P4-WIFI6-DB + 10.1" screen (not tested on hardware)',
                'tessera-s3-ws7': 'Waveshare ESP32-S3-Touch-LCD-7 (800 x 480)',
                'tessera-s3-ws7b': 'Waveshare ESP32-S3-Touch-LCD-7B (1024 x 600)',
                'tessera-s3-8048s070': 'Sunton ESP32-8048S070',
@@ -257,13 +259,11 @@ def detect_chip(port: str, runner: Callable | None = None, uart: bool = False) -
     chip = name.lower().replace('-', '')
     boards = boards_for(chip, major)
     if chip == 'esp32p4' and uart:
-        # The GUITION P4 has only the chip's own USB; a P4 behind a UART bridge is the CrowPanel, which has no
-        # build for the v3.x chip yet. Offering the GUITION v3 package there would write the wrong pins.
+        # The GUITION P4 has only the chip's own USB; a P4 behind a UART bridge is the CrowPanel (v1.x chip) or the
+        # Waveshare ESP32-P4-WIFI6-DB (v3.x chip). Offering the GUITION v3 package there would write the wrong pins.
         boards = [board for board in boards if board in P4_UART_BOARDS]
-        if not boards:
-            raise InstallError(f'{port} has an {name} revision v{major}.{minor} behind a USB-UART bridge, as on the Elecrow '
-                               'CrowPanel Advance 7.0. Tessera has no firmware yet for that board with a v3.x chip, so '
-                               'nothing was written. Leave the firmware it came with on the board for now.')
+    elif not uart:
+        boards = [board for board in boards if board not in UART_ONLY_BOARDS]
     if not boards:
         raise InstallError(f'{port} has an {name}, and there is no Tessera firmware for that chip.')
     return {'chip': chip, 'revision': f'{major}.{minor}', 'boards': boards}
