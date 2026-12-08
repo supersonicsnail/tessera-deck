@@ -169,7 +169,13 @@ static void brightness_flush_if_due(void)
 static const char *STORE_PATH = "/store", *STORE_LABEL = "storage";
 static const char *LAYOUT_FILE = "/store/layout.json", *LAYOUT_BACKUP = "/store/layout.bak",
                   *LAYOUT_TEMP = "/store/layout.tmp";
-static constexpr size_t LAYOUT_MAX = 8192;  /* all one AD_CFG push can carry (cfg_buf), so every layout is kept */
+/* All one AD_CFG push can carry (cfg_buf), so every layout is kept; reported as layoutMax. The P4 boards have the RAM
+ * for twice what the S3 boards take. */
+#if CONFIG_IDF_TARGET_ESP32P4
+static constexpr size_t LAYOUT_MAX = 16384;
+#else
+static constexpr size_t LAYOUT_MAX = 8192;
+#endif
 static constexpr int64_t LAYOUT_SAVE_INTERVAL_US = 10LL * 60 * 1000000;
 static std::string s_layout_pending;
 static uint32_t s_layout_version_seen = 0, s_layout_version_saved = 0;
@@ -253,15 +259,56 @@ static bool layout_load(const char *path)
     fclose(file);
     if (size == 0 || size > LAYOUT_MAX) return false;
     json.resize(size);
-    deck_button_t buttons[DECK_MAX_BUTTONS];
+    static deck_button_t buttons[DECK_MAX_BUTTONS];  /* static: up to 5 KB, and this runs once, at boot */
     int count = 0;
-    if (!deck_model_buttons_from_json(json.c_str(), buttons, DECK_MAX_BUTTONS, &count) ||
-        !deck_model_replace_buttons(buttons, count)) return false;
+    deck_grid_t saved{};
+    if (deck_model_layout_from_json(json.c_str(), nullptr, buttons, DECK_MAX_BUTTONS, &count, &saved) != DECK_LAYOUT_OK)
+        return false;
+    /* Saved for another grid (the panel switched since, or older firmware saved it as 6 x 3): rearranged by the
+     * rules of docs/GRID.md until the host pushes the page for this grid. */
+    const deck_grid_t grid = deck_model_grid();
+    if (!deck_grid_equal(saved, grid)) count = deck_grid_convert(buttons, count, saved, grid);
+    if (!deck_model_replace_buttons(buttons, count)) return false;
     struct stat info = {};
     if (stat(path, &info) == 0 && info.st_mtime > 1600000000) s_layout_saved_unix = info.st_mtime;
     ESP_LOGI(TAG, "restored the last layout from %s: %d buttons", path, count);
     s_layout_version_saved = deck_model_buttons_version();
     return true;
+}
+
+/* The key grid (docs/GRID.md). A board that offers a larger grid than 6 x 3 starts on 7 x 4 and keeps the user's
+ * choice (AD_GRID) in NVS; every other board stays on 6 x 3 and reports protocol 4. */
+static const char *GRID_KEY = "grid";
+
+static void grid_setup(void)
+{
+#if DECK_GRID_CHOICE
+    static const deck_grid_t offered[] = {{6, 3}, {7, 4}, {8, 4}};
+    deck_model_offer_grids(offered, sizeof(offered) / sizeof(offered[0]));
+    deck_grid_t grid = {7, 4};
+    nvs_handle_t handle;
+    uint8_t value = 0;
+    if (nvs_open(SETTINGS_NAMESPACE, NVS_READONLY, &handle) == ESP_OK) {
+        if (nvs_get_u8(handle, GRID_KEY, &value) == ESP_OK) {
+            const deck_grid_t chosen = {static_cast<uint8_t>(value >> 4), static_cast<uint8_t>(value & 15)};
+            if (deck_model_grid_offered(chosen)) grid = chosen;
+        }
+        nvs_close(handle);
+    }
+    deck_model_set_grid(grid);
+#endif
+}
+
+static void grid_save(deck_grid_t grid)
+{
+    nvs_handle_t handle;
+    uint8_t stored = 0;
+    const uint8_t value = static_cast<uint8_t>(grid.cols << 4 | grid.rows);
+    if (nvs_open(SETTINGS_NAMESPACE, NVS_READWRITE, &handle) != ESP_OK) return;
+    if (nvs_get_u8(handle, GRID_KEY, &stored) != ESP_OK || stored != value) {
+        if (nvs_set_u8(handle, GRID_KEY, value) == ESP_OK) nvs_commit(handle);
+    }
+    nvs_close(handle);
 }
 
 static void layout_restore(void)
@@ -574,7 +621,17 @@ static void usb_console_task(void *)
             if(cJSON_IsString(cmd)&&!strcmp(cmd->valuestring,"get_info")) {
                 cJSON *reply=cJSON_CreateObject();const esp_app_desc_t *app=esp_app_get_description();
                 cJSON_AddStringToObject(reply,"type","info");cJSON_AddStringToObject(reply,"boardId",BOARD_ID);
-                cJSON_AddStringToObject(reply,"firmwareVersion",app->version);cJSON_AddNumberToObject(reply,"protocol",TESSERA_PROTOCOL);cJSON_AddNumberToObject(reply,"bootId",boot_id);
+                cJSON_AddStringToObject(reply,"firmwareVersion",app->version);cJSON_AddNumberToObject(reply,"bootId",boot_id);
+                /* Protocol 5 only on a board that offers another grid than 6 x 3, so an older host refuses it instead
+                 * of sending it 6-wide slot numbers (docs/GRID.md). */
+                cJSON_AddNumberToObject(reply,"protocol",DECK_GRID_CHOICE?TESSERA_PROTOCOL_GRID:TESSERA_PROTOCOL);
+#if DECK_GRID_CHOICE
+                {const deck_grid_t grid=deck_model_grid();cJSON_AddNumberToObject(reply,"cols",grid.cols);cJSON_AddNumberToObject(reply,"rows",grid.rows);
+                 deck_grid_t offered[DECK_GRIDS_MAX];const int offered_count=deck_model_grids(offered,DECK_GRIDS_MAX);
+                 cJSON *grids=cJSON_AddArrayToObject(reply,"grids");
+                 for(int i=0;i<offered_count;++i){cJSON *pair=cJSON_CreateArray();cJSON_AddItemToArray(pair,cJSON_CreateNumber(offered[i].cols));
+                     cJSON_AddItemToArray(pair,cJSON_CreateNumber(offered[i].rows));cJSON_AddItemToArray(grids,pair);}}
+#endif
                 cJSON_AddNumberToObject(reply,"uptime",esp_timer_get_time()/1000000);cJSON_AddNumberToObject(reply,"heap",heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
                 cJSON_AddNumberToObject(reply,"psramFree",heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
                 /* Screen and image cache size; a host that finds none assumes 1024 x 600 and 8 MiB. */
@@ -584,6 +641,10 @@ static void usb_console_task(void *)
                 cJSON_AddNumberToObject(reply,"imgAck",1);  /* "AD_IMG_BEGIN <id> <bytes> <crc> ack", see deck_images.cpp */
                 cJSON_AddNumberToObject(reply,"notify",1);  /* shows AD_NOTIFY as a banner; older firmware gets a Windows notification */
                 cJSON_AddNumberToObject(reply,"statsMax",DECK_STATS_MAX);  /* readings on the status screen; a host that finds none sends 8 */
+                /* Sizes the host would otherwise assume (docs/GRID.md); the 1280 x 800 layout raises some of them. */
+                cJSON_AddNumberToObject(reply,"layoutMax",LAYOUT_MAX);cJSON_AddNumberToObject(reply,"imgSize",72);
+                cJSON_AddNumberToObject(reply,"railMax",DECK_RAIL_MAX);cJSON_AddNumberToObject(reply,"fadersMax",DECK_FADERS_MAX);
+                cJSON_AddNumberToObject(reply,"agentsMax",DECK_AGENTS_MAX);
                 cJSON_AddNumberToObject(reply,"layoutSaved",static_cast<double>(s_layout_saved_unix));
                 cJSON_AddNumberToObject(reply,"draws",s_draws.exchange(0));
 #ifndef CONFIG_ESP_CONSOLE_UART
@@ -663,11 +724,16 @@ static void usb_console_task(void *)
             }
         }
         if (!overflow && strcmp(line, "AD_CFG_END") == 0) {
-            if (cfg_active && cfg_buf) {
-                deck_button_t buttons[DECK_MAX_BUTTONS];
-                int count = 0;
-                if (deck_model_buttons_from_json(cfg_buf, buttons, DECK_MAX_BUTTONS, &count) &&
-                    deck_model_replace_buttons(buttons, count)) {
+            const deck_grid_t grid = deck_model_grid();
+            deck_layout_result_t parsed = DECK_LAYOUT_INVALID;
+            deck_button_t buttons[DECK_MAX_BUTTONS];
+            int count = 0;
+            if (cfg_active && cfg_buf)
+                parsed = deck_model_layout_from_json(cfg_buf, &grid, buttons, DECK_MAX_BUTTONS, &count, nullptr);
+            if (parsed == DECK_LAYOUT_OTHER_GRID) {
+                printf("AD_CFG_END GRID %dx%d\n", grid.cols, grid.rows);  /* the host reads get_info again */
+            } else if (cfg_active && cfg_buf) {
+                if (parsed == DECK_LAYOUT_OK && deck_model_replace_buttons(buttons, count)) {
                     ESP_LOGI(TAG, "deck reprogrammed over USB: %d buttons", count);
                     layout_remember(cfg_buf);
                     std::vector<std::string> icons;
@@ -712,6 +778,17 @@ static void usb_console_task(void *)
                 printf("AD_FEEDBACK OK\n");
             } else {
                 printf("AD_FEEDBACK INVALID\n");
+            }
+            fflush(stdout);
+        }
+        if (!overflow && strncmp(line, "AD_GRID ", 8) == 0) {
+            /* Switches to one of the board's grids and keeps it; the keys on show are rearranged and redrawn. */
+            deck_grid_t grid{};
+            if (deck_grid_parse(line + 8, &grid) && deck_model_set_grid(grid)) {
+                grid_save(grid);
+                printf("AD_GRID OK %dx%d\n", grid.cols, grid.rows);
+            } else {
+                printf("AD_GRID INVALID\n");
             }
             fflush(stdout);
         }
@@ -824,6 +901,7 @@ extern "C" void app_main(void)
         }
     }
     store_mount();
+    grid_setup();
     layout_restore();
     deck_model_set_brightness(s_brightness);
     ui_set_firmware_version(esp_app_get_description()->version);

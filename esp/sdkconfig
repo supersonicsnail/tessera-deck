@@ -1264,6 +1264,8 @@ CONFIG_TESSERA_BOARD_P4_GUITION=y
 # CONFIG_TESSERA_BOARD_P4_CROWPANEL7 is not set
 # default:
 CONFIG_TESSERA_BOARD_ID="tessera-p4"
+# default:
+# CONFIG_TESSERA_GRID_CHOICE is not set
 # end of Tessera board
 
 #

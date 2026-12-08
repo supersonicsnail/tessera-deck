@@ -4,6 +4,8 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_C_STANDARD 11)
 get_filename_component(ROOT "../../esp" ABSOLUTE)
 set(LVGL "${ROOT}/managed_components/lvgl__lvgl")
+# The native builds play a board that offers 7 x 4 and 8 x 4 too (room for 32 keys); every grid is tested on it.
+add_compile_definitions(TESSERA_GRID_CHOICE=1 GRID_CASES="${CMAKE_CURRENT_SOURCE_DIR}/../fixtures/grid_cases.json")
 if(NOT EXISTS "${LVGL}/src")
   message(FATAL_ERROR "esp/managed_components/ is missing. Build the firmware once (cd esp, idf.py -B build/idf6 build) so ESP-IDF downloads LVGL and cJSON.")
 endif()

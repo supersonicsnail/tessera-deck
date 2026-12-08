@@ -261,7 +261,8 @@ void wake_touch(lv_event_t *event) {
     auto *indev=static_cast<lv_indev_t*>(lv_event_get_target(event));
     lv_indev_stop_processing(indev);lv_indev_wait_release(indev);
 }
-/* The deck: six by three keys, each in the slot its id names, so the panel shows what the editor shows. */
+/* The deck: the panel's grid of keys (6 x 3, or 7 x 4 and 8 x 4 on a board that offers them), each in the slot its id
+ * names, so the panel shows what the editor shows. */
 uint32_t image_generation=0;bool image_missing=false;  /* a key waits for an image the host has not sent yet */
 struct ImageWait {char icon[DECK_ICON_NAME_MAX+1];int cx,cy;} image_wait[DECK_MAX_BUTTONS]{};  /* where it goes */
 char asked_images[DECK_MAX_BUTTONS][64]{};uint32_t asked_layout=0,asked_at=0;
@@ -303,20 +304,21 @@ void build_keys() {
     confirm_ring=nullptr;confirm_slot=-1;  /* the clean below deletes a ring in progress */
     lv_obj_clean(keys_area);for(auto& image:images){lv_image_cache_drop(&image.descriptor);image=ImageTile{};}
     memset(keys,0,sizeof(keys));memset(ids,0,sizeof(ids));memset(flash_until,0,sizeof(flash_until));
-    const int Gap=sc(12),KeyW=(ContentW-5*Gap)/6,KeyH=(H-2*Top-HeadH-2*Gap)/3;  /* 138 x 160 on 1024 x 600 */
+    const deck_grid_t grid=deck_model_grid();const int Cols=grid.cols,Rows=grid.rows,Slots=Cols*Rows;
+    const int Gap=sc(12),KeyW=(ContentW-(Cols-1)*Gap)/Cols,KeyH=(H-2*Top-HeadH-(Rows-1)*Gap)/Rows;  /* 138 x 160 at 6 x 3 on 1024 x 600 */
     const int count=deck_model_button_count();
     bool covered[DECK_MAX_BUTTONS]{};
     for(int n=0;n<count;++n){deck_button_t wide{};
-        if(deck_model_get_button(n,&wide)&&wide.id>=1&&wide.id<=DECK_MAX_BUTTONS)
-            for(int extra=1;extra<wide.span&&wide.id-1+extra<DECK_MAX_BUTTONS&&(wide.id-1)%6+extra<6;++extra)covered[wide.id-1+extra]=true;}
+        if(deck_model_get_button(n,&wide)&&wide.id>=1&&wide.id<=Slots)
+            for(int extra=1;extra<wide.span&&wide.id-1+extra<Slots&&(wide.id-1)%Cols+extra<Cols;++extra)covered[wide.id-1+extra]=true;}
     for(int n=0;n<count;++n) {
         deck_button_t value{};
-        if(!deck_model_get_button(n,&value)||value.id<1||value.id>DECK_MAX_BUTTONS)continue;
+        if(!deck_model_get_button(n,&value)||value.id<1||value.id>Slots)continue;
         const int slot=value.id-1;
-        const int cells=value.span<2?1:(value.span>6-slot%6?6-slot%6:value.span);
+        const int cells=value.span<2?1:(value.span>Cols-slot%Cols?Cols-slot%Cols:value.span);
         auto *tile=lv_button_create(keys_area);keys[slot]=tile;ids[slot]=value.id;
         const int width=cells*KeyW+(cells-1)*Gap;
-        lv_obj_set_pos(tile,(slot%6)*(KeyW+Gap),(slot/6)*(KeyH+Gap));lv_obj_set_size(tile,width,KeyH);
+        lv_obj_set_pos(tile,(slot%Cols)*(KeyW+Gap),(slot/Cols)*(KeyH+Gap));lv_obj_set_size(tile,width,KeyH);
         base_bg[slot]=(value.style&DECK_STYLE_BG)?value.bg:Card;
         flat(tile,base_bg[slot]);lv_obj_set_style_radius(tile,sc(20),0);
         if(value.style&DECK_STYLE_BORDER){lv_obj_set_style_border_width(tile,2,0);lv_obj_set_style_border_color(tile,lv_color_hex(value.border),0);}
@@ -380,7 +382,7 @@ void build_keys() {
         if(value.has_hold)lv_obj_add_event_cb(tile,press,LV_EVENT_LONG_PRESSED,slot_data(slot));
     }
     /* Empty slots stay visible as faint tiles, so the deck keeps its shape. */
-    for(int slot=0;slot<DECK_MAX_BUTTONS;++slot)if(!keys[slot]&&!covered[slot])box(keys_area,(slot%6)*(KeyW+Gap),(slot/6)*(KeyH+Gap),KeyW,KeyH,sc(20),0x0D1316);
+    for(int slot=0;slot<Slots;++slot)if(!keys[slot]&&!covered[slot])box(keys_area,(slot%Cols)*(KeyW+Gap),(slot/Cols)*(KeyH+Gap),KeyW,KeyH,sc(20),0x0D1316);
     button_version=buttons_now;live_version=live_now;
 }
 /* An image that arrives for a key on show goes into that key alone. A rebuild of the grid for it redrew every key,

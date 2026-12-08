@@ -17,7 +17,21 @@
 extern "C" {
 #endif
 
+/* Key grid (docs/GRID.md). A board that offers a grid larger than 6 x 3 (CONFIG_TESSERA_GRID_CHOICE, or
+ * TESSERA_GRID_CHOICE in the native tests) keeps room for 8 x 4 keys; every other board keeps 18. */
+#if __has_include("sdkconfig.h")
+#include "sdkconfig.h"
+#endif
+#if defined(CONFIG_TESSERA_GRID_CHOICE) || defined(TESSERA_GRID_CHOICE)
+#define DECK_GRID_CHOICE 1
+#define DECK_MAX_BUTTONS 32
+#else
+#define DECK_GRID_CHOICE 0
 #define DECK_MAX_BUTTONS 18
+#endif
+#define DECK_GRID_MAX_COLS 8
+#define DECK_GRID_MAX_ROWS 4
+#define DECK_GRIDS_MAX 4
 #define DECK_BUTTON_LABEL_MAX 24
 #define DECK_ICON_NAME_MAX 15
 #define DECK_EVENT_RING 32
@@ -57,7 +71,23 @@ typedef struct {
     uint8_t progress;                  /* 0..100 */
     bool ring;                         /* draw the progress as a ring instead of a bar */
     bool confirm;                      /* "cf":1: the press is sent only after a 600 ms hold, so a brush does nothing */
+    bool live;                         /* "live": music, a timer or a widget; stays at least 2 slots wide when rearranged */
 } deck_button_t;
+
+/* A key grid: cols x rows slots, numbered from 1 left to right, then top to bottom. */
+typedef struct {
+    uint8_t cols;
+    uint8_t rows;
+} deck_grid_t;
+#define DECK_GRID_DEFAULT_COLS 6  /* every panel before protocol 5, and a layout without "grid" */
+#define DECK_GRID_DEFAULT_ROWS 3
+bool deck_grid_valid(deck_grid_t grid);           /* inside the limits and at most DECK_MAX_BUTTONS keys */
+bool deck_grid_equal(deck_grid_t a, deck_grid_t b);
+bool deck_grid_parse(const char *text, deck_grid_t *out);  /* "7x4" */
+/* Rearranges keys made for `from` to fit `to` (docs/GRID.md, rules 1-3), in place: a key keeps its row and column;
+ * one outside `to` is dropped; a wide key past the right edge slides left, else shrinks (a live key to no less than
+ * 2), else is dropped. Returns the new count, the keys in slot order. */
+int deck_grid_convert(deck_button_t *buttons, int count, deck_grid_t from, deck_grid_t to);
 
 typedef struct {
     int id;      /* monotonic event id, survives ring wrap */
@@ -211,9 +241,25 @@ bool deck_model_notice_from_line(const char *args); /* "<info|ok|warn|error> <1-
 /* The newest message not yet shown; a newer one replaces one the UI has not taken. */
 bool deck_model_take_notice(char *text, size_t size, int *level, int *seconds);
 
-/* Parser for the layout the host pushes over the USB console.
- * Accepts {"buttons":[...]} text; returns false (count untouched) on any
- * invalid entry. */
+/* The panel's grid and the grids it can switch to. Every board starts on 6 x 3 and offers only that; main sets the
+ * board's own list at boot. Switching rearranges the keys on show by deck_grid_convert and redraws them. */
+deck_grid_t deck_model_grid(void);
+void deck_model_offer_grids(const deck_grid_t *grids, int count);
+int deck_model_grids(deck_grid_t *out, int max_out);
+bool deck_model_grid_offered(deck_grid_t grid);
+bool deck_model_set_grid(deck_grid_t grid);  /* false when the board does not offer it */
+
+/* Parser for the layout the host pushes over the USB console: {"grid":[cols,rows],"buttons":[...]}. A layout
+ * without "grid" is 6 x 3. Ids run from 1 to cols x rows, without duplicates. */
+typedef enum {
+    DECK_LAYOUT_OK = 0,
+    DECK_LAYOUT_INVALID,     /* count untouched */
+    DECK_LAYOUT_OTHER_GRID,  /* valid JSON for a grid this call does not take */
+} deck_layout_result_t;
+/* `want` is the grid the layout must be for; NULL takes any valid grid. `grid` (may be NULL) receives the layout's. */
+deck_layout_result_t deck_model_layout_from_json(const char *json_text, const deck_grid_t *want, deck_button_t *out,
+                                                 int max_out, int *count, deck_grid_t *grid);
+/* A layout for the panel's current grid: true only for DECK_LAYOUT_OK. */
 bool deck_model_buttons_from_json(const char *json_text, deck_button_t *out,
                                   int max_out, int *count);
 

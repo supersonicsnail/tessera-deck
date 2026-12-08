@@ -74,7 +74,9 @@ On protocol 5 the layout names the grid its slot numbers belong to:
 {"grid":[7,4],"buttons":[{"id":8,"label":"Mute"}]}
 ```
 
-- `id` runs from 1 to `cols × rows`, and a wide key must end on its own row.
+- `id` runs from 1 to `cols × rows`. A wide key that runs past the end of its row is cut there, as panels always did.
+- `live` is `true` on music, a timer or a widget, so the panel keeps such a key at least 2 slots wide when it
+  rearranges its saved layout.
 - A layout for another grid than the panel's is answered `AD_CFG_END GRID <cols>x<rows>`, with the panel's grid.
   The host then reads `get_info` again and pushes the layout again. This catches a grid switched from elsewhere.
 - A layout without `grid` is a 6 × 3 layout.
