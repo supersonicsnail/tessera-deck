@@ -1,0 +1,186 @@
+{
+  "about": "Worked examples of the key grid rules (host/key_grid.py). The host, the editor and the firmware are all checked against this file, so they place keys the same way. Grids are [cols, rows]; cells are [row, col] from 0; key ids are slots from 1, left to right, then top to bottom.",
+  "grids": {
+    "valid": [[6, 3], [7, 4], [8, 4], [1, 1], [8, 1], [1, 4]],
+    "invalid": [[0, 3], [6, 0], [9, 1], [8, 5], [7, 5], ["7", 4], [true, 3], [6.0, 3], [6], [6, 3, 1], null, {"cols": 7, "rows": 4}]
+  },
+  "text": [
+    {"text": "7x4", "grid": [7, 4]},
+    {"text": "8×4", "grid": [8, 4]},
+    {"text": " 6 X 3 ", "grid": [6, 3]},
+    {"text": "7*4", "error": true},
+    {"text": "9x4", "error": true},
+    {"text": "x4", "error": true}
+  ],
+  "info": [
+    {"name": "older firmware has no grid fields", "info": {"protocol": 4, "w": 1024, "h": 600}, "grid": [6, 3], "grids": [[6, 3]]},
+    {"name": "a 7 x 4 panel", "info": {"protocol": 5, "cols": 7, "rows": 4}, "grid": [7, 4], "grids": [[7, 4]]},
+    {"name": "a panel that can switch", "info": {"protocol": 5, "cols": 7, "rows": 4, "grids": [[6, 3], [7, 4], [8, 4]]}, "grid": [7, 4], "grids": [[6, 3], [7, 4], [8, 4]]},
+    {"name": "half a grid", "info": {"cols": 7}, "error": true},
+    {"name": "no columns", "info": {"cols": 0, "rows": 3}, "error": true},
+    {"name": "too many keys", "info": {"cols": 9, "rows": 4}, "error": true},
+    {"name": "uses a grid it does not offer", "info": {"cols": 7, "rows": 4, "grids": [[6, 3], [8, 4]]}, "error": true},
+    {"name": "an empty grids list", "info": {"cols": 7, "rows": 4, "grids": []}, "error": true},
+    {"name": "a grid offered twice", "info": {"cols": 7, "rows": 4, "grids": [[7, 4], [7, 4]]}, "error": true}
+  ],
+  "slots": [
+    {"grid": [6, 3], "slot": 1, "cell": [0, 0]},
+    {"grid": [6, 3], "slot": 6, "cell": [0, 5]},
+    {"grid": [6, 3], "slot": 7, "cell": [1, 0]},
+    {"grid": [6, 3], "slot": 18, "cell": [2, 5]},
+    {"grid": [7, 4], "slot": 7, "cell": [0, 6]},
+    {"grid": [7, 4], "slot": 8, "cell": [1, 0]},
+    {"grid": [7, 4], "slot": 28, "cell": [3, 6]},
+    {"grid": [8, 4], "slot": 9, "cell": [1, 0]},
+    {"grid": [8, 4], "slot": 32, "cell": [3, 7]},
+    {"grid": [6, 3], "slot": 0, "error": true},
+    {"grid": [6, 3], "slot": 19, "error": true},
+    {"grid": [7, 4], "slot": 29, "error": true}
+  ],
+  "typed": [
+    {"grid": [7, 4], "text": "8", "slot": 8},
+    {"grid": [7, 4], "text": "2:7", "slot": 14},
+    {"grid": [7, 4], "text": " 4 : 7 ", "slot": 28},
+    {"grid": [6, 3], "text": "3:6", "slot": 18},
+    {"grid": [6, 3], "text": "1:7", "error": true},
+    {"grid": [7, 4], "text": "5:1", "error": true},
+    {"grid": [7, 4], "text": "0:1", "error": true},
+    {"grid": [7, 4], "text": "29", "error": true},
+    {"grid": [7, 4], "text": "0", "error": true},
+    {"grid": [7, 4], "text": "", "error": true},
+    {"grid": [7, 4], "text": "-1", "error": true},
+    {"grid": [7, 4], "text": "2.5", "error": true}
+  ],
+  "convert": [
+    {
+      "name": "same grid: nothing moves",
+      "from": [6, 3], "to": [6, 3],
+      "page": [{"id": 1}, {"id": 4, "span": 3, "live": "media"}, {"id": 18}],
+      "shown": [{"id": 1}, {"id": 4, "span": 3}, {"id": 18}],
+      "hidden": [],
+      "slots": {"1": 1, "4": 4, "18": 18}
+    },
+    {
+      "name": "6 x 3 on 7 x 4: every key keeps its row and column, the new column and row stay empty",
+      "from": [6, 3], "to": [7, 4],
+      "page": [{"id": 1}, {"id": 6}, {"id": 7}, {"id": 12}, {"id": 13, "span": 2}, {"id": 18}],
+      "shown": [{"id": 1}, {"id": 6}, {"id": 8}, {"id": 13}, {"id": 15, "span": 2}, {"id": 20}],
+      "hidden": [],
+      "slots": {"1": 1, "6": 6, "7": 8, "12": 13, "13": 15, "18": 20}
+    },
+    {
+      "name": "6 x 3 on 8 x 4",
+      "from": [6, 3], "to": [8, 4],
+      "page": [{"id": 4, "span": 3}, {"id": 13}],
+      "shown": [{"id": 4, "span": 3}, {"id": 17}],
+      "hidden": [],
+      "slots": {"4": 4, "13": 17}
+    },
+    {
+      "name": "7 x 4 on 6 x 3: keys in the last column and row are hidden",
+      "from": [7, 4], "to": [6, 3],
+      "page": [{"id": 1}, {"id": 7}, {"id": 8}, {"id": 15}, {"id": 20}, {"id": 21}, {"id": 22}, {"id": 28}],
+      "shown": [{"id": 1}, {"id": 7}, {"id": 13}, {"id": 18}],
+      "hidden": [{"id": 7, "reason": "outside"}, {"id": 21, "reason": "outside"}, {"id": 22, "reason": "outside"}, {"id": 28, "reason": "outside"}],
+      "slots": {"1": 1, "7": null, "8": 7, "15": 13, "20": 18, "21": null, "22": null, "28": null}
+    },
+    {
+      "name": "a wide key past the right edge slides left",
+      "from": [7, 4], "to": [6, 3],
+      "page": [{"id": 1}, {"id": 5, "span": 3, "live": "media"}],
+      "shown": [{"id": 1}, {"id": 4, "span": 3}],
+      "hidden": [],
+      "slots": {"1": 1, "5": 4}
+    },
+    {
+      "name": "8 x 4 on 6 x 3: a wide key slides two slots",
+      "from": [8, 4], "to": [6, 3],
+      "page": [{"id": 14, "span": 3}],
+      "shown": [{"id": 10, "span": 3}],
+      "hidden": [],
+      "slots": {"14": 10}
+    },
+    {
+      "name": "no room to slide: the wide key shrinks",
+      "from": [7, 4], "to": [6, 3],
+      "page": [{"id": 4}, {"id": 5, "span": 3, "live": "media"}],
+      "shown": [{"id": 4}, {"id": 5, "span": 2}],
+      "hidden": [],
+      "slots": {"4": 4, "5": 5}
+    },
+    {
+      "name": "a plain key shrinks to one slot and loses its span",
+      "from": [7, 4], "to": [6, 3],
+      "page": [{"id": 5}, {"id": 6, "span": 2}],
+      "shown": [{"id": 5}, {"id": 6}],
+      "hidden": [],
+      "slots": {"5": 5, "6": 6}
+    },
+    {
+      "name": "a live key never shrinks below two slots: hidden",
+      "from": [7, 4], "to": [6, 3],
+      "page": [{"id": 5}, {"id": 6, "span": 2, "live": "timer:tea"}],
+      "shown": [{"id": 5}],
+      "hidden": [{"id": 6, "reason": "no-room"}],
+      "slots": {"5": 5, "6": null}
+    },
+    {
+      "name": "a wide key that has to move never pushes a key that keeps its place",
+      "from": [8, 4], "to": [7, 4],
+      "page": [{"id": 3, "span": 3}, {"id": 6, "span": 3, "live": "media"}],
+      "shown": [{"id": 3, "span": 3}, {"id": 6, "span": 2}],
+      "hidden": [],
+      "slots": {"3": 3, "6": 6}
+    },
+    {
+      "name": "a narrow panel: one column",
+      "from": [6, 3], "to": [1, 4],
+      "page": [{"id": 1, "span": 3}, {"id": 4}, {"id": 7, "span": 2, "live": "media"}, {"id": 13}],
+      "shown": [{"id": 1}, {"id": 3}],
+      "hidden": [{"id": 4, "reason": "outside"}, {"id": 7, "reason": "no-room"}],
+      "slots": {"1": 1, "4": null, "7": null, "13": 3}
+    }
+  ],
+  "place": [
+    {
+      "name": "a pinned key wins its slot, as it always has",
+      "panel": [7, 4],
+      "page_grid": [6, 3], "page": [{"id": 1}, {"id": 2}],
+      "pinned_grid": [6, 3], "pinned": [{"id": 2}],
+      "shown": [{"id": 1}, {"id": 2, "pinned": true}],
+      "hidden": [{"id": 2, "reason": "covered"}],
+      "page_slots": {"1": 1, "2": null},
+      "pinned_slots": {"2": 2}
+    },
+    {
+      "name": "a wide key does not slide onto a pinned key: it shrinks instead",
+      "panel": [6, 3],
+      "page_grid": [7, 4], "page": [{"id": 5, "span": 3, "live": "media"}],
+      "pinned_grid": [7, 4], "pinned": [{"id": 4}],
+      "shown": [{"id": 4, "pinned": true}, {"id": 5, "span": 2}],
+      "hidden": [],
+      "page_slots": {"5": 5},
+      "pinned_slots": {"4": 4}
+    },
+    {
+      "name": "page and pinned keys made on different grids",
+      "panel": [7, 4],
+      "page_grid": [7, 4], "page": [{"id": 7}, {"id": 8, "span": 3}, {"id": 22}],
+      "pinned_grid": [6, 3], "pinned": [{"id": 7}, {"id": 13}],
+      "shown": [{"id": 7}, {"id": 8, "pinned": true}, {"id": 15, "pinned": true}, {"id": 22}],
+      "hidden": [{"id": 8, "reason": "covered"}],
+      "page_slots": {"7": 7, "8": null, "22": 22},
+      "pinned_slots": {"7": 8, "13": 15}
+    },
+    {
+      "name": "a pinned wide key in the way of a wide page key: the page key keeps the slots in front",
+      "panel": [6, 3],
+      "page_grid": [6, 3], "page": [{"id": 1, "span": 3, "live": "media"}],
+      "pinned_grid": [6, 3], "pinned": [{"id": 3, "span": 2}],
+      "shown": [{"id": 1, "span": 2}, {"id": 3, "span": 2, "pinned": true}],
+      "hidden": [],
+      "page_slots": {"1": 1},
+      "pinned_slots": {"3": 3}
+    }
+  ]
+}
