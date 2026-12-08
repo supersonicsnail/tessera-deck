@@ -21,6 +21,8 @@ way to the panel (`convert` and `place_page`). The rules:
 
 Actions such as `press` and `state` keep the stored numbers. Only the numbers that cross the panel
 boundary are translated, with the slot map a placement returns (`Placement.slots` and `Placement.stored`).
+
+The spec is docs/GRID.md; tests/fixtures/grid_cases.json holds its worked examples.
 """
 from __future__ import annotations
 
