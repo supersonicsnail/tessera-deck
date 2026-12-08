@@ -1,6 +1,7 @@
 // Draws screens with the real panel UI. tools/render_screens.py writes the manifest this reads.
 // Each manifest line is tab separated: "image id crc path" or "screen out-file json-file profile page back(0/1)".
-// TESSERA_SCREEN=800x480 draws another screen size (default 1024x600).
+// TESSERA_SCREEN=800x480 (or 1280x800) draws another screen size (default 1024x600); TESSERA_GRID=7x4 (or 8x4) another
+// key grid (default 6x3).
 #include <lvgl.h>
 #include <cstdint>
 #include <cstdio>
@@ -76,10 +77,10 @@ static bool show(const std::string& json, const std::string& profile, const std:
 
 int main(int argc, char** argv) {
     if (argc != 2) { fprintf(stderr, "usage: render_screens manifest\n"); return 2; }
-    alignas(64) static uint32_t buffer[1024 * 600];
+    alignas(64) static uint32_t buffer[1280 * 800];
     if (const char* size = getenv("TESSERA_SCREEN")) {
-        if (sscanf(size, "%dx%d", &width, &height) != 2 || width < 320 || height < 240 || width * height > 1024 * 600) {
-            fprintf(stderr, "TESSERA_SCREEN must be WxH, at most 1024x600 pixels\n");
+        if (sscanf(size, "%dx%d", &width, &height) != 2 || width < 320 || height < 240 || width * height > 1280 * 800) {
+            fprintf(stderr, "TESSERA_SCREEN must be WxH, at most 1280x800 pixels\n");
             return 2;
         }
     }
@@ -92,6 +93,15 @@ int main(int argc, char** argv) {
     lv_display_set_flush_cb(display, flush);
     lv_tick_inc(tick);
     deck_model_init();
+    if (const char* chosen = getenv("TESSERA_GRID")) {  // a board that offers 6x3, 7x4 and 8x4, on this grid
+        static const deck_grid_t offered[] = {{6, 3}, {7, 4}, {8, 4}};
+        deck_grid_t grid{};
+        deck_model_offer_grids(offered, 3);
+        if (!deck_grid_parse(chosen, &grid) || !deck_model_set_grid(grid)) {
+            fprintf(stderr, "TESSERA_GRID must be 6x3, 7x4 or 8x4\n");
+            return 2;
+        }
+    }
     deck_model_note_host();
     ui_init();
 

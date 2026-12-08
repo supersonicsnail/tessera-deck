@@ -9,7 +9,7 @@ paces image lines instead. Build cache_bench first (docs/DEVELOPMENT.md), then r
     host\\.venv\\Scripts\\python.exe tests\\cache_bench.py --exe build\\native\\cache_bench.exe
 
 --grid 7x4 plays a panel on protocol 5 that shows 7 x 4 keys: the 6 x 3 pages go to it converted (docs/GRID.md), and
-the bench taps the key where the panel shows it.
+the bench taps the key where the panel shows it. --screen 1280x800 plays a panel with that screen (default 1024x600).
 """
 import argparse
 import base64
@@ -349,6 +349,7 @@ def main():
     parser.add_argument('--ack-ms', type=float, default=2, help='round trip for each answer the host waits for (default 2)')
     parser.add_argument('--old-firmware', action='store_true', help='cache_bench answers without "imgAck":1, as older firmware does')
     parser.add_argument('--grid', type=key_grid.parse_grid, help='play a panel on protocol 5 with this grid, such as 7x4')
+    parser.add_argument('--screen', help="the panel's screen, such as 1280x800 (default 1024x600)")
     parser.add_argument('--json', action='store_true', help='print the raw numbers as JSON')
     parser.add_argument('--check', action='store_true', help='exit 1 when a key stays blank, host and panel disagree, the host reports an error or every tap was dropped')
     parser.add_argument('--verbose', action='store_true', help="print the host's log")
@@ -361,7 +362,11 @@ def main():
     for frames in args.frames:
         with tempfile.TemporaryDirectory(prefix='tessera-bench-') as folder:
             pages, image_size = write_config(Path(folder), args, frames)
-            env = dict(os.environ, TESSERA_GRID=str(args.grid)) if args.grid else None
+            env = dict(os.environ)
+            if args.grid:
+                env['TESSERA_GRID'] = str(args.grid)
+            if args.screen:
+                env['TESSERA_SCREEN'] = args.screen
             process = subprocess.Popen([str(args.exe)] + ['--old-firmware'] * args.old_firmware,
                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
             try:

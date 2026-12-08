@@ -212,7 +212,7 @@ The host is the only owner of the USB port. It sends the page to the panel, rece
 ## Credits and license
 
 Built with [ESP-IDF](https://github.com/espressif/esp-idf), [LVGL](https://lvgl.io), the Espressif board support
-package, [cJSON](https://github.com/DaveGamble/cJSON) (MIT), [Lucide](https://lucide.dev) icons (ISC) and DejaVu fonts.
+package, [cJSON](https://github.com/DaveGamble/cJSON) (MIT), [Lucide](https://lucide.dev) icons (ISC), DejaVu fonts and the Montserrat font (OFL) that comes with LVGL.
 Optional sensors come from [Libre Hardware Monitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)
 (MPL-2.0). Tessera is inspired by Stream Deck and [OpenDeck](https://github.com/nekename/OpenDeck) and is not
 affiliated with Elgato or Corsair; Stream Deck is a trademark of its owner.

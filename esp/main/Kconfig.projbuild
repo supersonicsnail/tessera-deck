@@ -50,6 +50,14 @@ menu "Tessera board"
         help
             For a screen with room for more keys than 6 x 3. Set in the board's boards/*.defaults file.
 
+    # A screen of 1280 x 800 and up selects this: the cockpit is drawn a quarter larger, and its text one size up
+    # (DejaVu 30 and 34, bold 30, 34 and 50, Montserrat 60), which adds about 400 KB of fonts to the firmware.
+    config TESSERA_LARGE_SCREEN
+        bool "Large type for a 1280 x 800 screen"
+        default n
+        help
+            For a screen of 1280 x 800 or larger. Set in the board's boards/*.defaults file.
+
     config TESSERA_IMAGE_CACHE_KB
         int "Key image cache (KiB)"
         depends on IDF_TARGET_ESP32S3
