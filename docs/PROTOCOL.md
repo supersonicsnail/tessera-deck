@@ -21,7 +21,7 @@ The host and the panel talk over USB Serial/JTAG at 115200 baud. On both CrowPan
 | `AD_PING` | none | Heartbeat every second. The rail shows *NO PC* after 3.5 s without any line from the host. |
 | `AD_TIME YYYY-MM-DDTHH:MM:SS [12h\|24h]` | `AD_TIME OK` or `INVALID` | The PC's local time, sent every 10 minutes and when the clock format changes. The panel has no network clock. The optional format sets 12- or 24-hour clocks; older firmware ignores it. |
 | `AD_CFG_BEGIN`, `AD_CFG_DATA <chunk>`, `AD_CFG_END` | `AD_CFG_BEGIN OK`, none, then `AD_CFG_END OK <keys>`, `INVALID`, `TOO_BIG <layoutMax>` or (protocol 5) `GRID <cols>x<rows>` | Pushes the key layout (JSON, chunked). See [Layout](#layout). |
-| `AD_GRID <cols>x<rows>` | `AD_GRID OK <cols>x<rows>` or `AD_GRID INVALID` | Switches to one of the panel's `grids` and keeps the choice (protocol 5). The keys on show are rearranged by the rules in [Key grids](GRID.md). The host then reads `get_info` again and pushes the page for the new grid. |
+| `AD_GRID <cols>x<rows>` | `AD_GRID OK <cols>x<rows>` or `AD_GRID INVALID` | Switches to one of the panel's `grids` and keeps the choice (protocol 5). The keys on show are rearranged by the rules in [Key grids](GRID.md). The host takes the grid from the answer and pushes the page for the new grid. |
 | `AD_IMG_BEGIN <id> <bytes> <crc32> [ack]`, `AD_IMG_DATA <offset> <hex>`, `AD_IMG_END` | `AD_IMG_END OK <id>`, `INVALID` or `FULL`; with `ack` also `AD_IMG_DATA OK <bytes received>` or `AD_IMG_DATA INVALID` | Uploads a key image. `FULL` means the image cache (8 MiB on the P4 boards, 2 MiB on the S3 boards) cannot hold it. See [Image upload](#image-upload). |
 | `AD_CONTEXT {"profile":"…","page":"…","canBack":true}` | `AD_CONTEXT OK` or `INVALID` | Profile, page and back state for the header. |
 | `AD_FEEDBACK ok <id>` or `AD_FEEDBACK alert <id>` | `AD_FEEDBACK OK` or `INVALID` | Ends the pressed highlight with a green or red flash. |
@@ -45,7 +45,7 @@ The host and the panel talk over USB Serial/JTAG at 115200 baud. On both CrowPan
 
 `AD_CFG_END` takes one JSON object, `{"buttons":[…]}`, of up to one key per slot (18 on 6 × 3) and `layoutMax` bytes: 16,384 on the P4 boards, 8,192 on the S3 boards and on firmware without the field. A bigger layout is answered `TOO_BIG <layoutMax>`. The host sends the layout once more if the panel does not answer within 4 s.
 
-On protocol 5 the object also names its grid, `{"grid":[7,4],"buttons":[…]}`. A layout without `grid` is 6 × 3. A layout for another grid than the panel's is answered `GRID <cols>x<rows>` with the panel's grid, and the host reads `get_info` again.
+On protocol 5 the object also names its grid, `{"grid":[7,4],"buttons":[…]}`. A layout without `grid` is 6 × 3. A layout for another grid than the panel's is answered `GRID <cols>x<rows>` with the panel's grid, and the host takes the grid from that answer and pushes the page again, placed for it.
 
 Each key needs `id` (1 to cols × rows, no duplicates) and a non-empty `label`. The other fields are optional:
 

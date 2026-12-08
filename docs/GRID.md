@@ -63,7 +63,7 @@ The values stay as they are until the 1280 × 800 layout raises them on the 10.1
 |---|---|---|
 | `AD_GRID <cols>x<rows>` | `AD_GRID OK <cols>x<rows>` or `AD_GRID INVALID` | Switches the panel to one of its `grids` and stores the choice on the panel, so it survives a restart. The panel rearranges its saved offline layout by the rules below and redraws it. |
 
-After `AD_GRID OK` the host asks for `get_info` again and pushes the current page for the new grid. A panel on
+After `AD_GRID OK` the host takes the grid from the answer and pushes the current page for the new grid. A panel on
 protocol 4 does not know `AD_GRID`; the host never sends it there.
 
 ### Layout
@@ -78,7 +78,8 @@ On protocol 5 the layout names the grid its slot numbers belong to:
 - `live` is `true` on music, a timer or a widget, so the panel keeps such a key at least 2 slots wide when it
   rearranges its saved layout.
 - A layout for another grid than the panel's is answered `AD_CFG_END GRID <cols>x<rows>`, with the panel's grid.
-  The host then reads `get_info` again and pushes the layout again. This catches a grid switched from elsewhere.
+  The host takes the grid from the answer and pushes the page again, placed for that grid. This catches a grid
+  switched from elsewhere.
 - A layout without `grid` is a 6 × 3 layout.
 - The panel saves the layout with its `grid`. A saved layout for another grid than the panel's (after `AD_GRID`, or
   a saved file from older firmware, which is 6 × 3) is rearranged by the rules below before the panel shows it.

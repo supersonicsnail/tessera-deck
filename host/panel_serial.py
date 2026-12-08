@@ -3,6 +3,7 @@ from collections import OrderedDict
 import hashlib
 import json
 
+import key_grid
 from platform_support import load
 import threading
 import time
@@ -14,8 +15,10 @@ except ImportError:
     serial = None
 
 BOARD_IDS = ('tessera-p4', 'tessera-p4-v3', 'tessera-p4-crowpanel7', 'tessera-s3-ws7', 'tessera-s3-ws7b', 'tessera-s3-8048s070', 'tessera-s3-crowpanel7')
-# 1: original, 2: hold events + protocol field, 3: key colors + ambient screen, 4: cockpit screens (agents, mixer, status)
-SUPPORTED_PROTOCOLS = (1, 2, 3, 4)
+# 1: original, 2: hold events + protocol field, 3: key colors + ambient screen, 4: cockpit screens (agents, mixer, status),
+# 5: key grids other than 6 x 3 (docs/GRID.md), only from a board that offers one
+SUPPORTED_PROTOCOLS = (1, 2, 3, 4, 5)
+GRID_PROTOCOL = 5
 HANDSHAKE_SECONDS = 2.5
 # On Linux the kernel raises DTR and RTS when the port opens, before pyserial can lower them. The UART boards wire
 # those lines to EN and IO0, so opening the port restarts the panel and it needs about 3 s to answer. Wait longer
@@ -27,7 +30,7 @@ ASK_AGAIN_SECONDS = 1.0
 SETTLE_AFTER_RESET_SECONDS = 1.5
 PANEL_CACHE_BYTES = 8 * 1024 * 1024  # what firmware without "imgCache" in get_info keeps; CacheLimit in esp/main/deck_images.cpp
 PANEL_SIZE = (1024, 600)  # what firmware without "w"/"h" in get_info has
-OFFLINE_LAYOUT_BYTES = 8192  # what the panel keeps in flash for offline use; LAYOUT_MAX in esp/main/main.cpp
+OFFLINE_LAYOUT_BYTES = 8192  # what firmware without "layoutMax" in get_info takes; LAYOUT_MAX in esp/main/main.cpp
 OTA_CHUNK = 512  # image bytes per AD_OTA_DATA line; OTA_CHUNK in esp/main/main.cpp
 OTA_WINDOW = 2048  # the panel acknowledges every OTA_WINDOW bytes; OTA_ACK_BYTES in esp/main/main.cpp
 OTA_ANSWER_SECONDS = 5  # the panel answers a window within tens of milliseconds; after this long the answer is lost
@@ -50,12 +53,29 @@ def restart_report(previous_boot, info):
     return f'Panel restarted ({reason})', notice
 
 
-def layout_payload(buttons):
-    return json.dumps({'buttons': buttons}, ensure_ascii=True, separators=(',', ':'))
+def layout_payload(buttons, grid=None):
+    """The AD_CFG layout; a panel on protocol 5 also gets the grid its slot numbers count in."""
+    body = {'grid': key_grid.stamp(grid), 'buttons': buttons} if grid else {'buttons': buttons}
+    return json.dumps(body, ensure_ascii=True, separators=(',', ':'))
 
 
-def layout_bytes(buttons):
-    return len(layout_payload(buttons).encode())
+def layout_bytes(buttons, grid=None):
+    return len(layout_payload(buttons, grid).encode())
+
+
+def panel_grid(info):
+    """The key grid of a panel from its get_info answer: 6 x 3 below protocol 5. ValueError for a grid nobody can use."""
+    if info.get('protocol', 1) < GRID_PROTOCOL:
+        return key_grid.DEFAULT
+    return key_grid.grid_from_info(info)
+
+
+class GridChanged(ValueError):
+    """The panel answered a layout with AD_CFG_END GRID: it shows another grid now (switched from elsewhere)."""
+
+    def __init__(self, grid):
+        super().__init__(f'The panel shows {grid} keys now')
+        self.grid = grid
 
 
 class DeviceRejected(ValueError):
@@ -82,6 +102,8 @@ class PanelSerial:
         self.rx = bytearray()
         self.cfg_done = threading.Event()
         self.cfg_reply = ''
+        self.grid_done = threading.Event()
+        self.grid_reply = ''
         self.asset_done = threading.Event()
         self.asset_reply = ''
         self.assets_sent = OrderedDict()  # name -> decoded bytes on the panel, oldest first
@@ -153,7 +175,47 @@ class PanelSerial:
         if type(protocol) is not int or protocol not in SUPPORTED_PROTOCOLS:
             raise DeviceRejected(f'Firmware protocol {protocol!r} is not supported (this host speaks '
                                  f'{SUPPORTED_PROTOCOLS[0]}-{SUPPORTED_PROTOCOLS[-1]}); update the firmware or the host', 'protocol', info)
+        try:
+            if protocol >= GRID_PROTOCOL:
+                key_grid.grids_from_info(info)
+        except ValueError as exc:
+            raise DeviceRejected(f'The panel reported a key grid Tessera cannot use: {exc}. Update the firmware or the host',
+                                 'protocol', info) from exc
         self.info = dict(info, protocol=protocol)
+
+    @property
+    def grid(self):
+        return panel_grid(getattr(self, 'info', {}))
+
+    @property
+    def grids(self):
+        info = getattr(self, 'info', {})
+        return key_grid.grids_from_info(info) if info.get('protocol', 1) >= GRID_PROTOCOL else [key_grid.DEFAULT]
+
+    @property
+    def layout_max(self):
+        value = getattr(self, 'info', {}).get('layoutMax')
+        return value if type(value) is int and value > 0 else OFFLINE_LAYOUT_BYTES
+
+    def layout_grid(self):
+        """The grid named in a layout: only a panel on protocol 5 reads it."""
+        return self.grid if getattr(self, 'info', {}).get('protocol', 1) >= GRID_PROTOCOL else None
+
+    grid_seconds = 4
+
+    def choose_grid(self, grid):
+        """AD_GRID: switch a panel that offers it to `grid`. The answer names the grid the panel shows now."""
+        if grid not in self.grids:
+            raise ValueError(f'This panel offers {", ".join(map(str, self.grids))} keys, not {grid}')
+        with self.write_lock:
+            self.grid_done.clear()
+            self.grid_reply = ''
+            self.send_line(f'AD_GRID {grid}')
+            if not self.grid_done.wait(self.grid_seconds):
+                raise TimeoutError('The panel did not answer the change of key grid')
+            if self.grid_reply != f'AD_GRID OK {grid}':
+                raise ValueError(f'The panel refused {grid} keys: {self.grid_reply}')
+            self.info = dict(self.info, cols=grid.cols, rows=grid.rows)
 
     @property
     def cache_bytes(self):
@@ -243,8 +305,8 @@ class PanelSerial:
     ack_seconds = 4
 
     def push_buttons(self, buttons):
-        payload = layout_payload(buttons)
-        if len(payload.encode()) > OFFLINE_LAYOUT_BYTES:
+        payload = layout_payload(buttons, self.layout_grid())
+        if len(payload.encode()) > self.layout_max:
             raise ValueError('The button layout is too large')
         try:
             self.push_payload(payload)
@@ -266,6 +328,10 @@ class PanelSerial:
             self.send_line('AD_CFG_END')
             if not self.cfg_done.wait(self.ack_seconds):
                 raise TimeoutError('The panel did not acknowledge the button layout')
+            if self.cfg_reply.startswith('AD_CFG_END GRID '):  # switched from elsewhere: the host pushes the page again
+                grid = key_grid.parse_grid(self.cfg_reply[16:])
+                self.info = dict(self.info, cols=grid.cols, rows=grid.rows)
+                raise GridChanged(grid)
             if not self.cfg_reply.startswith('AD_CFG_END OK'):
                 raise ValueError(self.cfg_reply)
 

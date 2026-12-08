@@ -15,13 +15,18 @@ def action_list_name(hold, double=False):
     return 'hold_actions' if hold else 'double_actions' if double else 'actions'
 
 
+def is_pinned(button):
+    return (button.get('_from') or ('page',))[0] == 'pinned'
+
+
 class PressMixin:
     """Methods of the Daemon; they use its state."""
 
     def give_feedback(self, button_id, ok):
-        """Tell the panel how a press went. A dimmed panel stays dim: it only gets the flash, not a wake."""
+        """Tell the panel how a press went. A dimmed panel stays dim: it only gets the flash, not a wake.
+        A key the panel does not show (a hidden key another key pressed) has no slot to flash."""
         panel = self.panel  # the main loop sets it to None on a reconnect without the state lock
-        if panel is not None:
+        if panel is not None and type(button_id) is int:
             if self.dimmed:
                 panel.feedback(button_id, ok, wake=False)
             else:
@@ -57,20 +62,22 @@ class PressMixin:
         if (self.profile, self.page) != where:
             self.local.page_moves = getattr(self.local, 'page_moves', 0) + 1
 
-    def is_slow(self, button_id, hold, double=False):
-        button = next((b for b in self.effective_buttons() if b['id'] == button_id), None)
+    def is_slow(self, target, hold, double=False):
+        button = self.find_button(target)
         if button is None:
             return False
-        return self.waits(self.resolved_button(button).get(action_list_name(hold, double), []))
+        return self.waits(self.resolved_button(button).get(action_list_name(hold, double), []), pinned=is_pinned(button))
 
-    def waits(self, actions, depth=0):
-        """Whether the list waits (shell, script, HTTP, delay, slow typing), following presses of other keys."""
+    def waits(self, actions, depth=0, pinned=False):
+        """Whether the list waits (shell, script, HTTP, delay, slow typing), following presses of other keys.
+        `pinned`: the list belongs to a pinned key, whose press numbers count in the pinned grid."""
         for action in actions:
             if action.get('type') in BLOCKING_ACTIONS or (action.get('type') == 'text' and action.get('delay_ms')):
                 return True
-            if action.get('type') == 'press' and depth < 8:  # depth: a loop of presses is refused when it runs
-                target = next((b for b in self.effective_buttons() if b['id'] == action.get('id')), None)
-                if target and self.waits(self.resolved_button(target).get('actions', []), depth + 1):
+            if action.get('type') == 'press' and depth < 8 and type(action.get('id')) is int:
+                # depth: a loop of presses is refused when it runs
+                target = self.find_button(self.action_target(action['id'], pinned))
+                if target and self.waits(self.resolved_button(target).get('actions', []), depth + 1, is_pinned(target)):
                     return True
         return False
 
@@ -144,26 +151,28 @@ class PressMixin:
                 self.slow_running.discard(identity)
             self.slow_slots.release()
 
-    def dispatch_press(self, button_id, hold=False, double=False):
-        identity = (self.profile, self.page, button_id)
-        if identity in self.active_press or len(self.active_press) >= 16:
-            raise ValueError('Circular button action')
-        buttons = self.effective_buttons()
-        button = next((b for b in buttons if b['id'] == button_id), None)
+    def dispatch_press(self, target, hold=False, double=False):
+        """Run a key's actions. `target` is a panel slot, or a stored key (see find_button) when an action presses it."""
+        button = self.find_button(target)
+        button_id = button['id'] if button is not None else target if type(target) is int else None
         if button is None:
             self.last_action = {'id': button_id, 'label': 'Unknown button', 'ok': False,
                                 'error': 'The button does not exist on the active page', 'at': time.time()}
             self.give_feedback(button_id, False)
             self.publish_runtime(True, force=True)
             return False
+        state_key = self.state_key(button)
+        identity = state_key + (button_id,)  # (profile, page or '*' for a pinned key, stored id, panel slot or None)
+        if any(entry[:3] == state_key for entry in self.active_press) or len(self.active_press) >= 16:
+            raise ValueError('Circular button action')
         if not self.active_press:
             self.state_set_by_action.clear()
         self.active_press.append(identity)
-        state_key = self.state_key(button)
         resolved = self.resolved_button(button)
         ok, error = False, ''
         try:
-            self.log(f'Button {button_id}: {button["label"]}' + (' (hold)' if hold else ' (double)' if double else ''))
+            name = button_id if button_id is not None else f'{state_key[2]} (hidden)'
+            self.log(f'Button {name}: {button["label"]}' + (' (hold)' if hold else ' (double)' if double else ''))
             steps, done = resolved.get(action_list_name(hold, double), []), 0
             moves = getattr(self.local, 'page_moves', 0)
             for action in steps:

@@ -182,6 +182,7 @@ jobs:
           /tmp/bench/bin/pip install --quiet pyserial==3.5 psutil==7.2.2 Pillow==13.0.0  # the versions in host/requirements.lock
           /tmp/bench/bin/python tests/cache_bench.py --exe build/native/cache_bench --check
           /tmp/bench/bin/python tests/cache_bench.py --exe build/native/cache_bench --old-firmware --check
+          /tmp/bench/bin/python tests/cache_bench.py --exe build/native/cache_bench --grid 7x4 --check
 
   firmware-boards:
     name: Firmware build for ${{ matrix.board }}
