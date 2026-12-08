@@ -1115,6 +1115,8 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
             return  # held open by a scanner or the writer: tried again next second
         try:
             command = json.loads(taken.read_text(encoding='utf-8'))
+            if 'grid' in command:  # the editor's grid choice
+                self.enqueue(('grid', key_grid.parse_grid(command['grid'])))
             if command.get('profile') in self.config['profiles']:
                 self.enqueue(('wake',))
                 if command.get('page') not in self.config['profiles'][command['profile']]['pages']:

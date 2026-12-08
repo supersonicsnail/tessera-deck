@@ -122,9 +122,16 @@ The panel shows the page's keys and the profile's pinned keys, converted from th
    pinned key has always won its slot. A wide page key that runs into a pinned key shrinks or is hidden by rule 3,
    and never slides or shrinks onto one.
 
-The editor shows the panel grid, with a note when keys are hidden ("10 keys hidden"). It never deletes or moves a
-hidden key; editing on a smaller panel leaves them as they are. The firmware applies rules 1 to 3 to its saved
-offline layout, which holds pinned and page keys together.
+The editor shows the panel grid, with a note when keys are hidden ("2 keys are not on this panel"). It never deletes
+or moves a hidden key; editing on a smaller panel leaves them as they are. A page made for a larger grid than the
+panel's shows its whole grid, with the cells the panel does not have dimmed, so a hidden key can still be seen and
+edited. The firmware applies rules 1 to 3 to its saved offline layout, which holds pinned and page keys together.
+
+The editor edits a profile in one grid, the largest of its pages, its pinned keys and the panel, so pinned keys and
+every page share one numbering while it edits. On saving, each page and the pinned keys go back to their own grid
+whenever their keys and press targets still fit it; only a page with a key outside its grid is saved with a larger
+one. The numbers in the editor's Move to slot and in press and state steps are slots of that grid, and Run now sends
+the key's slot on the panel.
 
 ## Numbers in actions
 

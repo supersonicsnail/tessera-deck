@@ -2,6 +2,108 @@
 'use strict';
 const $ = s => document.querySelector(s);
 const clone = value => structuredClone(value);
+/* ---- Key grids (docs/GRID.md): the rules of host/key_grid.py, checked against tests/fixtures/grid_cases.json ----
+   A grid is [cols, rows]; a key's id is its slot, row * cols + col + 1; a cell is [row, col] from 0. */
+const GRID_DEFAULT=[6,3],GRID_MAX_COLS=8,GRID_MAX_ROWS=4;
+const gridKeys=g=>g[0]*g[1];
+const gridName=g=>`${g[0]} × ${g[1]}`;
+const sameGrid=(a,b)=>a[0]===b[0]&&a[1]===b[1];
+function parseGrid(value) {
+  if(typeof value==='string'){const m=/^\s*(\d{1,2})\s*[x×X]\s*(\d{1,2})\s*$/.exec(value);if(!m)throw new Error(`Not a grid: ${value}`);value=[Number(m[1]),Number(m[2])];}
+  if(!Array.isArray(value)||value.length!==2||!value.every(Number.isInteger)||typeof value[0]==='boolean')throw new Error('A grid is [columns, rows]');
+  const [cols,rows]=value;if(cols<1||cols>GRID_MAX_COLS||rows<1||rows>GRID_MAX_ROWS)throw new Error(`Tessera grids are 1-${GRID_MAX_COLS} × 1-${GRID_MAX_ROWS}`);
+  return [cols,rows];
+}
+function gridCell(slot,g) {if(!Number.isInteger(slot)||slot<1||slot>gridKeys(g))throw new Error(`Slot ${slot} is not on a ${gridName(g)} grid`);return [Math.floor((slot-1)/g[0]),(slot-1)%g[0]];}
+const gridSlot=(row,col,g)=>row*g[0]+col+1;
+const spanOf=b=>b.span||1;
+const minSpan=b=>b.live?2:1;
+/* A key `span` slots wide from `slot` stays inside the grid and on one row. */
+function gridSpanFits(slot,span,g) {return Number.isInteger(slot)&&slot>=1&&slot<=gridKeys(g)&&(slot-1)%g[0]+span<=g[0];}
+function gridCells(list,g) {const used=new Set();for(const b of list){const [row,col]=gridCell(b.id,g);for(let x=0;x<spanOf(b);x++)used.add(`${row},${col+x}`);}return used;}
+/* A page made on `source` as a panel with the `target` grid shows it: {buttons, hidden: [[key, reason]], slots: {stored id: shown id or null}}. */
+function gridConvert(list,source,target,taken=new Set()) {
+  const used=new Set(taken),shown=[],hidden=[],slots={},overflow=[];
+  const free=(row,col,span)=>Array.from({length:span},(_,x)=>`${row},${col+x}`).every(c=>!used.has(c));
+  const place=(b,row,col,span)=>{for(let x=0;x<span;x++)used.add(`${row},${col+x}`);const moved={...b,id:gridSlot(row,col,target)};if(span>1)moved.span=span;else delete moved.span;shown.push(moved);slots[b.id]=moved.id;};
+  const hide=(b,reason)=>{hidden.push([b,reason]);slots[b.id]=null;};
+  for(const b of [...list].sort((a,c)=>a.id-c.id)){
+    const [row,col]=gridCell(b.id,source),span=spanOf(b);
+    if(row>=target[1]||col>=target[0])hide(b,'outside');
+    else if(used.has(`${row},${col}`))hide(b,'covered');
+    else if(col+span<=target[0]&&free(row,col,span))place(b,row,col,span);
+    else overflow.push([b,row,col,span]);
+  }
+  for(const [b,row,col,span] of overflow){
+    const start=target[0]-span;
+    if(start>=0&&start<col&&free(row,start,span)){place(b,row,start,span);continue;}
+    let room=0;for(let width=Math.min(span,target[0]-col);width>=minSpan(b);width--)if(free(row,col,width)){room=width;break;}
+    if(room)place(b,row,col,room);else hide(b,'no-room');
+  }
+  shown.sort((a,c)=>a.id-c.id);return {buttons:shown,hidden,slots};
+}
+/* The panel's view of a page with the pinned keys on top: pinned keys first, then the page around them. */
+function gridPlacePage(list,g,pinned,pinnedGrid,panel) {
+  const top=gridConvert(pinned,pinnedGrid,panel),below=gridConvert(list,g,panel,gridCells(top.buttons,panel));
+  return {buttons:[...below.buttons,...top.buttons].sort((a,c)=>a.id-c.id),hidden:[...below.hidden,...top.hidden],page:below,pinned:top};
+}
+const stampOf=value=>{try{return parseGrid(value);}catch{return GRID_DEFAULT;}};
+/* The press and state numbers a list's own keys hold: slots in that list's grid. */
+function eachTarget(list,fn) {
+  for(const b of list)for(const holder of [b,...(b.states||[])])for(const steps of [holder.actions,...(holder===b?[b.hold_actions,b.double_actions]:[])])
+    for(const a of steps||[]){if(a.type==='press'&&Number.isInteger(a.id))fn(a,'id');else if(a.type==='state'&&Number.isInteger(a.button))fn(a,'button');}
+}
+/* Renumber a list from grid `a` to grid `b`, keeping every key's and every press target's cell. Null when one does not fit `b`. */
+function regrid(list,a,b) {
+  if(sameGrid(a,b))return list;
+  const move=slot=>{if(!Number.isInteger(slot)||slot<1||slot>gridKeys(a))return slot;const [row,col]=gridCell(slot,a);return row<b[1]&&col<b[0]?gridSlot(row,col,b):null;};
+  const out=clone(list);let fits=true;
+  for(const key of out){const id=move(key.id);if(id===null||(key.id>=1&&key.id<=gridKeys(a)&&!gridSpanFits(id,spanOf(key),b)))fits=false;else key.id=id;}
+  eachTarget(out,(step,field)=>{const to=move(step[field]);if(to===null)fits=false;else step[field]=to;});
+  return fits?out:null;
+}
+const biggest=grids=>[Math.max(...grids.map(g=>g[0])),Math.max(...grids.map(g=>g[1]))];
+/* The editor edits a profile in one grid: the largest of its pages, its pinned keys and the panel. editProfile turns a stored
+   profile into that form (remembering each list's own grid in `_grids`); storedProfile turns it back, and a list goes back to
+   its own grid whenever its keys still fit, so a 6 x 3 page stays 6 x 3 (and readable by older Tessera) until a key needs more. */
+function editProfile(item,panel) {
+  if(item._grids)return item;
+  const out={...item},pages=item.pages||{},stamps=item.grids||{};
+  const own={pages:Object.fromEntries(Object.keys(pages).map(name=>[name,stampOf(stamps[name]??GRID_DEFAULT)])),pinned:stampOf(item.pinned_grid??GRID_DEFAULT)};
+  const work=biggest([panel,own.pinned,...Object.values(own.pages)]);
+  out.pages=Object.fromEntries(Object.entries(pages).map(([name,list])=>[name,regrid(list,own.pages[name],work)||list]));
+  if(item.pinned)out.pinned=regrid(item.pinned,own.pinned,work)||item.pinned;
+  delete out.grids;delete out.pinned_grid;out._grids={work,...own};return out;
+}
+function storedProfile(item,panel) {
+  if(!item._grids)return item;
+  const {_grids:{work,pages:own={},pinned:pinnedOwn},...out}=item,grids={};
+  const back=(list,mine)=>{for(const g of [mine,panel,work]){if(!g||g[0]>work[0]||g[1]>work[1])continue;const moved=regrid(list,work,g);if(moved)return [moved,g];}return [list,work];};
+  out.pages={};
+  for(const [name,list] of Object.entries(item.pages)){const [moved,g]=back(list,own[name]);out.pages[name]=moved;if(!sameGrid(g,GRID_DEFAULT))grids[name]=[...g];}
+  if(Object.keys(grids).length)out.grids=grids;
+  if(item.pinned){const [moved,g]=back(item.pinned,pinnedOwn);out.pinned=moved;if(!sameGrid(g,GRID_DEFAULT))out.pinned_grid=[...g];}
+  return out;
+}
+const mapProfiles=(source,fn)=>source?.profiles?{...source,profiles:Object.fromEntries(Object.entries(source.profiles).map(([name,item])=>[name,fn(item)]))}:source;
+/* The panel's grid (or the last panel's): what the editor shows and what a new page is made for. */
+let viewGrid=GRID_DEFAULT;
+const toEditing=source=>mapProfiles(source,item=>editProfile(item,viewGrid));
+const toStored=source=>mapProfiles(source,item=>storedProfile(item,viewGrid));
+/* The grid the profile is edited in: every key number on the page and in its press and state steps counts in it. */
+function workGrid(owner=profile) {return config?.profiles?.[owner]?._grids?.work||viewGrid;}
+const allSlots=(g=workGrid())=>Array.from({length:gridKeys(g)},(_,i)=>i+1);
+/* Keys of this page (and pinned keys) the panel does not show: first cell past the panel's grid. */
+function offPanel(b,g=workGrid()) {const [row,col]=gridCell(b.id,g);return row>=viewGrid[1]||col>=viewGrid[0];}
+/* The panel shows another grid now (or the editor learned the last one): edit every profile in a grid that holds it. */
+function setViewGrid(value) {
+  let next;try{next=parseGrid(value);}catch{return false;}
+  if(sameGrid(next,viewGrid))return false;
+  const stored=config&&toStored(config),undoable=[...history,...future].map(toStored);
+  viewGrid=next;
+  if(config){config=toEditing(stored);history=history.map((_,i)=>toEditing(undoable[i]));future=future.map((_,i)=>toEditing(undoable[history.length+i]));}
+  return true;
+}
 const icons = {ok:'✓',close:'✕',settings:'⚙',home:'⌂',folder:'▱',download:'↓',refresh:'↻',play:'▶',pause:'Ⅱ',stop:'■',plus:'＋',minus:'−',loop:'↺',list:'☷',upload:'↑',bolt:'ϟ',bell:'♧',wifi:'◉',trash:'⌫',edit:'✎'};
 const iconNames = {ok:'Check',close:'Cross',settings:'Settings',home:'Home',folder:'Folder',download:'Download',refresh:'Refresh',play:'Play',pause:'Pause',stop:'Stop',plus:'Plus',minus:'Minus',loop:'Repeat',list:'List',upload:'Upload',bolt:'Bolt',bell:'Alert',wifi:'Network',trash:'Delete',edit:'Edit'};
 const kinds = {
@@ -18,7 +120,7 @@ const kinds = {
   shell:{name:'Run command',icon:'settings',field:'command',label:'Command',placeholder:'The command runs when the key is pressed',group:'Advanced'},
   script:{name:'Run script',icon:'settings',field:'path',label:'Script file',placeholder:'Full path of a .py, .pyw, .ps1, .bat, .cmd, .ahk or .js file',group:'Advanced'},
   http:{name:'HTTP request',icon:'wifi',field:'url',label:'Address',placeholder:'https://…',group:'Advanced'},
-  press:{name:'Trigger another key',icon:'loop',field:'id',label:'Key number (1–18)',group:'Advanced'},
+  press:{name:'Trigger another key',icon:'loop',field:'id',label:'Key number',group:'Advanced'},
   audio:{name:'Mute / unmute audio',icon:'settings',field:'target',label:'Device',group:'On the computer'},
   media:{name:'Shuffle / repeat',icon:'loop',field:'op',label:'Media player option',group:'On the computer'},
   remote_media:{name:'Remote media',icon:'play',field:'op',label:'Media control of a paired device',group:'Other devices',library:false},
@@ -27,7 +129,7 @@ const kinds = {
   screen:{name:'Switch screen',icon:'home',field:'show',label:'Show on the panel',group:'More actions'},
   timer:{name:'Timer',icon:'pause',field:'name',label:'Timer name',placeholder:'for example tea',group:'On the computer'},
   set:{name:'Set variable',icon:'edit',field:'variable',label:'Variable name',group:'Advanced'},
-  state:{name:'Set key state',icon:'loop',field:'button',label:'Key number (1–18)',group:'Advanced'},
+  state:{name:'Set key state',icon:'loop',field:'button',label:'Key number',group:'Advanced'},
   home:{name:'Go home',icon:'home',field:null,label:'Go to the first page of the default profile',group:'Navigation'},
   clipboard:{name:'Copy to clipboard',icon:'download',field:'text',label:'Text to copy',placeholder:'Text; $(var:name) and $(time) work too',group:'On the computer'},
   window:{name:'Window',icon:'list',field:'op',label:'Window operation',group:'On the computer'},
@@ -253,7 +355,7 @@ function togglePin() {
   }
   // This page may hold its own key hidden under the pinned one: keep it, and put the unpinned key on free slots instead.
   const free=id=>spanFits(id,span,[b])&&!buttons().some(v=>overlaps(v,id,span));
-  const slot=[b.id,...Array.from({length:18},(_,i)=>i+1)].find(free);
+  const slot=[b.id,...allSlots()].find(free);
   if(!slot)return toast('This page has no free slots for the key.');
   const from=b.id;mutate(()=>{p.pinned.splice(p.pinned.indexOf(b),1);b.id=slot;buttons().push(b);selected=slot;});
   if(slot!==from)toast(`This page has its own key on slot ${from}, so the unpinned key moved to slot ${slot}.`);
@@ -262,7 +364,7 @@ function togglePin() {
 function uniqueName(base,names) {base=String(base).slice(0,90);let name=`${base} copy`,number=2;while(names.includes(name))name=`${base} copy ${number++}`;return name;}
 function clearButton() {if(!current())return;mutate(()=>{const list=owner(),at=list.findIndex(x=>x.id===selected);if(at>=0)list.splice(at,1);});}
 function duplicateButton() {
-  const source=current(),slot=Array.from({length:18},(_,i)=>i+1).find(id=>spanFits(id,source?.span||1));
+  const source=current(),slot=allSlots().find(id=>spanFits(id,source?.span||1));
   if(!source)return;if(!slot)return toast('This page has no free slots.');
   mutate(()=>{buttons().push({...clone(source),id:slot});selected=slot;editState=0;});
   toast(`The key was duplicated to slot ${slot}.`);
@@ -274,7 +376,7 @@ function duplicateProfile() {
 }
 function duplicatePage() {
   const pages=config.profiles[profile].pages,name=uniqueName(page,Object.keys(pages));
-  mutate(()=>{pages[name]=clone(pages[page]);page=name;selected=1;editState=0;});
+  mutate(()=>{pages[name]=clone(pages[page]);const own=config.profiles[profile]._grids?.pages;if(own?.[page])own[name]=own[page];page=name;selected=1;editState=0;});
   renderAll();toast(`Page “${name}” was created.`);
 }
 // Only the upload: returns the stored image id and touches no key.
@@ -296,10 +398,10 @@ function nameProblem(b) {
   if((b.states||[]).some(state=>state.label!==undefined&&!String(state.label).trim()))return 'give every state of the toggle key a name';
   return '';
 }
-function stepProblem(a,pages) {
+function stepProblem(a,pages,keys) {
   const kind=kinds[a.type];if(!kind)return '';  // a type the editor does not know (a plugin's, say) goes as it is: the host checks it
   if(kind.field&&a.type!=='text'&&(a[kind.field]===undefined||String(a[kind.field]).trim()===''))return 'fill in '+kind.label.toLowerCase();
-  return valueProblem(a,pages);
+  return valueProblem(a,pages,keys);
 }
 /* The host refuses the whole configuration over one bad value, so a step it would refuse stays a draft like an empty one (rules from config_check.py). */
 const NAME_RULE=/^[A-Za-z0-9_.-]{1,64}$/;
@@ -312,10 +414,10 @@ function pluginArgsProblem(args) {
   if(!args||typeof args!=='object'||Array.isArray(args))return 'write the arguments as a JSON object, for example {"name": "Gaming"}';
   return hostJson(args).length>1024?'shorten the arguments to at most 1024 characters':'';
 }
-function valueProblem(a,pages) {
+function valueProblem(a,pages,keys=gridKeys(workGrid())) {
   const whole=(v,low,high)=>Number.isInteger(v)&&v>=low&&v<=high;
   const chars=v=>[...String(v)].length;  // counted like Python's len: an emoji is one character, not two
-  if((a.type==='press'&&!whole(a.id,1,18))||(a.type==='state'&&!whole(a.button,1,18)))return 'use a key number from 1 to 18';
+  if((a.type==='press'&&!whole(a.id,1,keys))||(a.type==='state'&&!whole(a.button,1,keys)))return `use a key number from 1 to ${keys}`;
   if(a.type==='delay'&&!whole(a.ms,0,60000))return 'use a wait of 0 to 60000 milliseconds';
   const host=(typeof hostRules==='object'&&hostRules)||{};
   if(a.type==='hotkey'&&String(a.keys).split('+').some(part=>!part.trim()))return 'finish the key combination';
@@ -364,7 +466,7 @@ function switchProfileStep(a,name) {a.profile=name;if(a.page!==undefined&&!confi
 function keyProblem(b,owner=profile) {
   const pages=Object.keys(config.profiles[owner]?.pages||{});
   const name=nameProblem(b);if(name)return name;
-  for(const holder of [b,...(b.states||[])]) for(const a of [...(holder.actions||[]),...(holder===b?[...(b.hold_actions||[]),...(b.double_actions||[])]:[])]) {const step=stepProblem(a,pages);if(step)return step;}
+  for(const holder of [b,...(b.states||[])]) for(const a of [...(holder.actions||[]),...(holder===b?[...(b.hold_actions||[]),...(b.double_actions||[])]:[])]) {const step=stepProblem(a,pages,gridKeys(workGrid(owner)));if(step)return step;}
   return '';
 }
 function draftProblems() {
@@ -382,7 +484,7 @@ function savable(source) {
     for(const name of Object.keys(item.pages))item.pages[name]=item.pages[name].filter(b=>!nameProblem(b));
     if(item.pinned)item.pinned=item.pinned.filter(b=>!nameProblem(b));
     const pages=Object.keys(item.pages);
-    rewriteActions(profileButtons(item).filter(b=>keyProblem(b,owner)),a=>stepProblem(a,pages)?null:a);  // finished keys go as they are, so a merge sees no change
+    rewriteActions(profileButtons(item).filter(b=>keyProblem(b,owner)),a=>stepProblem(a,pages,gridKeys(workGrid(owner)))?null:a);  // finished keys go as they are, so a merge sees no change
   }
   return sent;
 }
@@ -414,16 +516,18 @@ let savedBase=null;  // the configuration as the PC last had it: lets a change m
 /* Another program (the tray's brightness, the terminal editor) saved meanwhile: take its changes where this
    editor changed nothing, and give up only when both changed the same part. */
 async function mergeFromDisk() {
-  const disk=await api('config'),merged={},taken=[];
+  const disk=await api('config'),merged={},taken=[],mine=toStored(config);  // compared as stored: the editor's own grids are not a change
   for(const key of new Set([...Object.keys(disk.config),...Object.keys(config)])){
-    const there=JSON.stringify(disk.config[key]),before=JSON.stringify(savedBase?.[key]),here=JSON.stringify(config[key]);
+    const there=JSON.stringify(disk.config[key]),before=JSON.stringify(savedBase?.[key]),here=JSON.stringify(mine[key]);
     if(there===before||there===here)merged[key]=config[key];
     else if(here===before){merged[key]=disk.config[key];taken.push(key);}
     else return false;
     if(merged[key]===undefined)delete merged[key];
   }
   // The undo steps get the other program's parts too, or an undo would save the old ones over them.
-  for(const snapshot of [...history,...future])for(const key of taken){if(disk.config[key]===undefined)delete snapshot[key];else snapshot[key]=clone(disk.config[key]);}
+  const theirs=toEditing(clone(disk.config));
+  for(const snapshot of [...history,...future])for(const key of taken){if(disk.config[key]===undefined)delete snapshot[key];else snapshot[key]=clone(theirs[key]);}
+  for(const key of taken)merged[key]=theirs[key];
   config=merged;savedBase=clone(disk.config);revision=disk.revision;renderAll();return true;
 }
 async function save() {
@@ -435,7 +539,7 @@ async function save() {
   if(conflicted)throw new Error('Reload the configuration to resolve the conflict.');
   saving=true;const sentVersion=version;
   try {
-    const sent=savable(config);saveInFlight=api('config',{config:sent,revision});
+    const sent=savable(toStored(config));saveInFlight=api('config',{config:sent,revision});
     const result=await saveInFlight;revision=result.revision;savedBase=sent;if(configError){configError='';renderStatusBar();}  // the file is whole again
     if(version===sentVersion){dirty=false;const same=dashboard.device?.profile===profile&&dashboard.device?.page===page;
       const onPanel=same&&dashboard.device?.connected;
@@ -461,9 +565,9 @@ function ensureSelection() {
   const selectedButton=current();if(!selectedButton?.states||editState>=selectedButton.states.length)editState=0;
 }
 function options(select,values,value) {select.replaceChildren(...values.map(v=>{const pair=Array.isArray(v)?v:[v,v];return element('option',{value:pair[0],text:pair[1]});}));select.value=value;}
-/* A key of `span` slots starting at `id` must sit on one row, inside the 18 slots, on slots no other key (apart from `skip`) uses. */
+/* A key of `span` slots starting at `id` must sit on one row of the grid, on slots no other key (apart from `skip`) uses. */
 function spanFits(id,span,skip=[]) {
-  if(id<1||id+span-1>18||Math.floor((id-1)/6)!==Math.floor((id+span-2)/6))return false;
+  if(!gridSpanFits(id,span,workGrid()))return false;
   return !visibleButtons().some(b=>!skip.includes(b)&&b.id<id+span&&id<b.id+(b.span||1));
 }
 function moveSlot(source,target) {
@@ -478,7 +582,7 @@ function moveSlot(source,target) {
 }
 /* Alt+arrow: the key moves one slot; a key already there changes places with it (a covered slot means its wide key). */
 function moveKey(id,delta) {
-  let target=id+delta;if(!visibleButtons().some(b=>b.id===id)||target<1||target>18)return;
+  let target=id+delta;if(!visibleButtons().some(b=>b.id===id)||target<1||target>gridKeys(workGrid()))return;
   const wide=visibleButtons().find(b=>b.id!==id&&b.id<target&&target<b.id+(b.span||1));if(wide)target=wide.id;
   moveSlot(id,target);$(`[data-slot="${selected}"]`)?.focus();
 }
@@ -498,7 +602,13 @@ function renderPages() {
   rovingTabs('#page-list',false);
   $('#page-list .page-chip.active')?.scrollIntoView({block:'nearest',inline:'nearest'});  // a long row of pages scrolls; keep the open one in view
 }
-const DEVICE={cell:150,gap:17,x:19,y:17};
+/* Where the keys sit on the 1024 x 600 screen: 6 x 3 keys of 150 px fill it; more keys share the same area. */
+const DEVICE={cell:150,gap:17,x:19,y:17,cols:6};
+function deviceLayout(g=workGrid()) {
+  const width=6*150+5*17,height=3*150+2*17,gap=17,cell=Math.floor(Math.min((width-(g[0]-1)*gap)/g[0],(height-(g[1]-1)*gap)/g[1]));
+  Object.assign(DEVICE,{cell,gap,cols:g[0],x:19+Math.floor((width-(g[0]*cell+(g[0]-1)*gap))/2),y:17});
+  return DEVICE;
+}
 function tileGeometry(b) {
   const title=b?.title||{},position=title.position||'bottom',size=title.size||16;
   const px=title.bold&&size===16?20:size;
@@ -540,21 +650,37 @@ function gaugeIcon(b,live) {
   return out;
 }
 function deviceShowsSelection() {const d=dashboard.device;return !!d?.connected&&d.profile===profile&&d.page===page;}
+/* Keys the panel's grid has no room for: say how many (they are kept), and offer the grids the panel can switch to. */
+function renderHiddenNote() {
+  const note=$('#hidden-note'),g=workGrid();if(!note)return;
+  const off=visibleButtons().filter(b=>offPanel(b,g)).length;
+  note.hidden=!off;
+  note.textContent=off?`${off} key${off===1?' is':'s are'} not on this panel: it shows ${gridName(viewGrid)} keys. ${off===1?'It is':'They are'} kept, dimmed here, and show on a panel with more keys.`:'';
+  const label=$('#grid-choice-label'),choice=$('#grid-choice'),d=dashboard.device||{};
+  const grids=(d.connected&&Array.isArray(d.grids)?d.grids:[]).map(stampOf);
+  label.hidden=grids.length<2;if(label.hidden)return;
+  options(choice,grids.map(item=>[`${item[0]}x${item[1]}`,gridName(item)]),`${viewGrid[0]}x${viewGrid[1]}`);
+  choice.onchange=()=>api('command/grid',{grid:choice.value}).then(result=>{toast(result.message);pollStatus();}).catch(showError);
+}
 function renderGrid() {
   const grid=$('#deck-grid');const focused=document.activeElement?.dataset.slot;
   const live=deviceShowsSelection()?(dashboard.device?.gauges||{}):{};
   const shown=[...grid.children];
   const covered=new Set();for(const wide of visibleButtons())for(let extra=1;extra<(wide.span||1);extra++)covered.add(wide.id+extra);
-  const next=Array.from({length:18},(_,index)=>{
+  const g=workGrid(),cols=deviceLayout(g).cols;grid.setAttribute('aria-label',`Deck: ${gridKeys(g)} key slots`);
+  renderHiddenNote();
+  const next=Array.from({length:gridKeys(g)},(_,index)=>{
     const id=index+1,base=visibleButtons().find(b=>b.id===id),b=base&&{...base,...(id===selected?appearance(base):base.states?.[0]||{})};
     const colors=b?.status?.colors,now=String(dashboard.vars?.[b?.status?.var]??'');if(colors&&Object.hasOwn(colors,now))b.color=colors[now];  // as the host shows it now; b is a copy
     const tile=element('button',{class:'deck-key'+(!b?' empty':'')+(id===selected?' selected':''),type:'button',draggable:'false',
       'data-slot':id,'aria-label':`Key ${id}: ${b?.label||'Empty slot'}`,'aria-pressed':id===selected,
       onclick:()=>{selected=id;editState=0;renderGrid();renderInspector();}});
-    tile.style.left=`${DEVICE.x+(index%6)*(DEVICE.cell+DEVICE.gap)}px`;
-    tile.style.top=`${DEVICE.y+Math.floor(index/6)*(DEVICE.cell+DEVICE.gap)}px`;
+    tile.style.left=`${DEVICE.x+(index%cols)*(DEVICE.cell+DEVICE.gap)}px`;
+    tile.style.top=`${DEVICE.y+Math.floor(index/cols)*(DEVICE.cell+DEVICE.gap)}px`;
+    const scale=DEVICE.cell/150;if(scale!==1){tile.style.transform=`scale(${scale.toFixed(4)})`;tile.style.transformOrigin='0 0';}  // a tile is drawn at 150 px, as on the panel's 6 x 3
+    if(offPanel({id},g)){tile.classList.add('off-panel');tile.title='Not on this panel: its grid is smaller. The key is kept and shows on a panel with more keys.';}
     tile.style.setProperty('--key-color',b?.color||'#92edba');
-    if(b?.span>1){tile.classList.add('wide');tile.style.width=`${b.span*DEVICE.cell+(b.span-1)*DEVICE.gap}px`;tile.style.zIndex='2';}
+    if(b?.span>1){tile.classList.add('wide');tile.style.width=`${(b.span*DEVICE.cell+(b.span-1)*DEVICE.gap)/scale}px`;tile.style.zIndex='2';}
     if(covered.has(id)){tile.style.visibility='hidden';tile.tabIndex=-1;tile.style.pointerEvents='none';}
     const look={...(b?config.theme:{})};
     for(const key of ['bg','text_color','border'])if(b?.[key])look[key]=b[key];
@@ -595,7 +721,7 @@ function renderGrid() {
       if(source&&source!==id)moveSlot(source,id);
       else {const key=event.dataTransfer.getData('application/x-deck-action');if(key)addAction(key,id);}
     });
-    tile.addEventListener('keydown',event=>{const delta={ArrowRight:1,ArrowLeft:-1,ArrowDown:6,ArrowUp:-6}[event.key];if(delta&&event.altKey){event.preventDefault();moveKey(id,delta);}else if(delta){event.preventDefault();let target=Math.max(1,Math.min(18,id+delta));const wide=visibleButtons().find(b=>b.id<target&&target<b.id+(b.span||1));if(wide)target=delta===1?wide.id+wide.span:wide.id;selected=target>18?id:target;renderGrid();renderInspector();$(`[data-slot="${selected}"]`).focus();}});
+    tile.addEventListener('keydown',event=>{const delta={ArrowRight:1,ArrowLeft:-1,ArrowDown:cols,ArrowUp:-cols}[event.key];if(delta&&event.altKey){event.preventDefault();moveKey(id,delta);}else if(delta){event.preventDefault();const last=gridKeys(g);let target=Math.max(1,Math.min(last,id+delta));const wide=visibleButtons().find(b=>b.id<target&&target<b.id+(b.span||1));if(wide)target=delta===1?wide.id+wide.span:wide.id;selected=target>last?id:target;renderGrid();renderInspector();$(`[data-slot="${selected}"]`).focus();}});
     if(b)tile.addEventListener('dblclick',event=>{event.preventDefault();renameButton(id);});
     return tile;
   });
@@ -663,8 +789,8 @@ function moveToPage(id,name) {
   const p=config.profiles[profile],b=buttons().find(v=>v.id===id);
   if(!b)return toast('A pinned key is on every page already.');
   const span=b.span||1,there=[...p.pages[name],...(p.pinned||[])];
-  const free=slot=>slot+span-1<=18&&Math.floor((slot-1)/6)===Math.floor((slot+span-2)/6)&&!there.some(v=>overlaps(v,slot,span));
-  const slot=[id,...Array.from({length:18},(_,i)=>i+1)].find(free);
+  const free=slot=>gridSpanFits(slot,span,workGrid())&&!there.some(v=>overlaps(v,slot,span));
+  const slot=[id,...allSlots()].find(free);
   if(!slot)return toast(`Page “${name}” has no free slot for this key.`);
   mutate(()=>{buttons().splice(buttons().indexOf(b),1);b.id=slot;p.pages[name].push(b);});
   toast(`Moved key ${id} to page “${name}”, slot ${slot}.`,true);
@@ -698,8 +824,8 @@ function addAction(key,id=null) {
   const fresh=id===null;
   if(fresh){
     const span=key.startsWith('widget:')?WIDGETS.find(w=>w.kind===key.slice(7))?.span||2:1;
-    id=[selected,...Array.from({length:18},(_,i)=>i+1)].find(slot=>spanFits(slot,span));
-    if(!id)return toast('This page has all 18 keys. Put the action on a new page (＋ beside the page tabs), or drop it on a key to add a step.');
+    id=[selected,...allSlots()].find(slot=>spanFits(slot,span));
+    if(!id)return toast(`This page has all ${gridKeys(workGrid())} keys.`+' Put the action on a new page (＋ beside the page tabs), or drop it on a key to add a step.');
   }
   if(key.startsWith('widget:'))return addWidget(key.slice(7),id);
   const item=actionTemplate(key);if(!item)return;

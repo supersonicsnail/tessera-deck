@@ -188,7 +188,7 @@ function renderInspector() {
   for(const [id,nodes] of Object.entries(groups))for(const node of nodes){if(!node)continue;node.hidden=id!==inspectorTab;if(node.classList.contains('inspector-section')){node.open=true;node.classList.add('tabbed');}}
   // what applies to the whole key sits under the tabs, so it shows on every tab
   panel.append(element('div',{class:'inspector-footer'},element('div',{class:'inspector-tools'},button('Test',()=>testButton().catch(showError),'outline'),button('Copy',copyButton,'outline'),button('Paste',pasteButton,'outline'),button('Clear',clearButton,'quiet danger','Clear this key')),
-    field('Move to slot',String(selected),value=>moveSlot(selected,Number(value)),{values:Array.from({length:18},(_,i)=>String(i+1))}),
+    field('Move to slot',String(selected),value=>moveSlot(selected,Number(value)),{values:allSlots().map(String)}),
     text('p','Changes are saved automatically. Nothing runs in the editor. Keys run only when you press them on the panel, or with Test and then Run now.','hint')));
   if(focusAt>=0)panel.querySelectorAll(controls)[focusAt]?.focus();
 }
@@ -388,7 +388,7 @@ function renderTimerStep(step,action,index) {
   const sound=element('label',{class:'check-option'},element('input',{type:'checkbox'}),element('span',{},text('strong','Play a sound when finished')));
   const box=sound.querySelector('input');box.checked=!!action.sound;box.onchange=()=>mutate(()=>{activeActions()[index].sound=box.checked;},false);step.append(sound);
   const pressed=action.actions?.find(a=>a.type==='press')?.id;
-  step.append(optionalNumber('When finished, press key (optional, 1-18)',pressed,v=>mutate(()=>{const target=activeActions()[index];if(v>=1&&v<=18)target.actions=[{type:'press',id:v}];else delete target.actions;},false)));
+  step.append(optionalNumber(`When finished, press key (optional, 1-${gridKeys(workGrid())})`,pressed,v=>mutate(()=>{const target=activeActions()[index];if(v>=1&&v<=gridKeys(workGrid()))target.actions=[{type:'press',id:v}];else delete target.actions;},false)));
   step.append(button('◔ Show the countdown ring on this key',()=>mutate(()=>{const base=current();base.gauge={key:`timer:${action.name||'timer'}`,max:action.seconds||300,fmt:'clock'};}),'outline'),
     text('p',`Show the time in a key name with $(timer:${action.name||'name'}) or as a ring on a wide key (Shows). The timer keeps running while Tessera is closed.`,'hint'));
 }
@@ -407,7 +407,7 @@ function openTemplates() {
   dialog('Profile from a template',[{name:'template',label:'Choose template',options:choices,value:'0',note:'The template is added as a new profile. Your existing profiles are kept.'}],values=>{
     const template=actionCatalog.templates[Number(values.template)];if(!template)throw new Error('Choose a valid template.');
     let name=template.name,suffix=2;while(config.profiles[name])name=`${template.name} ${suffix++}`;
-    mutate(()=>{config.profiles[name]=clone(template.profile);profile=name;page=Object.keys(config.profiles[name].pages)[0];selected=1;editState=0;});renderAll();toast(`Profile “${name}” was added.`);
+    mutate(()=>{config.profiles[name]=editProfile(clone(template.profile),viewGrid);profile=name;page=Object.keys(config.profiles[name].pages)[0];selected=1;editState=0;});renderAll();toast(`Profile “${name}” was added.`);
   },'Add profile');
 }
 /* link: the step at `index` becomes a folder to the new page, which gets a Back key; either way the editor opens the new page. */
@@ -415,7 +415,7 @@ function newPage(link=false,index=0,suggested='',onCancel=null) {let made=false;
   const name=values.name.trim();if(!name||config.profiles[profile].pages[name])throw new Error('Choose a new page name.');
   made=true;mutate(()=>{config.profiles[profile].pages[name]=[];if(link){activeActions()[index].page=name;activeActions()[index].type='folder';
     const view=appearance();if(!view.label?.trim()||['Folder','Go to page',kinds.folder.name,kinds.page.name].includes(view.label))view.label=name;  // a default name becomes the page name
-    config.profiles[profile].pages[name].push({id:17,label:'Back',icon:'home',color:'#A3B2BC',actions:[{type:'back'}]});}
+    config.profiles[profile].pages[name].push({id:gridSlot(...gridCell(17,GRID_DEFAULT),workGrid()),label:'Back',icon:'home',color:'#A3B2BC',actions:[{type:'back'}]});}  // where 6 x 3 has it: row 3, column 5
     showPage(profile,name);},false);renderAll();
   if(link)toast(`Subpage “${name}” created. Back is on slot 17.`);
 });if(onCancel)$('#form-dialog').addEventListener('close',()=>{if(!made)onCancel();},{once:true});setTimeout(()=>$('#dialog-fields input')?.select(),40);}
@@ -492,7 +492,8 @@ function changePage(name) {
   const pages=config.profiles[profile].pages,old=page,remove=name===null;
   mutate(()=>{
     if(remove){delete pages[old];page=Object.keys(pages)[0];}
-    else {config.profiles[profile].pages=Object.fromEntries(Object.entries(pages).map(([key,value])=>[key===old?name:key,value]));page=name;}
+    else {config.profiles[profile].pages=Object.fromEntries(Object.entries(pages).map(([key,value])=>[key===old?name:key,value]));page=name;
+      const own=config.profiles[profile]._grids?.pages;if(own?.[old]){own[name]=own[old];delete own[old];}}  // the page keeps its grid
     const update=a=>['page','folder'].includes(a.type)&&a.page===old?(remove?null:{...a,page:name}):a;
     rewriteActions(profileButtons(config.profiles[profile]),update);
     // Rail steps and triggers are shared by all profiles (the host checks them against every page): leave them alone while another profile still has a page with this name.
@@ -548,7 +549,7 @@ async function importConfig(file) {
   }
   if(data.assets){const replacements={};for(const [id,image] of Object.entries(data.assets)){const result=await api('image',{data:image});replacements[id]=result.id;}const visit=value=>{if(Array.isArray(value))value.forEach(visit);else if(value&&typeof value==='object')for(const [key,item] of Object.entries(value)){if(key==='icon'&&replacements[item])value[key]=replacements[item];else visit(item);}};delete data.assets;visit(data);}
   const added=choice.mode==='add'?addProfiles(data.profiles):null;
-  const previous=clone(config),wasDirty=dirty;remember();const mark=history.length-1;config=added?added.config:data;if(added)profile=added.names[0];let importVersion=-1;
+  const previous=clone(config),wasDirty=dirty;remember();const mark=history.length-1;config=toEditing(added?added.config:data);if(added)profile=added.names[0];let importVersion=-1;
   try {ensureSelection();importVersion=++version;dirty=true;await save();renderAll();toast(added?`${added.names.length} profile(s) were added: ${added.names.join(', ')}.`:'The configuration was imported.',true);}
   catch(error){
     // Undo the import only when nothing was edited while the save ran; edits made on top of it stay, with their undo steps.
@@ -692,7 +693,7 @@ $('#panel-status-firmware').onclick=()=>{$('#panel-status').close();openFirmware
 $('#panel-status-log').onclick=()=>{$('#panel-status').close();openLog().catch(showError);};
 let polling=false,lastScreenLive='';
 async function pollStatus(timer) {if(timer===true&&(document.hidden||polling))return;polling=true;  /* a hidden tab does not poll */
-  try{dashboard=await api('status');editorOffline=false;renderStatus();renderWelcome();if(typeof renderRail==='function'){renderRail();const live=JSON.stringify([dashboard,editorView]);
+  try{dashboard=await api('status');editorOffline=false;if(dashboard.device?.grid&&setViewGrid(dashboard.device.grid)){ensureSelection();renderAll();}renderStatus();renderWelcome();if(typeof renderRail==='function'){renderRail();const live=JSON.stringify([dashboard,editorView]);
     if(editorView!=='keys'&&live!==lastScreenLive&&!document.activeElement?.closest('#screens-view')){lastScreenLive=live;renderScreen();}}}catch(error){$('#connection').textContent='The editor is disconnected';$('#led').classList.remove('connected');editorOffline=true;renderStatusBar();}finally{polling=false;}}
 /* Recording takes every key press, so it ends when the focus leaves the button: a click into a field would otherwise
    leave it armed, and the next letter typed there would replace the hotkey. */
@@ -734,7 +735,7 @@ function renameButton(id=selected) {
 }
 /* The key menu's Move to slot: any slot; a key that is there changes places with this one. */
 function moveToSlot(id=selected) {
-  const slots=Array.from({length:18},(_,i)=>{const n=i+1,b=visibleButtons().find(v=>v.id<=n&&n<v.id+(v.span||1));
+  const slots=allSlots().map(n=>{const b=visibleButtons().find(v=>v.id<=n&&n<v.id+(v.span||1));
     return [String(n),!b?`${n} · free`:b.id===n?`${n} · ${resolveLabel(b.label)||'key'}`:`${n} · part of ${resolveLabel(b.label)||'key '+b.id}`];});
   dialog(`Move key ${id}`,[{name:'slot',label:'Move to slot',options:slots,value:String(id),note:'A key already on that slot changes places with this one.'}],values=>moveSlot(id,Number(values.slot)),'Move');
 }
@@ -810,7 +811,7 @@ window.addEventListener('beforeunload',event=>{if(unsavedWork()){event.preventDe
 async function start() {
   const code=location.hash.slice(1);  // a one-time launch code, traded for this page's session key
   if(code){window.history.replaceState(null,'',location.pathname);const response=await fetch('/api/session',{method:'POST',headers:{'Content-Type':'application/json','X-Deck-Launch':code},body:'{}'});if(!response.ok)throw new Error('Open the program with Tessera.cmd.');deckSession=(await response.json()).session;try{sessionStorage.setItem('deck-session',deckSession);}catch{}}
-  const state=await api('config');config=state.config;revision=state.revision;savedBase=clone(config);if(state.error)setTimeout(()=>{setSaveState('Not saved · '+state.error,'Your configuration file could not be read; open More → Restore a backup …');configError=state.error;renderStatusBar();},0);profile=config.default_profile||Object.keys(config.profiles)[0];page=Object.keys(config.profiles[profile].pages)[0];
+  const state=await api('config');if(state.grid)viewGrid=stampOf(state.grid);config=toEditing(state.config);revision=state.revision;savedBase=clone(state.config);if(state.error)setTimeout(()=>{setSaveState('Not saved · '+state.error,'Your configuration file could not be read; open More → Restore a backup …');configError=state.error;renderStatusBar();},0);profile=config.default_profile||Object.keys(config.profiles)[0];page=Object.keys(config.profiles[profile].pages)[0];
   try{const [,catalog]=await Promise.all([loadIconPack(),api('action-packs')]);actionCatalog=catalog;hostRules=catalog.rules||{};}catch(error){toast('The add-on packs could not be loaded. '+error.message);}
   renderAll();renderLibrary();setSaveState('✓ Configuration ready');await pollStatus();
   $('#profile').onchange=()=>{const next=$('#profile').value;showPage(next,Object.keys(config.profiles[next].pages)[0]);renderAll();syncPanel();};
@@ -841,7 +842,7 @@ async function start() {
   $('#export').onclick=()=>exportConfig().catch(showError);$('#import').onclick=()=>$('#import-file').click();$('#import-file').onchange=async()=>{try{await importConfig($('#import-file').files[0]);}catch(error){showError(error);}$('#import-file').value='';};
   $('#host-toggle').onclick=startHost;
   api('command/setup-state',{}).then(state=>{setupState=state;renderStatusBar();}).catch(()=>{});  // without it the firmware hint just shows
-  $('#reload').onclick=async()=>{if(dirty&&!await confirmDialog('Reload the configuration?','Your unsaved changes here are discarded and the configuration is read again from the PC.',{ok:'Discard and reload',danger:true}))return;try{const state=await api('config');config=state.config;savedBase=clone(config);revision=state.revision;dirty=false;conflicted=false;configError=state.error||'';history=[];future=[];$('#reload').hidden=true;renderAll();renderStatusBar();setSaveState('✓ Configuration reloaded');}catch(error){showError(error);}};
+  $('#reload').onclick=async()=>{if(dirty&&!await confirmDialog('Reload the configuration?','Your unsaved changes here are discarded and the configuration is read again from the PC.',{ok:'Discard and reload',danger:true}))return;try{const state=await api('config');config=toEditing(state.config);savedBase=clone(state.config);revision=state.revision;dirty=false;conflicted=false;configError=state.error||'';history=[];future=[];$('#reload').hidden=true;renderAll();renderStatusBar();setSaveState('✓ Configuration reloaded');}catch(error){showError(error);}};
   setupLibraryDrawer();setupMoreMenu();fitDevice();window.addEventListener('resize',fitDevice);tickClock();setInterval(tickClock,10000);
   $('#sync').onchange=()=>{if($('#sync').checked)syncPanel();};
   pollStatus();setInterval(()=>pollStatus(true),1500);document.addEventListener('visibilitychange',()=>{if(!document.hidden)pollStatus(true);});
@@ -872,9 +873,8 @@ function otherTriggerRows(base, row) {
 
 /* Width and live content: a key can cover 2 or 3 slots and show the music that plays or a timer. */
 function setSpan(base, span) {
-  const row = Math.floor((base.id - 1) / 6);
   const taken = Array.from({length: span - 1}, (_, i) => base.id + 1 + i).filter(id => visibleButtons().some(b => b.id === id));
-  if (Math.floor((base.id - 1 + span - 1) / 6) !== row || taken.length) {
+  if (!gridSpanFits(base.id, span, workGrid()) || taken.length) {
     toast(taken.length ? `Slot ${taken[0]} is in use: move that key first.` : 'A wide key must fit on its row.');
     return renderInspector();
   }
