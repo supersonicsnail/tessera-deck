@@ -85,7 +85,7 @@ def unpack_compressed(data: bytes, w: int, h: int, bpp: int, prefilter: bool) ->
     out += line
     for _ in range(1, h):
         nxt = [rle.next() for _ in range(w)]
-        line = [a ^ b for a, b in zip(nxt, line)] if prefilter else nxt
+        line = [a ^ b for a, b in zip(nxt, line, strict=True)] if prefilter else nxt
         out += line
     return out
 
@@ -134,7 +134,7 @@ def convert(path: Path, bpp: int) -> tuple[int, int]:
     if not glyphs:
         raise SystemExit(f"{path}: no glyphs")
     starts = sorted({g[0] for g in glyphs} | {len(data)})
-    end_of = {s: e for s, e in zip(starts, starts[1:])}
+    end_of = {s: e for s, e in zip(starts, starts[1:], strict=False)}
 
     out = bytearray()
     lines = []

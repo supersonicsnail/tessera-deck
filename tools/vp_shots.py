@@ -145,6 +145,26 @@ def diff(current, golden_path, out_path):
     return changed
 
 
+MARKER = '.vp-shots'  # in every folder this script writes; only such a folder is ever cleared
+
+
+def prepare_output(out):
+    """An empty output folder. Only a folder this script made (it has MARKER) is cleared, and then only of the
+    pictures and the page it writes: an empty or mistyped argument must never wipe the checkout."""
+    out = out.resolve()
+    if out == ROOT or out in ROOT.parents or out == Path.home():
+        raise SystemExit(f'refusing to write screenshots into {out}: give a folder of their own, e.g. build/vp-shots')
+    if out.exists():
+        if not (out / MARKER).exists() and any(out.iterdir()):
+            raise SystemExit(f'{out} is not empty and was not made by vp_shots.py; give another folder')
+        for f in out.iterdir():
+            if f.is_file() and f.suffix in ('.png', '.html'):
+                f.unlink()
+    out.mkdir(parents=True, exist_ok=True)
+    (out / MARKER).touch()
+    return out
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('out', nargs='?', default=str(ROOT / 'build' / 'vp-shots'))
@@ -152,9 +172,7 @@ def main(argv=None):
     parser.add_argument('--save-golden', help='copy the pictures to this folder as the new goldens')
     parser.add_argument('--threshold', type=float, default=0.002, help='share of changed pixels that fails a scene')
     args = parser.parse_args(argv)
-    out = Path(args.out)
-    shutil.rmtree(out, ignore_errors=True)
-    out.mkdir(parents=True)
+    out = prepare_output(Path(args.out or ROOT / 'build' / 'vp-shots'))
     rows, failed = [], []
     with vp.VirtualPanel(frozen=True) as panel:  # a frozen clock: the same pictures every run
         panel.wait_booted()
