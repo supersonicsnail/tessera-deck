@@ -1,0 +1,471 @@
+"""End-to-end tests on the virtual panel: the real firmware (esp/main) on this PC, behind a pseudo-terminal.
+
+Build it first with `.local/devenv/dev sim-build`; without build/sim/virtual_panel these tests are skipped. Each test
+starts its own panel with fresh flash, so they do not depend on each other. See docs/TESTING.md.
+"""
+import json
+import os
+from pathlib import Path
+import random
+import subprocess
+import sys
+import time
+import unittest
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(ROOT / 'host'))
+
+if sys.platform == 'linux':
+    import virtual_panel as vp
+    EXE = vp.find_exe()
+else:  # ptys and abstract sockets: the virtual panel is Linux only
+    vp = EXE = None
+
+needs_panel = unittest.skipUnless(EXE, 'build/sim/virtual_panel is missing (run `.local/devenv/dev sim-build`)')
+
+
+class Link:
+    """The host's side of the USB serial line, read line by line (a minimal PanelSerial)."""
+
+    def __init__(self, panel):
+        import serial
+        self.ser = serial.Serial(panel.port, 921600, timeout=0.05)
+        self.buffer = b''
+        self.lines = []
+
+    def close(self):
+        self.ser.close()
+
+    def send(self, line):
+        self.ser.write(line.encode() + b'\n')
+
+    def _pump(self):
+        self.buffer += self.ser.read(65536)
+        while b'\n' in self.buffer:
+            line, _, self.buffer = self.buffer.partition(b'\n')
+            self.lines.append(line.decode('utf-8', 'replace').strip())
+
+    def wait(self, predicate, seconds=5, what='a line'):
+        """The first unread line that matches (str prefix or callable); earlier lines are consumed."""
+        test = predicate if callable(predicate) else (lambda text: text.startswith(predicate))
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            self._pump()
+            while self.lines:
+                line = self.lines.pop(0)
+                if test(line):
+                    return line
+            time.sleep(0.01)
+        raise TimeoutError(f'no {what} within {seconds} s')
+
+    def json(self, kind, seconds=5):
+        def match(text):
+            try:
+                return json.loads(text).get('type') == kind
+            except (ValueError, AttributeError):
+                return False
+        return json.loads(self.wait(match, seconds, f'{kind!r} message'))
+
+    def request(self, line, prefix, seconds=5):
+        self.send(line)
+        return self.wait(prefix, seconds, f'answer to {line[:40]!r}')
+
+    def info(self):
+        self.send('{"cmd":"get_info"}')
+        return self.json('info')
+
+    def heartbeat(self):
+        """What the host sends every second: without it the panel refuses key presses (red flash, nothing sent)."""
+        self.send('{"cmd":"get_info","heartbeat":true}')
+        self.json('info')
+
+    def layout(self, buttons, grid=(7, 4)):
+        payload = json.dumps({'grid': list(grid), 'buttons': buttons}, separators=(',', ':'))
+        self.send('AD_CFG_BEGIN')
+        for i in range(0, len(payload), 380):
+            self.send('AD_CFG_DATA ' + payload[i:i + 380])
+        self.send('AD_CFG_END')
+        return self.wait('AD_CFG_END', 5, 'layout answer')
+
+
+class PanelCase(unittest.TestCase):
+    panel_options = {}
+
+    def setUp(self):
+        self.panel = vp.VirtualPanel(**self.panel_options)
+        self.panel.start()
+        self.panel.wait_booted(20)
+        self.link = Link(self.panel)
+        self.addCleanup(self._finish)
+
+    def _finish(self):
+        self.link.close()
+        result = getattr(self, '_result', None)
+        failed = result is None or len(result.failures) + len(result.errors) > self._failures_before
+        if failed:
+            self.panel.stop()
+            print(f'\nvirtual panel logs kept in {self.panel.dir}', file=sys.stderr)
+        else:
+            self.panel.cleanup()
+
+    def run(self, result=None):
+        self._result = result
+        if result is not None:
+            self._failures_before = len(result.failures) + len(result.errors)
+        return super().run(result)
+
+    def assertAlive(self, boots=1):
+        """The panel answers and has not restarted: one boot, and no crash in stderr."""
+        self.assertEqual(len(self.panel.boots), boots, f'restarts: {self.panel.boots}')
+        self.assertEqual(self.link.info()['boardId'], 'tessera-p4-ws10')
+        self.assertNotIn('PANIC', (self.panel.dir / 'stderr.log').read_text())
+
+
+@needs_panel
+class BringUp(PanelCase):
+    def test_power_on_order_matches_the_board(self):
+        events = [item['ev'] for item in self.panel.trace(boot=-1)]
+        order = ['i2c_bus', 'ldo', 'dsi_bus', 'dbi_io', 'jd9365', 'panel_reset', 'panel_init', 'panel_on',
+                 'lvgl_display', 'gt911_probe', 'lvgl_touch']
+        positions = [events.index(name) for name in order]
+        self.assertEqual(positions, sorted(positions), f'bring-up order: {events}')
+        self.assertNotIn('jd9365_error', events)
+        ldo = self.panel.trace('ldo', boot=-1)[0]
+        self.assertEqual((ldo['channel'], ldo['mv']), (3, 2500))  # the DSI PHY's supply (docs/WS10.md)
+
+    def test_screen_mcu_power_and_backlight_registers(self):
+        writes = [(w['reg'], w['value']) for w in self.panel.trace('i2c_write', boot=-1) if w['addr'] == 0x45]
+        self.assertEqual(writes[:4], [(0x95, 0x11), (0x95, 0x17), (0x96, 0x00), (0x96, 0xFF)])
+        # Dark until the first frame is drawn, then lit: no flash of garbage on the glass.
+        self.assertEqual(writes[4], (0x96, 0))
+        self.assertGreater(writes[-1][1], 0)
+
+    def test_display_timing_and_link_budget(self):
+        dsi = self.panel.state()['dsi']
+        self.assertEqual((dsi['lanes'], dsi['lane_mbps']), (2, 1500))
+        self.assertGreater(dsi['refresh_hz'], 55)
+        self.assertLess(dsi['load'], 0.8, 'DSI lanes near saturation')
+
+    def test_get_info(self):
+        info = self.link.info()
+        self.assertEqual(info['boardId'], 'tessera-p4-ws10')
+        self.assertEqual(info['protocol'], 5)
+        self.assertEqual((info['cols'], info['rows'], info['w'], info['h']), (7, 4, 1280, 800))
+        self.assertEqual(info['reset'], 'poweron')
+
+    def test_host_handshake_with_the_real_panel_serial(self):
+        import panel_serial
+        self.link.close()
+        port = panel_serial.PanelSerial(self.panel.port, log=lambda *a: None, baud=921600)
+        try:
+            self.assertEqual(port.info['boardId'], 'tessera-p4-ws10')
+            self.assertEqual((port.grid.cols, port.grid.rows), (7, 4))
+        finally:
+            port.close()
+        self.link = Link(self.panel)
+
+    def test_hardware_smoke_script_passes(self):
+        """tests/hardware_smoke.py, written for the board, unchanged."""
+        self.link.close()
+        run = subprocess.run([sys.executable, str(HERE / 'virtual_panel.py'), 'host-script', str(HERE / 'hardware_smoke.py'),
+                              '--port', self.panel.port, '--soak-seconds', '2'],
+                             cwd=ROOT, capture_output=True, text=True, timeout=120)
+        self.link = Link(self.panel)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn('Hardware passed', run.stdout)
+
+
+@needs_panel
+class Touch(PanelCase):
+    def setUp(self):
+        super().setUp()
+        self.link.heartbeat()
+
+    def test_without_a_host_a_tap_sends_nothing(self):
+        self.panel.advance(4000)  # longer than the panel waits for a heartbeat (HostTimeoutMs)
+        self.panel.tap_text('Build')
+        with self.assertRaises(TimeoutError):
+            self.link.json('deck_event', seconds=0.5)
+
+    def test_tap_sends_a_deck_event(self):
+        self.panel.stats(reset=True)
+        self.panel.tap_text('Build')
+        event = self.link.json('deck_event')
+        self.assertEqual(event['label'], 'Build')
+        latency = self.panel.stats()['touch_to_frame_us']
+        self.assertGreater(latency['n'], 0, 'the press was never drawn')
+
+    def test_every_key_on_the_page_reports_its_own_label(self):
+        tree = self.panel.ui_tree()
+        labels = ['Build', 'Run', 'Test', 'Deploy', 'Git', 'Sync', 'Pause', 'Stop', 'Log', 'Alert', 'Clean', 'Home']
+        for label in labels:
+            self.link.heartbeat()
+            box = self.panel.find(label, tree)
+            self.panel.tap((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+            self.assertEqual(self.link.json('deck_event')['label'], label)
+
+    def test_a_touch_on_the_dimmed_panel_wakes_it_without_a_press(self):
+        self.assertEqual(self.link.request('AD_DISPLAY_DIM 5', 'AD_DISPLAY_DIM '), 'AD_DISPLAY_DIM OK 5')
+        dimmed = self.panel.state()['backlight']
+        self.panel.tap_text('Build')
+        self.link.json('wake')
+        lit = self.panel.wait_for(lambda s: s['backlight'] > dimmed, 3, 'the backlight to come back')
+        self.assertGreater(lit['backlight'], dimmed)
+        with self.assertRaises(TimeoutError):  # the waking touch is not a key press
+            self.link.json('deck_event', seconds=0.5)
+
+    def test_touches_outside_the_glass_are_ignored(self):
+        self.panel.touch((-50, -50), raw=True)
+        self.panel.touch()
+        self.panel.touch((5000, 5000), raw=True)
+        self.panel.touch()
+        self.assertAlive()
+
+
+@needs_panel
+class TouchAt0x14(PanelCase):
+    panel_options = {'touch_addr': 0x14}
+
+    def test_the_other_gt9271_address_works(self):
+        self.assertEqual(self.panel.state()['touch_address'], 0x14)
+        self.link.heartbeat()
+        self.panel.tap_text('Run')
+        self.assertEqual(self.link.json('deck_event')['label'], 'Run')
+
+
+@needs_panel
+class NoTouchController(PanelCase):
+    panel_options = {'touch_addr': 'none'}
+
+    def test_the_panel_still_boots_and_answers(self):
+        self.assertAlive()
+
+
+@needs_panel
+class Display(PanelCase):
+    def test_brightness_and_dim_commands(self):
+        for line, answer in [('AD_BRIGHTNESS 50', 'AD_BRIGHTNESS OK 50'), ('AD_BRIGHTNESS 0', 'AD_BRIGHTNESS INVALID'),
+                             ('AD_BRIGHTNESS abc', 'AD_BRIGHTNESS INVALID'), ('AD_DISPLAY_DIM 101', 'AD_DISPLAY_DIM INVALID')]:
+            self.assertEqual(self.link.request(line, line.split()[0] + ' '), answer)
+        half = self.panel.state()['backlight']
+        self.link.request('AD_BRIGHTNESS 100', 'AD_BRIGHTNESS ')
+        self.assertGreater(self.panel.state()['backlight'], half)
+
+    def test_brightness_survives_a_restart(self):
+        self.link.request('AD_BRIGHTNESS 40', 'AD_BRIGHTNESS ')
+        level = self.panel.state()['backlight']
+        self.panel.sleep(3000)  # the firmware saves it a moment later, not on every step
+        self.panel.restart()
+        self.panel.wait_booted()
+        self.assertEqual(self.panel.state()['backlight'], level)
+
+    def test_dragging_brightness_does_not_wear_out_flash(self):
+        for level in range(5, 101, 5):
+            self.link.request(f'AD_BRIGHTNESS {level}', 'AD_BRIGHTNESS ')
+        self.panel.sleep(3000)
+        writes = len(self.panel.trace('nvs_set'))
+        self.assertLessEqual(writes, 3, f'{writes} NVS writes for one drag')
+
+    def test_screens_switch_and_the_panel_survives(self):
+        self.link.send('AD_SCREEN ambient')
+        self.panel.sleep(400)
+        self.assertEqual(json.loads(self.panel.ui_text()['text'])['screen'], 'ambient')
+        self.link.send('AD_SCREEN deck')
+        self.panel.sleep(400)
+        self.assertEqual(json.loads(self.panel.ui_text()['text'])['screen'], 'deck')
+        for command in ['AD_VIEW agents', 'AD_VIEW keys', f'AD_TIME {time.strftime("%Y-%m-%dT%H:%M:%S")} 0']:
+            self.link.send(command)
+            self.panel.sleep(300)
+        self.assertEqual(self.link.request('AD_NOTIFY info 3 Build finished', 'AD_NOTIFY '), 'AD_NOTIFY OK')
+        self.link.request('AD_NOTIFY alert 3 ' + 'x' * 300, 'AD_NOTIFY ')  # too long: OK (cut) or INVALID, never a crash
+        self.assertAlive()
+
+
+@needs_panel
+class Persistence(PanelCase):
+    BUTTONS = [{'id': 1, 'label': 'Alpha', 'icon': 'ok', 'color': '#35D07F'},
+               {'id': 2, 'label': 'Beta é', 'icon': 'ok', 'color': '#FFA868'}]
+
+    def push_and_wait_saved(self, buttons):
+        self.assertTrue(self.link.layout(buttons).startswith('AD_CFG_END OK'))
+        layout = self.panel.dir / 'store' / 'layout.json'
+        deadline = time.time() + 10
+        while time.time() < deadline and not (layout.exists() and b'Alpha' in layout.read_bytes()):
+            self.panel.sleep(100)
+        self.assertTrue(layout.exists(), 'the layout was never written to flash')
+
+    def test_a_layout_survives_a_restart(self):
+        self.push_and_wait_saved(self.BUTTONS)
+        self.panel.restart()
+        self.panel.wait_booted()
+        self.panel.wait_for(lambda s: True, 1)
+        self.assertIsNotNone(self.panel.find('Alpha'), self.panel.texts())
+
+    def test_a_layout_survives_a_power_cut(self):
+        self.push_and_wait_saved(self.BUTTONS)
+        self.panel.power_cut()
+        self.panel.wait_booted()
+        self.assertIsNotNone(self.panel.find('Alpha'), self.panel.texts())
+
+    def test_power_lost_while_saving_keeps_a_whole_layout(self):
+        """Half a layout.json reaches flash: the next boot shows the previous layout or the new one, never garbage."""
+        self.push_and_wait_saved(self.BUTTONS)
+        self.panel.fault('power_cut_in_write')
+        self.link.layout([{'id': 1, 'label': 'Gamma', 'icon': 'ok', 'color': '#35D07F'}])
+        self.panel.advance(10 * 60 * 1000 + 1000)  # it saves a changed layout at most every 10 minutes
+        deadline = time.time() + 10
+        while len(self.panel.boots) < 2 and time.time() < deadline:
+            self.panel.sleep(100)
+        self.assertEqual(len(self.panel.boots), 2, 'the power cut never happened')
+        self.panel.wait_booted()
+        texts = self.panel.texts()
+        self.assertTrue('Alpha' in texts or 'Gamma' in texts, texts)
+
+    def test_full_flash_is_reported_not_fatal(self):
+        self.panel.fault('store_full', 50)
+        self.link.layout(self.BUTTONS)
+        self.panel.sleep(3000)
+        self.assertAlive()
+
+
+@needs_panel
+class Restarts(PanelCase):
+    def test_a_crash_is_reported_to_the_host(self):
+        import panel_serial
+        before = self.link.info()
+        self.panel.panic()
+        self.panel.wait_booted()
+        after = self.link.info()
+        self.assertEqual(after['reset'], 'panic')
+        log, notice = panel_serial.restart_report(before['bootId'], after)
+        self.assertIn('crash', notice)
+
+    def test_the_rom_boot_chatter_does_not_confuse_the_host(self):
+        self.panel.restart()
+        self.panel.wait_booted()
+        self.assertEqual(self.link.info()['reset'], 'sw')
+
+
+@needs_panel
+class Ota(PanelCase):
+    IMAGE = ROOT / 'esp' / 'build' / 'idf6' / 'tessera.bin'
+
+    def setUp(self):
+        if not self.IMAGE.exists():
+            self.skipTest('no firmware image: run `.local/devenv/dev fw`')
+        super().setUp()
+
+    def upload(self, data):
+        import panel_serial
+        boots = len(self.panel.boots)
+        self.link.close()
+        port = panel_serial.PanelSerial(self.panel.port, log=lambda *a: None, baud=921600)
+        try:
+            port.ota_upload(data)
+        finally:
+            port.close()
+            self.link = Link(self.panel)
+        deadline = time.time() + 15  # it restarts into the new slot on its own
+        while len(self.panel.boots) == boots and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertGreater(len(self.panel.boots), boots, 'the panel did not restart after the update')
+
+    def test_update_then_confirm(self):
+        self.upload(self.IMAGE.read_bytes())
+        self.panel.wait_booted()
+        ota = self.panel.state()['ota']
+        self.assertEqual((ota['running'], ota['state']), (1, 'pending'))
+        self.panel.advance(61000)  # the firmware confirms itself after a minute of healthy running
+        self.panel.wait_for(lambda s: s['ota']['state'] == 'valid', 5, 'the new image to be confirmed')
+
+    def test_a_crash_before_confirming_rolls_back(self):
+        self.upload(self.IMAGE.read_bytes())
+        self.panel.wait_booted()
+        self.panel.panic()
+        self.panel.wait_booted()
+        self.assertEqual(self.panel.state()['ota']['running'], 0, 'the bootloader did not roll back')
+
+    def test_a_damaged_image_is_refused(self):
+        data = bytearray(self.IMAGE.read_bytes())
+        data[len(data) // 2] ^= 0xFF
+        # The host hashes what it sends, so the damage must look like the image's own: fix up the SHA-256 the
+        # host sends by sending the damaged bytes; the panel's image check (checksum, appended hash) catches it.
+        with self.assertRaises(OSError):
+            self.upload(bytes(data))
+        self.assertEqual(self.panel.state()['ota']['running'], 0)
+        self.assertAlive()
+
+
+@needs_panel
+class Robustness(PanelCase):
+    panel_options = {'baud': 0}  # no pacing: the host can outrun the panel's UART, as a fast USB bridge can
+
+    def test_a_flood_without_newlines_does_not_hang_the_console(self):
+        self.link.ser.write(b'A' * 200_000)
+        self.link.send('')
+        # A request sent into a full receive buffer is lost, on the board too; the host asks again every second.
+        for _ in range(10):
+            self.link.send('{"cmd":"get_info"}')
+            try:
+                self.link.json('info', seconds=1)
+                break
+            except TimeoutError:
+                continue
+        else:
+            self.fail('the panel never answered again after the flood')
+        # Whether the 8 KB ring overflowed (counters.uart_rx_dropped) depends on how fast this PC drains it; the panel
+        # must recover either way.
+        self.assertAlive()
+
+    def test_protocol_fuzz(self):
+        """Random and half-valid commands: the panel must answer get_info afterwards and never restart."""
+        rng = random.Random(int(os.environ.get('FUZZ_SEED', '7')))
+        verbs = ['AD_AGENTS', 'AD_AMBIENT', 'AD_BRIGHTNESS', 'AD_CFG_BEGIN', 'AD_CFG_DATA', 'AD_CFG_END', 'AD_CONTEXT',
+                 'AD_DISPLAY_DIM', 'AD_DISPLAY_WAKE', 'AD_FEEDBACK', 'AD_GRID', 'AD_IMG_BEGIN', 'AD_IMG_DATA',
+                 'AD_IMG_END', 'AD_MIXER', 'AD_NOTIFY', 'AD_PANEL_LOCK', 'AD_PRESS', 'AD_RAIL', 'AD_SCREEN', 'AD_STATS',
+                 'AD_TIME', 'AD_VIEW', 'AD_OTA_DATA', 'AD_OTA_END', 'AD_OTA_ABORT', 'FQ_UI_STATUS', '{"cmd":"get_info"}']
+        args = ['', '0', '-1', '99999999999', 'abc', '{}', '[]', '{"buttons":[{"id":0}]}', '{"grid":"0x0"}', 'é' * 50,
+                '\x00\x01', '{' * 200, 'info 0', 'deck', 'ambient', 'agents', '7x4', '6x3', '8x4', '0 ' + 'zz' * 300,
+                json.dumps({'buttons': [{'id': i, 'label': 'k' * 40} for i in range(40)]})]
+        count = int(os.environ.get('FUZZ_LINES', '400'))
+        for _ in range(count):
+            line = rng.choice(verbs) + ' ' + ' '.join(rng.choice(args) for _ in range(rng.randrange(3)))
+            self.link.ser.write(line.encode('utf-8', 'replace') + b'\n')
+            if rng.random() < 0.05:
+                self.panel.tap(rng.randrange(1280), rng.randrange(800), hold_ms=20)
+        self.panel.sleep(500)
+        self.assertAlive()
+
+
+@needs_panel
+class UiQuality(PanelCase):
+    """What a person notices on the glass, checked from LVGL's own object tree."""
+    MIN_TARGET_PX = 48  # about 8 mm at 0.17 mm per pixel; fingers need 7-10 mm
+
+    def test_touch_targets_are_big_enough_and_on_screen(self):
+        for item in self.panel.ui_tree():
+            if not item.get('clickable') or item['depth'] == 0:
+                continue
+            x1, y1, x2, y2 = item['box']
+            with self.subTest(item=item):
+                self.assertGreaterEqual(min(x2 - x1 + 1, y2 - y1 + 1), self.MIN_TARGET_PX)
+                self.assertTrue(0 <= x1 and 0 <= y1 and x2 < 1280 and y2 < 800, 'partly off the glass')
+
+    def test_key_labels_fit_their_keys(self):
+        tree = self.panel.ui_tree()
+        for item in tree:
+            if item.get('text') and item['parent'] >= 0 and tree[item['parent']]['type'] == 'lv_button':
+                key = tree[item['parent']]['box']
+                with self.subTest(label=item['text']):
+                    self.assertGreaterEqual(item['box'][0], key[0])
+                    self.assertLessEqual(item['box'][2], key[2])
+
+    def test_the_screen_settles(self):
+        """Nothing redraws forever on an idle deck (a stuck animation costs power and frame time)."""
+        self.panel.wait_idle(quiet_ms=500, timeout=10)
+
+
+if __name__ == '__main__':
+    unittest.main()

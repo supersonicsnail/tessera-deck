@@ -156,6 +156,11 @@ It uses the folders in the command above when you leave the arguments out (`host
 
 The brand assets have their own generators, which need no native build: `tools/make_logo.py` writes `logo-mark.svg`, `logo.svg` and `logo.png` in `docs/images`, and `tools/make_icon.py` writes `host/tessera.ico` from the tray mark. Run them with `host\.venv\Scripts\python.exe` after a change to the logo.
 
+### The virtual panel
+
+The whole firmware also runs on a Linux PC behind a pseudo-terminal, so the host, the OTA upload and
+`tests/hardware_smoke.py` can be tested end to end without a board. See [TESTING.md](TESTING.md).
+
 ### Image cache benchmark
 
 `tests/cache_bench.py` measures what the image cache costs when you switch between pages that share almost no icons while live keys change. The real host (`Daemon` and `PanelSerial`) talks to `cache_bench`, a native target that runs the panel's image cache, model and UI on the PC and answers the host as the firmware does. Taps go through the LVGL touch path, so each press reaches the host as it would from the panel.
