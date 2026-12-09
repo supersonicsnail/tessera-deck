@@ -14,7 +14,7 @@ try:
 except ImportError:
     serial = None
 
-BOARD_IDS = ('tessera-p4', 'tessera-p4-v3', 'tessera-p4-crowpanel7', 'tessera-s3-ws7', 'tessera-s3-ws7b', 'tessera-s3-8048s070', 'tessera-s3-crowpanel7')
+BOARD_IDS = ('tessera-p4', 'tessera-p4-v3', 'tessera-p4-crowpanel7', 'tessera-p4-ws10', 'tessera-s3-ws7', 'tessera-s3-ws7b', 'tessera-s3-8048s070', 'tessera-s3-crowpanel7')
 # 1: original, 2: hold events + protocol field, 3: key colors + ambient screen, 4: cockpit screens (agents, mixer, status),
 # 5: key grids other than 6 x 3 (docs/GRID.md), only from a board that offers one
 SUPPORTED_PROTOCOLS = (1, 2, 3, 4, 5)

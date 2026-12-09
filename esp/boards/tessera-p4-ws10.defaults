@@ -1,0 +1,28 @@
+# Waveshare ESP32-P4-WIFI6-DB with the Waveshare 10.1-DSI-TOUCH-A screen (JD9365, 800 x 1280 run as 1280 x 800
+# landscape, GT9271 touch). Pins, panel timing, backlight and touch are in components/espressif__esp32_p4_function_ev_board
+# behind this symbol. Load after sdkconfig.defaults. NOT YET TESTED ON HARDWARE: see docs/WS10.md.
+CONFIG_TESSERA_BOARD_P4_WS10=y
+CONFIG_BSP_LCD_TYPE_1280_800=y
+# The screen has room for 7 x 4 keys (the default) and the large type of a 1280 x 800 screen.
+CONFIG_TESSERA_GRID_CHOICE=y
+CONFIG_TESSERA_LARGE_SCREEN=y
+# The panel is portrait: the PPA turns each flushed area into landscape in hardware, no CPU copy per frame.
+CONFIG_LVGL_PORT_ENABLE_PPA=y
+
+# Waveshare's factory image for this board needs chip revision v3.01 or newer, so the board has a v3.x chip.
+# CONFIG_ESP32P4_SELECTS_REV_LESS_V3 is not set
+CONFIG_ESP32P4_REV_MIN_301=y
+# The v3 bootloader at INFO level does not fit before the partition table (see tessera-p4-v3.defaults).
+# CONFIG_BOOTLOADER_LOG_LEVEL_INFO is not set
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+
+# The board's only USB-C port ("Type-C UART") goes to a CH343P USB-UART bridge on UART0 (GPIO37 TX, GPIO38 RX), with
+# DTR/RTS wired to EN and BOOT for automatic download. The native USB Serial/JTAG pins only reach the header.
+# CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG is not set
+CONFIG_ESP_CONSOLE_UART_CUSTOM=y
+CONFIG_ESP_CONSOLE_UART_CUSTOM_NUM_0=y
+CONFIG_ESP_CONSOLE_UART_TX_GPIO=37
+CONFIG_ESP_CONSOLE_UART_RX_GPIO=38
+CONFIG_ESP_CONSOLE_UART_BAUDRATE=921600
+# Without this the UART interrupt waits out every flash write and received bytes are lost.
+CONFIG_UART_ISR_IN_IRAM=y

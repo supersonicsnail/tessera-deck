@@ -23,7 +23,7 @@ from test_handshake import info, panel
 S3_BOARDS = ('tessera-s3-ws7', 'tessera-s3-ws7b', 'tessera-s3-8048s070', 'tessera-s3-crowpanel7')
 
 
-P4_BOARDS = ('tessera-p4', 'tessera-p4-v3', 'tessera-p4-crowpanel7')
+P4_BOARDS = ('tessera-p4', 'tessera-p4-v3', 'tessera-p4-crowpanel7', 'tessera-p4-ws10')
 
 
 class P4BoardTests(unittest.TestCase):

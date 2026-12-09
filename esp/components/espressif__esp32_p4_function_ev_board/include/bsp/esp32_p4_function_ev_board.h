@@ -97,6 +97,16 @@
 #define BSP_LCD_RST           (GPIO_NUM_NC)
 #define BSP_LCD_TOUCH_RST     (GPIO_NUM_40)
 #define BSP_LCD_TOUCH_INT     (GPIO_NUM_42)
+#elif CONFIG_TESSERA_BOARD_P4_WS10
+/* Waveshare ESP32-P4-WIFI6-DB + 10.1-DSI-TOUCH-A: the 22-pin DSI connector carries only 3V3, the DSI lanes and I2C
+ * (GPIO7/8). No backlight pin (the screen's own MCU at I2C 0x45 sets it), no LCD reset, no touch reset or interrupt:
+ * the GT9271 is polled. */
+#define BSP_LCD_BACKLIGHT     (GPIO_NUM_NC)
+#define BSP_LCD_RST           (GPIO_NUM_NC)
+#define BSP_LCD_TOUCH_RST     (GPIO_NUM_NC)
+#define BSP_LCD_TOUCH_INT     (GPIO_NUM_NC)
+#define BSP_LCD_BACKLIGHT_I2C_ADDRESS    (0x45)
+#define BSP_LCD_BACKLIGHT_BRIGHTNESS_REG (0x96)
 #elif CONFIG_BSP_LCD_TYPE_1024_600
 #define BSP_LCD_BACKLIGHT     (GPIO_NUM_23)
 #if !CONFIG_ESP32P4_SELECTS_REV_LESS_V3

@@ -675,8 +675,8 @@ class EditorDetectTests(unittest.TestCase):
     def test_a_p4_behind_a_usb_uart_bridge_is_a_crowpanel_not_a_guition_board(self):
         # The GUITION P4 talks over the chip's own USB (VID 0x303A); the CrowPanel P4 through its CH340 UART bridge.
         v3, v1 = 'Chip is ESP32-P4 (revision v3.1)\n', 'Chip is ESP32-P4 (revision v1.3)\n'
-        with self.assertRaisesRegex(fw.InstallError, 'CrowPanel.*v3'):
-            self.look_at_a_lone_silent_port(0x1A86, {'restart': True}, v3)
+        # A v3.x chip behind the bridge is the Waveshare ESP32-P4-WIFI6-DB, whose only USB-C port is a CH343P bridge.
+        self.assertEqual(self.look_at_a_lone_silent_port(0x1A86, {'restart': True}, v3)[0]['boards'], ['tessera-p4-ws10'])
         self.assertEqual(self.look_at_a_lone_silent_port(0x1A86, {'restart': True}, v1)[0]['boards'], ['tessera-p4-crowpanel7'])
         self.assertEqual(self.look_at_a_lone_silent_port(0x303A, {}, v3)[0]['boards'], ['tessera-p4-v3'])
 
@@ -877,9 +877,11 @@ class UpdateMessageTests(unittest.TestCase):
         for message in (went_back, self.update(usb_gap=float('inf')), self.update(usb_gap=None, hangs=True)):
             self.assertNotIn('keeps its current firmware', message, 'the image was written; that is not known')
 
-    def test_a_crowpanel_p4_with_a_v3_chip_is_told_to_keep_its_firmware(self):
-        with self.assertRaisesRegex(fw.InstallError, 'nothing was written. Leave the firmware it came with'):
-            fw.detect_chip('COM5', Mock(return_value=(0, 'Chip is ESP32-P4 (revision v3.1)\n')), uart=True)
+    def test_a_v3_p4_behind_a_bridge_is_the_waveshare_board_and_never_the_guition_one(self):
+        found = fw.detect_chip('COM5', Mock(return_value=(0, 'Chip is ESP32-P4 (revision v3.1)\n')), uart=True)
+        self.assertEqual(found['boards'], ['tessera-p4-ws10'])
+        native = fw.detect_chip('COM5', Mock(return_value=(0, 'Chip is ESP32-P4 (revision v3.1)\n')))
+        self.assertEqual(native['boards'], ['tessera-p4-v3'], 'the Waveshare board has no port on the chip\'s own USB')
 
 
 class SerialOtaRetryTests(unittest.TestCase):

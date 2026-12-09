@@ -48,6 +48,19 @@ extern "C" {
 }
 
 static const char *TAG = "tessera";
+/* The screen as the UI sees it. A portrait panel run as landscape (the Waveshare 10.1") swaps the panel's sides. */
+#ifdef CONFIG_TESSERA_DISPLAY_ROTATION
+#define DISPLAY_ROTATION CONFIG_TESSERA_DISPLAY_ROTATION
+#else
+#define DISPLAY_ROTATION 0
+#endif
+#if DISPLAY_ROTATION == 90 || DISPLAY_ROTATION == 270
+#define SCREEN_W BSP_LCD_V_RES
+#define SCREEN_H BSP_LCD_H_RES
+#else
+#define SCREEN_W BSP_LCD_H_RES
+#define SCREEN_H BSP_LCD_V_RES
+#endif
 #ifdef CONFIG_TESSERA_BOARD_ID
 static const char *const BOARD_ID = CONFIG_TESSERA_BOARD_ID;  /* see main/Kconfig.projbuild */
 #else
@@ -635,7 +648,7 @@ static void usb_console_task(void *)
                 cJSON_AddNumberToObject(reply,"uptime",esp_timer_get_time()/1000000);cJSON_AddNumberToObject(reply,"heap",heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
                 cJSON_AddNumberToObject(reply,"psramFree",heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
                 /* Screen and image cache size; a host that finds none assumes 1024 x 600 and 8 MiB. */
-                cJSON_AddNumberToObject(reply,"w",BSP_LCD_H_RES);cJSON_AddNumberToObject(reply,"h",BSP_LCD_V_RES);
+                cJSON_AddNumberToObject(reply,"w",SCREEN_W);cJSON_AddNumberToObject(reply,"h",SCREEN_H);
                 cJSON_AddNumberToObject(reply,"imgCache",static_cast<double>(deck_image_cache_limit()));
                 cJSON_AddStringToObject(reply,"reset",reset_reason);cJSON_AddNumberToObject(reply,"ota",1);
                 cJSON_AddNumberToObject(reply,"imgAck",1);  /* "AD_IMG_BEGIN <id> <bytes> <crc> ack", see deck_images.cpp */
@@ -914,7 +927,7 @@ extern "C" void app_main(void)
     // their channels on the same core in UI, capture and USB maintenance.
     cfg.lvgl_port_cfg.task_affinity = 0;
 #endif
-    cfg.buffer_size = BSP_LCD_H_RES * 240;
+    cfg.buffer_size = SCREEN_W * 240;  /* 240 lines of the screen as the UI sees it */
     /* The vendor BSP's BSP_LCD_DRAW_BUFF_DOUBLE is misleadingly defined as
      * (0), so asking for it explicitly still selects single buffering; the
      * double_buffer flag below is what actually enables the second buffer. */
@@ -933,6 +946,15 @@ extern "C" void app_main(void)
         vTaskDelay(pdMS_TO_TICKS(2000));
         esp_restart();
     }
+#if DISPLAY_ROTATION
+    /* A portrait panel run as landscape: LVGL draws 1280 x 800, the PPA turns each flushed area onto the panel in
+     * hardware (sw_rotate with CONFIG_LVGL_PORT_ENABLE_PPA) and LVGL turns the touch points back. Before ui_init,
+     * which lays the screens out for the size LVGL reports. */
+    if (bsp_display_lock(0)) {
+        lv_display_set_rotation(display, DISPLAY_ROTATION == 90 ? LV_DISPLAY_ROTATION_90 : LV_DISPLAY_ROTATION_270);
+        bsp_display_unlock();
+    }
+#endif
 
 
     bool ui_loaded = false;
