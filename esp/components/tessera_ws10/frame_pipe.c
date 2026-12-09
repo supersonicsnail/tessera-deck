@@ -52,6 +52,10 @@ static const char *TAG = "frame";
 /* Rows of the panel copied ahead per step: 64 x 800 pixels, about 4 ms of PPA time from PSRAM (86 ns a pixel,
  * lvgl/lvgl#9590), so a frame that becomes due waits at most that long. */
 #define SYNC_STEP_ROWS    64
+/* Internal RAM the draw buffers must leave free (the blend tiles, task stacks, drivers and every small allocation the
+ * application makes later). Taller stripes are tried first and given up for shorter ones if they would leave less. */
+#define INTERNAL_RESERVE  (128 * 1024)
+#define MIN_STRIPE_LINES  32
 
 typedef struct {
     lv_display_t *display;
@@ -439,17 +443,35 @@ esp_err_t frame_pipe_start(esp_lcd_panel_handle_t panel, int32_t panel_w, int32_
     ESP_RETURN_ON_ERROR(esp_lcd_dpi_panel_register_event_callbacks(panel, &panel_callbacks, pipe), TAG,
                         "panel callback not set");
 
-    /* Landscape stripes, full width. RGB565: two bytes a pixel. */
+    /* Landscape stripes, full width. RGB565: two bytes a pixel. Taller stripes mean fewer passes over the widgets per
+     * frame (LVGL walks the whole tree for each stripe) and, drawn turned, longer rows in the frame buffer: a 64-line
+     * stripe lands as rows of 128 bytes, one PSRAM cache line, where a 32-line one writes half lines. They are tried
+     * in internal RAM from `stripe_lines` down to 32 lines, keeping INTERNAL_RESERVE free; else PSRAM at 32 lines. */
     const int32_t screen_w = (rotation == LV_DISPLAY_ROTATION_90 || rotation == LV_DISPLAY_ROTATION_270) ? panel_h : panel_w;
-    const size_t buffer_bytes = (size_t)screen_w * stripe_lines * sizeof(uint16_t);
-    void *first = heap_caps_aligned_calloc(64, 1, buffer_bytes, buffer_caps);
-    void *second = heap_caps_aligned_calloc(64, 1, buffer_bytes, buffer_caps);
-    bool internal = (buffer_caps & MALLOC_CAP_SPIRAM) == 0;
-    if (!first || !second) {
-        internal = false;
+    const bool want_internal = (buffer_caps & MALLOC_CAP_SPIRAM) == 0;
+    void *first = NULL, *second = NULL;
+    bool internal = false;
+    size_t buffer_bytes = 0;
+    for (int32_t lines = (int32_t)stripe_lines; want_internal && lines > 0 && (lines == (int32_t)stripe_lines || lines >= MIN_STRIPE_LINES);
+         lines -= 16) {
+        buffer_bytes = (size_t)screen_w * lines * sizeof(uint16_t);
+        first = heap_caps_aligned_calloc(64, 1, buffer_bytes, buffer_caps);
+        second = first ? heap_caps_aligned_calloc(64, 1, buffer_bytes, buffer_caps) : NULL;
+        if (first && second && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >= INTERNAL_RESERVE) {
+            stripe_lines = (uint32_t)lines;
+            internal = true;
+            break;
+        }
         heap_caps_free(first);
         heap_caps_free(second);
-        ESP_LOGW(TAG, "draw buffers not in the asked memory (caps 0x%x); using PSRAM", (unsigned)buffer_caps);
+        first = second = NULL;
+    }
+    if (!internal) {
+        if (want_internal) {
+            ESP_LOGW(TAG, "no room for draw buffers in internal RAM (caps 0x%x); using PSRAM", (unsigned)buffer_caps);
+        }
+        stripe_lines = MIN_STRIPE_LINES;
+        buffer_bytes = (size_t)screen_w * stripe_lines * sizeof(uint16_t);
         first = heap_caps_aligned_calloc(64, 1, buffer_bytes, MALLOC_CAP_SPIRAM);
         second = heap_caps_aligned_calloc(64, 1, buffer_bytes, MALLOC_CAP_SPIRAM);
         ESP_RETURN_ON_FALSE(first && second, ESP_ERR_NO_MEM, TAG, "no memory for draw buffers");

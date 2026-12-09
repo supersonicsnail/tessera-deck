@@ -149,6 +149,13 @@ class BringUp(PanelCase):
         self.assertAlmostEqual(dsi['refresh_hz'], 60.0, delta=0.1)
         self.assertLess(dsi['load'], 0.8, 'DSI lanes near saturation')
 
+    def test_draw_buffers_are_64_line_stripes(self):
+        """Two 64-line stripes (fewer passes over the widgets, 128-byte rows in the frame buffer). The virtual panel
+        does not model internal RAM, so the 48 and 32-line fallbacks only run on a board that is short of it."""
+        display = self.panel.state()['display']
+        self.assertTrue(display['double_buffer'])
+        self.assertEqual(display['draw_buffer_px'], 1280 * 64)
+
     def test_get_info(self):
         info = self.link.info()
         self.assertEqual(info['boardId'], 'tessera-p4-ws10')
