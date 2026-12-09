@@ -23,6 +23,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include "bsp/esp-bsp.h"
 #include "cJSON.h"
 #include "sim.h"
 #include "sim_internal.h"
@@ -131,6 +132,15 @@ static std::string handle(const std::string &line) {
         const cJSON *path = cJSON_GetObjectItemCaseSensitive(request, "path");
         const bool ok = cJSON_IsString(path) && sim_screenshot(path->valuestring);
         reply = ok ? "{\"ok\":true,\"w\":800,\"h\":1280,\"format\":\"rgb565le\"}" : "{\"ok\":false,\"error\":\"no frame buffer yet, or the path cannot be written (use an absolute path)\"}";
+    } else if (!strcmp(cmd->valuestring, "draw_path")) {
+        // Stripes drawn turned (default) or upright and turned by the PPA; the whole screen is redrawn. For pixel
+        // comparisons between the two.
+        const cJSON *turned = cJSON_GetObjectItemCaseSensitive(request, "turned");
+        if (cJSON_IsBool(turned) && bsp_display_lock(2000)) {
+            bsp_display_set_turned(cJSON_IsTrue(turned));
+            bsp_display_unlock();
+        }
+        reply = std::string("{\"ok\":true,\"turned\":") + (bsp_display_draws_turned() ? "true" : "false") + "}";
     } else if (!strcmp(cmd->valuestring, "ui_text")) {
         reply = "{\"ok\":true,\"ui\":" + sim_ui_text() + "}";
     } else if (!strcmp(cmd->valuestring, "ui_tree")) {

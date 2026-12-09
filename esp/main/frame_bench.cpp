@@ -1,9 +1,11 @@
 // FQ_BENCH (frame_bench.h). Each screen is brought to the front, then redrawn whole several times:
-//   - "frame": as the panel shows it. LVGL draws, the PPA turns the stripes, the buffers swap at the end of a scan.
-//     "scanWait" is the part spent waiting for the panel to finish showing the previous frame (up to one refresh).
-//   - "draw": LVGL's drawing alone, nothing sent to the frame buffers (frame_pipe dry run). This is what a frame
-//     would cost if nothing had to be turned, the case for drawing in the panel's own orientation.
-// 16.7 ms is one refresh at 60 Hz: a screen whose "draw" stays under it can be redrawn from scratch at 60 fps.
+//   - "frame": as the panel shows it. LVGL draws the stripes already turned to the panel (turned_draw.c), they are
+//     copied into the hidden frame buffer, the buffers swap at the end of a scan. "scanWait" is the part spent waiting
+//     for the panel to finish showing the previous frame (up to one refresh).
+//   - "draw": LVGL's drawing alone, nothing sent to the frame buffers (frame_pipe dry run).
+//   - "uprightFrame", "uprightDraw": the same with the old path, stripes drawn upright and turned by the PPA, to see
+//     what drawing turned gains (or costs) on the board.
+// 16.7 ms is one refresh at 60 Hz: a screen whose "frame" stays under it can be redrawn from scratch at 60 fps.
 #include "frame_bench.h"
 
 #include <algorithm>
@@ -78,6 +80,8 @@ std::string frame_bench_run()
 {
     cJSON *report = cJSON_CreateObject();
     cJSON_AddNumberToObject(report, "budgetMs", 1000.0 / 60);
+    const bool turned = bsp_display_draws_turned();
+    cJSON_AddBoolToObject(report, "turned", turned);
 
     struct Scene {
         const char *name;
@@ -114,14 +118,19 @@ std::string frame_bench_run()
                 cJSON_Delete(parsed);
             }
         }
-        const Timing frame = time_refreshes(false);
-        const Timing draw = time_refreshes(true);
-        bsp_display_unlock();
         cJSON *item = cJSON_CreateObject();
         cJSON_AddStringToObject(item, "screen", scene.name);
         cJSON_AddStringToObject(item, "shown", shown.c_str());
-        cJSON_AddItemToObject(item, "frame", timing_json(frame));
-        cJSON_AddItemToObject(item, "draw", timing_json(draw));
+        cJSON_AddItemToObject(item, "frame", timing_json(time_refreshes(false)));
+        cJSON_AddItemToObject(item, "draw", timing_json(time_refreshes(true)));
+        if (turned) {
+            bsp_display_set_turned(false);
+            cJSON_AddItemToObject(item, "uprightFrame", timing_json(time_refreshes(false)));
+            cJSON_AddItemToObject(item, "uprightDraw", timing_json(time_refreshes(true)));
+            bsp_display_set_turned(true);
+            lv_refr_now(nullptr);
+        }
+        bsp_display_unlock();
         cJSON_AddItemToArray(screens, item);
     }
     deck_model_request_screen(DECK_SCREEN_DECK);

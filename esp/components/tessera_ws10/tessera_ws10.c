@@ -17,6 +17,7 @@
 #include "hal/axi_icm_ll.h"
 #include "esp_heap_caps.h"
 #include "frame_pipe.h"
+#include "turned_draw.h"
 
 static const char *TAG = "ws10";
 
@@ -267,4 +268,17 @@ uint32_t bsp_display_stripe_lines(void)
 bool bsp_display_draws_in_internal_ram(void)
 {
     return frame_pipe_stats().draw_internal;
+}
+
+void bsp_display_set_turned(bool on)
+{
+    turned_draw_set(on);
+    lv_obj_invalidate(lv_screen_active());
+    lv_obj_invalidate(lv_layer_top());
+    lv_obj_invalidate(lv_layer_sys());
+}
+
+bool bsp_display_draws_turned(void)
+{
+    return turned_draw_on();
 }

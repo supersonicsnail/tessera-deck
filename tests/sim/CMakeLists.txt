@@ -37,6 +37,7 @@ foreach(q ${MAIN_QUOTED})
   list(APPEND APP_SOURCES "${ESP}/main/${f}")
 endforeach()
 list(APPEND APP_SOURCES "${ESP}/components/tessera_ws10/tessera_ws10.c" "${ESP}/components/tessera_ws10/frame_pipe.c"
+  "${ESP}/components/tessera_ws10/turned_draw.c"
   "${CJSON}/cJSON.c")
 
 set(SIM_INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}")

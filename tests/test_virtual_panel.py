@@ -489,8 +489,9 @@ class UiQuality(PanelCase):
         self.assertEqual(set(screens), {'keys', 'mixer', 'status', 'ambient'})
         for item in report['screens']:
             self.assertEqual(item['shown'], item['screen'], 'the bench timed a different screen than it asked for')
+        self.assertTrue(report['turned'], 'stripes are not drawn turned')
         for item in report['screens']:
-            for kind in ('frame', 'draw'):
+            for kind in ('frame', 'draw', 'uprightFrame', 'uprightDraw'):
                 self.assertGreater(item[kind]['ms'], 0, item)
                 self.assertLessEqual(item[kind]['bestMs'], item[kind]['worstMs'], item)
         self.assertEqual(report['memory'], {'hardware': False})
@@ -500,7 +501,68 @@ class UiQuality(PanelCase):
         counters = self.panel.state()['counters']
         self.assertGreater(counters.get('fb_swaps', 0), 0, counters)
         self.assertEqual(counters.get('tear_writes', 0), 0, counters)
+        self.assertTrue(self.panel.ctl('draw_path')['turned'], 'the bench left the old path on')
         self.assertAlive()
+
+
+@needs_panel
+class DrawPath(PanelCase):
+    """The stripes are drawn already turned to the panel (turned_draw.c) instead of drawn upright and turned by the PPA.
+    Both paths must put exactly the same pixels on the glass, on every screen and with layers (a pressed key) and
+    overlays (a toast) in the picture."""
+    panel_options = {'frozen': True}  # nothing moves between the two pictures
+
+    def frame(self):
+        dump = self.panel.dir / 'path.rgb565'
+        self.assertTrue(self.panel.ctl('screenshot', path=str(dump))['ok'])
+        return dump.read_bytes()
+
+    def both_paths(self):
+        """The same screen redrawn whole on each path. (Whole, because a screen built up from partial redraws can
+        differ from a whole redraw by one colour step on some icon edges, on either path.)"""
+        self.panel.sleep(600)
+        self.assertEqual(self.panel.ctl('draw_path', turned=True), {'ok': True, 'turned': True})
+        self.panel.sleep(200)
+        turned = self.frame()
+        self.assertEqual(self.panel.ctl('draw_path', turned=False), {'ok': True, 'turned': False})
+        self.panel.sleep(200)
+        upright = self.frame()
+        self.assertEqual(self.panel.ctl('draw_path', turned=True), {'ok': True, 'turned': True})
+        self.panel.sleep(200)
+        return turned, upright
+
+    def assertSamePixels(self, turned, upright, what):
+        if turned == upright:
+            return
+        width = 800
+        diff = [i // 2 for i in range(0, len(turned), 2) if turned[i:i + 2] != upright[i:i + 2]]
+        xs, ys = [i % width for i in diff], [i // width for i in diff]
+        self.fail(f'{what}: {len(diff)} pixels differ, panel box x {min(xs)}-{max(xs)} y {min(ys)}-{max(ys)}')
+
+    def test_turned_stripes_match_the_ppa_on_every_screen(self):
+        self.assertTrue(self.panel.ctl('draw_path')['turned'], 'turned drawing is not the default')
+        scenes = [('keys', ['AD_SCREEN deck', 'AD_VIEW keys']), ('mixer', ['AD_VIEW mixer']),
+                  ('status', ['AD_VIEW status']), ('agents', ['AD_VIEW agents']), ('ambient', ['AD_SCREEN ambient']),
+                  ('toast', ['AD_SCREEN deck', 'AD_VIEW keys', 'AD_NOTIFY info 9 Build finished'])]
+        for name, commands in scenes:
+            with self.subTest(screen=name):
+                for command in commands:
+                    self.link.send(command)
+                    self.panel.sleep(150)
+                self.assertSamePixels(*self.both_paths(), name)
+        self.assertAlive()
+
+    def test_a_pressed_key_matches_the_ppa(self):
+        """A held key is drawn through a scaled layer, blended into the stripe as a picture."""
+        self.link.send('AD_VIEW keys')
+        self.panel.sleep(300)
+        self.panel.touch((1280 // 14, 800 // 3))  # the middle of the first key
+        try:
+            self.assertSamePixels(*self.both_paths(), 'pressed key')
+        finally:
+            self.panel.touch()
+        self.assertAlive()
+
 
 if __name__ == '__main__':
     unittest.main()

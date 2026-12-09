@@ -27,6 +27,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "lvgl_private.h"  /* the display's list of invalidated areas, read at the start of each frame */
+#include "turned_draw.h"
 
 static const char *TAG = "frame";
 
@@ -216,13 +217,16 @@ static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
     lv_area_t target = *area;
     lv_display_rotate_area(display, &target);
     const bool last = lv_display_flush_is_last(display);
+    /* Drawn turned (turned_draw.c): the stripe is already h wide and w tall, a flat copy. Else the PPA turns it. */
+    const bool turned = turned_draw_on();
+    const uint32_t in_w = (uint32_t)(turned ? h : w), in_h = (uint32_t)(turned ? w : h);
     const ppa_srm_oper_config_t op = {
         .in = {
             .buffer = pixels,
-            .pic_w = (uint32_t)w,
-            .pic_h = (uint32_t)h,
-            .block_w = (uint32_t)w,
-            .block_h = (uint32_t)h,
+            .pic_w = in_w,
+            .pic_h = in_h,
+            .block_w = in_w,
+            .block_h = in_h,
             .srm_cm = PPA_SRM_COLOR_MODE_RGB565,
         },
         .out = {
@@ -235,7 +239,7 @@ static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
             .srm_cm = PPA_SRM_COLOR_MODE_RGB565,
         },
         /* LVGL's rotation steps and the PPA's angles have the same values (esp_lvgl_port relies on this too). */
-        .rotation_angle = (ppa_srm_rotation_angle_t)lv_display_get_rotation(display),
+        .rotation_angle = turned ? PPA_SRM_ROTATION_ANGLE_0 : (ppa_srm_rotation_angle_t)lv_display_get_rotation(display),
         .scale_x = 1.0f,
         .scale_y = 1.0f,
         /* The last stripe must be in place before the swap; the others finish while LVGL draws on. */
@@ -328,11 +332,12 @@ esp_err_t frame_pipe_start(esp_lcd_panel_handle_t panel, int32_t panel_w, int32_
     lv_display_set_flush_cb(display, flush);
     lv_display_set_flush_wait_cb(display, wait);
     lv_display_set_rotation(display, rotation);
+    turned_draw_start(display);
     pipe->display = display;
     pipe->stats.stripe_lines = stripe_lines;
     pipe->stats.draw_internal = internal;
-    ESP_LOGI(TAG, "two frame buffers, %u-line stripes in %s turned by the PPA", (unsigned)stripe_lines,
-             internal ? "internal RAM" : "PSRAM");
+    ESP_LOGI(TAG, "two frame buffers, %u-line stripes in %s, %s", (unsigned)stripe_lines,
+             internal ? "internal RAM" : "PSRAM", turned_draw_on() ? "drawn turned" : "turned by the PPA");
     *out = display;
     return ESP_OK;
 }

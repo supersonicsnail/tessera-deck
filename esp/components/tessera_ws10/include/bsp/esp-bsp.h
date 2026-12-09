@@ -55,6 +55,10 @@ void bsp_display_set_dry_run(bool on);
 uint64_t bsp_display_scan_wait_us(void);    /* total time spent waiting for the panel's scan, since boot */
 uint32_t bsp_display_stripe_lines(void);    /* lines in each LVGL draw buffer */
 bool bsp_display_draws_in_internal_ram(void);
+/* Stripes drawn already turned to the panel (the default; flat copies to the frame buffer) or drawn upright and turned
+ * by the PPA. Hold the display lock; the whole screen is redrawn with the new path. For speed and pixel comparisons. */
+void bsp_display_set_turned(bool on);
+bool bsp_display_draws_turned(void);
 /* Times the PPA, DMA and CPU copies a frame needs, on the board only, and writes one JSON object to `json`.
  * Call it with the display lock held: it uses the PPA and the memory bus, and LVGL must not draw meanwhile. */
 esp_err_t bsp_display_bench_memory(char *json, size_t size);
