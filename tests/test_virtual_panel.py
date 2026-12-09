@@ -145,7 +145,8 @@ class BringUp(PanelCase):
     def test_display_timing_and_link_budget(self):
         dsi = self.panel.state()['dsi']
         self.assertEqual((dsi['lanes'], dsi['lane_mbps']), (2, 1500))
-        self.assertGreater(dsi['refresh_hz'], 55)
+        # Waveshare's "60 Hz" timing really scans at 68.66 Hz; Tessera stretches the vertical blanking to 60.0 Hz.
+        self.assertAlmostEqual(dsi['refresh_hz'], 60.0, delta=0.1)
         self.assertLess(dsi['load'], 0.8, 'DSI lanes near saturation')
 
     def test_get_info(self):

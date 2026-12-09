@@ -79,7 +79,10 @@ void settle()
 std::string frame_bench_run()
 {
     cJSON *report = cJSON_CreateObject();
-    cJSON_AddNumberToObject(report, "budgetMs", 1000.0 / 60);
+    /* One scan of the panel: the time a frame may take for a locked frame rate. */
+    const float hz = bsp_display_refresh_hz();
+    cJSON_AddNumberToObject(report, "budgetMs", 1000.0 / (hz > 0 ? hz : 60));
+    cJSON_AddNumberToObject(report, "refreshHz", hz);
     const bool turned = bsp_display_draws_turned();
     cJSON_AddBoolToObject(report, "turned", turned);
 
