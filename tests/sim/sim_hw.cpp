@@ -673,3 +673,10 @@ std::string sim_ui_tree(bool all) {
 }
 
 void sim_hw_init() {}
+
+// FQ_BENCH's PPA, DMA and CPU copy timings (display_bench.c) mean nothing on a PC: the board's memory is the question.
+extern "C" esp_err_t bsp_display_bench_memory(char *json, size_t size)
+{
+    snprintf(json, size, "{\"hardware\":false}");
+    return ESP_ERR_NOT_SUPPORTED;
+}

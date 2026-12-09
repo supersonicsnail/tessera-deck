@@ -50,6 +50,15 @@ esp_err_t bsp_display_brightness_set(int brightness_percent);
 bool bsp_display_lock(uint32_t timeout_ms);
 void bsp_display_unlock(void);
 
+/* Speed tests (FQ_BENCH). Dry run: LVGL draws, nothing reaches the screen; redraw everything after turning it off. */
+void bsp_display_set_dry_run(bool on);
+uint64_t bsp_display_scan_wait_us(void);    /* total time spent waiting for the panel's scan, since boot */
+uint32_t bsp_display_stripe_lines(void);    /* lines in each LVGL draw buffer */
+bool bsp_display_draws_in_internal_ram(void);
+/* Times the PPA, DMA and CPU copies a frame needs, on the board only, and writes one JSON object to `json`.
+ * Call it with the display lock held: it uses the PPA and the memory bus, and LVGL must not draw meanwhile. */
+esp_err_t bsp_display_bench_memory(char *json, size_t size);
+
 #ifdef __cplusplus
 }
 #endif

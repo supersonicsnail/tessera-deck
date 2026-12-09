@@ -111,7 +111,7 @@ hides the notice until the next Tessera version. Open the dialog, choose the pac
 
 ### Flash from source
 
-Install [ESP-IDF 6.1](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32p4/get-started/index.html). Stop the
+Install [ESP-IDF 6.1.1](https://docs.espressif.com/projects/esp-idf/en/v6.1.1/esp32p4/get-started/index.html). Stop the
 host first (*Stop host* in the tray menu); it owns the port. Then, with `COMx` as the panel's port (Device Manager
 lists it under *Ports* as *USB-Enhanced-SERIAL CH343*):
 

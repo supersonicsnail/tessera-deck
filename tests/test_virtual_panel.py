@@ -479,6 +479,28 @@ class UiQuality(PanelCase):
         self.assertEqual(counters.get('tear_writes', 0), 0, counters)
         self.assertEqual(counters.get('ppa_rejected', 0), 0, counters)
 
+    def test_speed_bench_times_every_screen(self):
+        """FQ_BENCH, the board-day speed test, runs here too: every screen is shown and timed, and the panel draws again
+        afterwards (its test-only dry run must not leave the frame buffers behind)."""
+        line = self.link.request('FQ_BENCH', 'FQ_BENCH ', seconds=60)
+        report = json.loads(line.removeprefix('FQ_BENCH '))
+        self.assertAlmostEqual(report['budgetMs'], 16.67, places=1)
+        screens = {item['screen']: item for item in report['screens']}
+        self.assertEqual(set(screens), {'keys', 'mixer', 'status', 'ambient'})
+        for item in report['screens']:
+            self.assertEqual(item['shown'], item['screen'], 'the bench timed a different screen than it asked for')
+        for item in report['screens']:
+            for kind in ('frame', 'draw'):
+                self.assertGreater(item[kind]['ms'], 0, item)
+                self.assertLessEqual(item[kind]['bestMs'], item[kind]['worstMs'], item)
+        self.assertEqual(report['memory'], {'hardware': False})
+        self.panel.reset_counters()
+        self.link.send('AD_VIEW mixer')
+        self.panel.sleep(500)
+        counters = self.panel.state()['counters']
+        self.assertGreater(counters.get('fb_swaps', 0), 0, counters)
+        self.assertEqual(counters.get('tear_writes', 0), 0, counters)
+        self.assertAlive()
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,5 +1,5 @@
 dependencies:
-  idf: ">=6.1,<6.2"
+  idf: ">=6.1.1,<6.2"  # 6.1.1 fixes a PPA hang on 90/270 rotation (esp-idf 469aa16)
   espressif/cjson: "^1.7.19"
   lvgl/lvgl:
     version: 9.6.*

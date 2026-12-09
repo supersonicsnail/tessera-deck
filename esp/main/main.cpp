@@ -17,6 +17,7 @@
 #include "esp_app_desc.h"
 #include "esp_timer.h"
 #include "deck_images.h"
+#include "frame_bench.h"
 #include "protocol_version.h"
 #include "sdkconfig.h"
 #include "driver/uart.h"
@@ -622,6 +623,11 @@ static void usb_console_task(void *)
             printf("AD_STATS %s\n", deck_model_stats_from_json(line + 9) ? "OK" : "INVALID");
             fflush(stdout);
         }
+        if (!overflow && strcmp(line, "FQ_BENCH") == 0) {  /* speed test for the road to 60 fps, never sent by the host */
+            const std::string report = frame_bench_run();
+            printf("FQ_BENCH %s\n", report.c_str());
+            fflush(stdout);
+        }
         if (!overflow && strcmp(line, "FQ_UI_STATUS") == 0) {
             char *labels = static_cast<char *>(heap_caps_malloc(4096, MALLOC_CAP_SPIRAM));
             int screen = -1;
@@ -847,11 +853,13 @@ extern "C" void app_main(void)
     cfg.lvgl_port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
     // The PPA and the panel's DMA share DW-GDMA's private interrupt group: keep LVGL on core 0 with them.
     cfg.lvgl_port_cfg.task_affinity = 0;
-    /* Two 240-line draw buffers of the landscape screen (600 KB each) in PSRAM: LVGL draws the next stripe while the PPA
-     * turns the last one into the back frame buffer. */
-    cfg.buffer_size = BSP_SCREEN_W * 240;
-    cfg.flags.buff_dma = false;
-    cfg.flags.buff_spiram = true;
+    /* Two 32-line draw buffers of the landscape screen (80 KB each) in internal RAM: LVGL draws the next stripe while the
+     * PPA turns the last one into the back frame buffer. Internal RAM, not PSRAM: the CPU draws several times faster
+     * there, and the PPA turns a stripe read from internal RAM about 4x faster (22 vs 86 ns a pixel, lvgl/lvgl#9590).
+     * frame_pipe falls back to PSRAM, with a warning, if internal RAM is short. */
+    cfg.buffer_size = BSP_SCREEN_W * 32;
+    cfg.flags.buff_dma = true;
+    cfg.flags.buff_spiram = false;
     cfg.lvgl_port_cfg.task_stack = 65536;
     cfg.lvgl_port_cfg.task_stack_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
 

@@ -6,10 +6,14 @@
 #include "esp_err.h"
 typedef struct sim_ppa_client *ppa_client_handle_t;
 typedef enum { PPA_OPERATION_SRM = 0, PPA_OPERATION_BLEND, PPA_OPERATION_FILL } ppa_operation_t;
+typedef enum {
+    PPA_DATA_BURST_LENGTH_8 = 8, PPA_DATA_BURST_LENGTH_16 = 16, PPA_DATA_BURST_LENGTH_32 = 32,
+    PPA_DATA_BURST_LENGTH_64 = 64, PPA_DATA_BURST_LENGTH_128 = 128
+} ppa_data_burst_length_t;
 typedef struct {
     ppa_operation_t oper_type;
     uint32_t max_pending_trans_num;
-    int data_burst_length;
+    ppa_data_burst_length_t data_burst_length;
     struct { uint32_t allow_pd: 1; } flags;
 } ppa_client_config_t;
 typedef struct { int unused; } ppa_event_data_t;

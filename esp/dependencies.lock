@@ -84,7 +84,7 @@ dependencies:
   idf:
     source:
       type: idf
-    version: 6.1.0
+    version: 6.1.1
   lvgl/lvgl:
     component_hash: 7d82410747bbfb319531449749e940f440f8414f041f9eaba13f0d1dd7f58cdd
     dependencies:
@@ -143,6 +143,6 @@ direct_dependencies:
 - idf
 - lvgl/lvgl
 - waveshare/esp_lcd_jd9365
-manifest_hash: 0c9dac60c6309bf1e3f574dcf1e5f67c98c5ee9efe96aee7116182f1884de2d4
+manifest_hash: 3f7ea2be0b70f2f5dde9669d50916ed0e16dcdf1a4fe650526f5d21839ecd91f
 target: esp32p4
 version: 3.0.0

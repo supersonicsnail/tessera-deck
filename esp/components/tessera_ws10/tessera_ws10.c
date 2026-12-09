@@ -248,3 +248,23 @@ void bsp_display_unlock(void)
 {
     lvgl_port_unlock();
 }
+
+void bsp_display_set_dry_run(bool on)
+{
+    frame_pipe_set_dry_run(on);
+}
+
+uint64_t bsp_display_scan_wait_us(void)
+{
+    return frame_pipe_stats().scan_wait_us;
+}
+
+uint32_t bsp_display_stripe_lines(void)
+{
+    return frame_pipe_stats().stripe_lines;
+}
+
+bool bsp_display_draws_in_internal_ram(void)
+{
+    return frame_pipe_stats().draw_internal;
+}

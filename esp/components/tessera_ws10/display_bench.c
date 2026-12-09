@@ -1,0 +1,285 @@
+/*
+ * Board-only speed tests for the frame pipeline (FQ_BENCH, docs/PROTOCOL.md). They answer the questions that decide
+ * how Tessera reaches 60 fps on this panel (.local research notes, "60 fps"):
+ *   - how fast the PPA turns a whole frame, with its source in internal RAM or PSRAM, and writing to PSRAM or to
+ *     internal RAM (is the PSRAM write side the limit, or the PPA itself?);
+ *   - how fast plain DMA and the CPU move a frame's worth of pixels into PSRAM (the cost of drawing a frame in
+ *     internal RAM tiles already in the panel's orientation and copying them out, with no turn at all);
+ *   - the copy that design needs: LVGL cuts the landscape screen into 1280 x 32 stripes, which drawn in the panel's
+ *     orientation are 32 x 1280 bands, so each lands in the frame buffer as 1280 rows of only 64 bytes.
+ * Every test moves one full panel frame (800 x 1280 RGB565, 2 MB) in 32-line stripes, as the pipeline does, runs three
+ * times and reports the best run. The frame buffers on the glass are not touched; the panel keeps scanning, so the
+ * numbers include its constant PSRAM reads, as real frames do.
+ */
+#include <inttypes.h>
+#include <stdio.h>
+#include <string.h>
+#include "bsp/esp-bsp.h"
+#include "driver/ppa.h"
+#include "esp_async_memcpy.h"
+#include "esp_cache.h"
+#include "esp_chip_info.h"
+#include "esp_heap_caps.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "sdkconfig.h"
+
+#define PANEL_W  800
+#define PANEL_H  1280
+#define STRIPE   32                 /* lines of the landscape screen in one stripe, as main.cpp sets the pipeline */
+#define STRIPES  (PANEL_W / STRIPE)  /* the landscape screen is 800 lines tall */
+#define TILE_PX  (PANEL_H * STRIPE)  /* a landscape stripe: 1280 x 32 */
+#define TILE_BYTES (TILE_PX * 2)
+#define FRAME_BYTES (PANEL_W * PANEL_H * 2)
+#define RUNS 3
+
+typedef struct {
+    ppa_client_handle_t ppa;
+    async_memcpy_handle_t dma;
+    SemaphoreHandle_t dma_done;
+    uint16_t *tile_int, *tile_int_out, *tile_psram, *frame_psram, *frame_psram_src;
+} bench_t;
+
+/* -------------------------------------------------------------------------------------------------------- PPA */
+
+typedef enum { TO_PANEL_TURNED, TO_LANDSCAPE_FLAT, TO_INTERNAL_TURNED, BAND_TO_PANEL } ppa_target_t;
+
+/* One frame through the PPA: every stripe from `src`, written as `target` says. Returns microseconds, or -1. */
+static int64_t ppa_frame(bench_t *b, const uint16_t *src, ppa_target_t target)
+{
+    const int64_t start = esp_timer_get_time();
+    for (int i = 0; i < STRIPES; ++i) {
+        ppa_srm_oper_config_t op = {
+            .in = {
+                .buffer = src,
+                .pic_w = PANEL_H,
+                .pic_h = STRIPE,
+                .block_w = PANEL_H,
+                .block_h = STRIPE,
+                .srm_cm = PPA_SRM_COLOR_MODE_RGB565,
+            },
+            .out = {.srm_cm = PPA_SRM_COLOR_MODE_RGB565},
+            .rotation_angle = PPA_SRM_ROTATION_ANGLE_90,
+            .scale_x = 1.0f,
+            .scale_y = 1.0f,
+            .mode = PPA_TRANS_MODE_BLOCKING,
+        };
+        switch (target) {
+        case TO_PANEL_TURNED:  /* the pipeline's own job: a turned stripe becomes a 32-pixel column band of the panel */
+            op.out.buffer = b->frame_psram;
+            op.out.buffer_size = FRAME_BYTES;
+            op.out.pic_w = PANEL_W;
+            op.out.pic_h = PANEL_H;
+            op.out.block_offset_x = (uint32_t)(i * STRIPE);
+            break;
+        case TO_LANDSCAPE_FLAT:  /* no turn: does turning cost anything over a plain PPA copy? */
+            op.rotation_angle = PPA_SRM_ROTATION_ANGLE_0;
+            op.out.buffer = b->frame_psram;
+            op.out.buffer_size = FRAME_BYTES;
+            op.out.pic_w = PANEL_H;
+            op.out.pic_h = PANEL_W;
+            op.out.block_offset_y = (uint32_t)(i * STRIPE);
+            break;
+        case BAND_TO_PANEL:  /* a 32 x 1280 band already in the panel's orientation, copied flat into its column */
+            op.in.pic_w = op.in.block_w = STRIPE;
+            op.in.pic_h = op.in.block_h = PANEL_H;
+            op.rotation_angle = PPA_SRM_ROTATION_ANGLE_0;
+            op.out.buffer = b->frame_psram;
+            op.out.buffer_size = FRAME_BYTES;
+            op.out.pic_w = PANEL_W;
+            op.out.pic_h = PANEL_H;
+            op.out.block_offset_x = (uint32_t)(i * STRIPE);
+            break;
+        case TO_INTERNAL_TURNED:  /* turned into internal RAM: is writing PSRAM what makes the PPA slow? */
+            op.out.buffer = b->tile_int_out;
+            op.out.buffer_size = TILE_BYTES;
+            op.out.pic_w = STRIPE;
+            op.out.pic_h = PANEL_H;
+            break;
+        }
+        if (ppa_do_scale_rotate_mirror(b->ppa, &op) != ESP_OK) {
+            return -1;
+        }
+    }
+    return esp_timer_get_time() - start;
+}
+
+/* ----------------------------------------------------------------------------------------------- DMA and CPU */
+
+static bool dma_isr(async_memcpy_handle_t handle, async_memcpy_event_t *event, void *arg)
+{
+    (void)handle;
+    (void)event;
+    BaseType_t woken = pdFALSE;
+    xSemaphoreGiveFromISR((SemaphoreHandle_t)arg, &woken);
+    return woken == pdTRUE;
+}
+
+/* A frame copied stripe by stripe from internal RAM into PSRAM by the AXI GDMA: what drawing in the panel's own
+ * orientation would cost on top of the drawing. */
+static int64_t dma_frame(bench_t *b)
+{
+    const int64_t start = esp_timer_get_time();
+    for (int i = 0; i < STRIPES; ++i) {
+        uint8_t *dst = (uint8_t *)b->frame_psram + (size_t)i * TILE_BYTES;
+        if (esp_async_memcpy(b->dma, dst, b->tile_int, TILE_BYTES, dma_isr, b->dma_done) != ESP_OK ||
+            xSemaphoreTake(b->dma_done, pdMS_TO_TICKS(200)) != pdTRUE) {
+            return -1;
+        }
+    }
+    return esp_timer_get_time() - start;
+}
+
+/* The CPU copying a frame into PSRAM, cache write-back included (the panel's DMA reads PSRAM, not the cache). */
+static int64_t cpu_frame(const uint16_t *src, size_t src_step, uint16_t *dst)
+{
+    const int64_t start = esp_timer_get_time();
+    for (int i = 0; i < STRIPES; ++i) {
+        memcpy((uint8_t *)dst + (size_t)i * TILE_BYTES, (const uint8_t *)src + (size_t)i * src_step, TILE_BYTES);
+    }
+    esp_cache_msync(dst, FRAME_BYTES, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    return esp_timer_get_time() - start;
+}
+
+/* The CPU copying 32 x 1280 bands into their columns of the frame buffer: 1280 rows of 64 bytes per band. */
+static int64_t cpu_bands(const uint16_t *band, uint16_t *frame)
+{
+    const int64_t start = esp_timer_get_time();
+    for (int i = 0; i < STRIPES; ++i) {
+        for (int row = 0; row < PANEL_H; ++row) {
+            memcpy(frame + (size_t)row * PANEL_W + (size_t)i * STRIPE, band + (size_t)row * STRIPE, STRIPE * 2);
+        }
+    }
+    esp_cache_msync(frame, FRAME_BYTES, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    return esp_timer_get_time() - start;
+}
+
+/* ------------------------------------------------------------------------------------------------------ report */
+
+static int64_t best_of(int64_t (*run)(bench_t *, int), bench_t *b, int which)
+{
+    int64_t best = -1;
+    for (int r = 0; r < RUNS; ++r) {
+        const int64_t us = run(b, which);
+        if (us < 0) {
+            return -1;
+        }
+        if (best < 0 || us < best) {
+            best = us;
+        }
+    }
+    return best;
+}
+
+enum { PPA_SRAM, PPA_PSRAM, PPA_FLAT, PPA_SRAM_TO_SRAM, DMA_SRAM_TO_PSRAM, CPU_SRAM_TO_PSRAM, CPU_PSRAM_TO_PSRAM,
+       PPA_BANDS, CPU_BANDS };
+
+static int64_t run_one(bench_t *b, int which)
+{
+    switch (which) {
+    case PPA_SRAM: return b->tile_int ? ppa_frame(b, b->tile_int, TO_PANEL_TURNED) : -1;
+    case PPA_PSRAM: return ppa_frame(b, b->tile_psram, TO_PANEL_TURNED);
+    case PPA_FLAT: return b->tile_int ? ppa_frame(b, b->tile_int, TO_LANDSCAPE_FLAT) : -1;
+    case PPA_SRAM_TO_SRAM: return b->tile_int && b->tile_int_out ? ppa_frame(b, b->tile_int, TO_INTERNAL_TURNED) : -1;
+    case DMA_SRAM_TO_PSRAM: return b->tile_int && b->dma ? dma_frame(b) : -1;
+    case CPU_SRAM_TO_PSRAM: return b->tile_int ? cpu_frame(b->tile_int, 0, b->frame_psram) : -1;
+    case CPU_PSRAM_TO_PSRAM: return cpu_frame(b->frame_psram_src, TILE_BYTES, b->frame_psram);
+    case PPA_BANDS: return b->tile_int ? ppa_frame(b, b->tile_int, BAND_TO_PANEL) : -1;
+    case CPU_BANDS: return b->tile_int ? cpu_bands(b->tile_int, b->frame_psram) : -1;
+    default: return -1;
+    }
+}
+
+static int add(char *json, size_t size, int used, const char *name, int64_t us)
+{
+    if (used < 0 || (size_t)used >= size) {
+        return used;
+    }
+    /* Microseconds for a whole frame, and the frames a second that alone would allow (-1: not run). */
+    const double fps = us > 0 ? 1e6 / (double)us : -1.0;
+    return used + snprintf(json + used, size - (size_t)used, ",\"%s\":{\"us\":%" PRId64 ",\"fps\":%.1f}", name, us, fps);
+}
+
+esp_err_t bsp_display_bench_memory(char *json, size_t size)
+{
+    bench_t b = {0};
+    esp_err_t err = ESP_OK;
+    b.tile_int = heap_caps_aligned_calloc(128, 1, TILE_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    b.tile_int_out = heap_caps_aligned_calloc(128, 1, TILE_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    b.tile_psram = heap_caps_aligned_calloc(128, 1, TILE_BYTES, MALLOC_CAP_SPIRAM);
+    b.frame_psram = heap_caps_aligned_calloc(128, 1, FRAME_BYTES, MALLOC_CAP_SPIRAM);
+    b.frame_psram_src = heap_caps_aligned_calloc(128, 1, FRAME_BYTES, MALLOC_CAP_SPIRAM);
+    b.dma_done = xSemaphoreCreateBinary();
+    if (!b.tile_psram || !b.frame_psram || !b.frame_psram_src || !b.dma_done) {
+        err = ESP_ERR_NO_MEM;
+        goto done;
+    }
+    /* Not blank: a pattern, so no part of the memory system can shortcut zeros. */
+    for (int i = 0; i < TILE_PX; ++i) {
+        const uint16_t v = (uint16_t)(i * 2654435761u >> 16);
+        b.tile_psram[i] = v;
+        if (b.tile_int) {
+            b.tile_int[i] = v;
+        }
+    }
+    memset(b.frame_psram_src, 0x5A, FRAME_BYTES);
+    esp_cache_msync(b.tile_psram, TILE_BYTES, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    esp_cache_msync(b.frame_psram_src, FRAME_BYTES, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+
+    const ppa_client_config_t ppa_config = {
+        .oper_type = PPA_OPERATION_SRM,
+        .max_pending_trans_num = 1,
+        .data_burst_length = PPA_DATA_BURST_LENGTH_64,  /* as the pipeline uses it */
+    };
+    err = ppa_register_client(&ppa_config, &b.ppa);
+    if (err != ESP_OK) {
+        goto done;
+    }
+    async_memcpy_config_t dma_config = ASYNC_MEMCPY_DEFAULT_CONFIG();
+    dma_config.backlog = 2;
+    dma_config.dma_burst_size = 64;
+    if (esp_async_memcpy_install_gdma_axi(&dma_config, &b.dma) != ESP_OK) {
+        b.dma = NULL;  /* reported as not run */
+    }
+
+    esp_chip_info_t chip;
+    esp_chip_info(&chip);
+    int used = snprintf(json, size,
+                        "{\"chipRev\":%u,\"cpuMhz\":%d,\"psramMhz\":%d,\"stripeLines\":%" PRIu32 ",\"drawInternal\":%s,"
+                        "\"internalFree\":%u,\"internalLargest\":%u,\"benchInternal\":%s",
+                        (unsigned)chip.revision, CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ, CONFIG_SPIRAM_SPEED,
+                        bsp_display_stripe_lines(), bsp_display_draws_in_internal_ram() ? "true" : "false",
+                        (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                        b.tile_int && b.tile_int_out ? "true" : "false");
+    static const char *const names[] = {"ppaTurnFromInternal", "ppaTurnFromPsram", "ppaCopyNoTurn",
+                                        "ppaTurnInternalToInternal", "dmaInternalToPsram", "cpuInternalToPsram",
+                                        "cpuPsramToPsram", "ppaBandsFromInternal", "cpuBandsFromInternal"};
+    for (int which = PPA_SRAM; which <= CPU_BANDS; ++which) {
+        used = add(json, size, used, names[which], best_of(run_one, &b, which));
+    }
+    if (used >= 0 && (size_t)used < size) {
+        snprintf(json + used, size - (size_t)used, "}");
+    }
+
+done:
+    if (b.dma) {
+        esp_async_memcpy_uninstall(b.dma);
+    }
+    if (b.ppa) {
+        ppa_unregister_client(b.ppa);
+    }
+    if (b.dma_done) {
+        vSemaphoreDelete(b.dma_done);
+    }
+    heap_caps_free(b.tile_int);
+    heap_caps_free(b.tile_int_out);
+    heap_caps_free(b.tile_psram);
+    heap_caps_free(b.frame_psram);
+    heap_caps_free(b.frame_psram_src);
+    if (err != ESP_OK) {
+        snprintf(json, size, "{\"error\":\"%s\"}", esp_err_to_name(err));
+    }
+    return err;
+}

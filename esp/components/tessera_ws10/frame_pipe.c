@@ -53,6 +53,7 @@ typedef struct {
     lv_area_t drawing[MAX_AREAS];    /* panel areas the frame being drawn covers */
     int drawing_n;
     frame_pipe_stats_t stats;
+    volatile bool dry_run;           /* speed tests: draw, but keep the frame buffers out of it */
 } pipe_t;
 
 static pipe_t s_pipe;
@@ -202,6 +203,10 @@ static void end_frame(pipe_t *pipe)
 static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
 {
     pipe_t *pipe = &s_pipe;
+    if (pipe->dry_run) {
+        lv_display_flush_ready(display);
+        return;
+    }
     if (!pipe->in_frame) {
         pipe->in_frame = true;
         begin_frame(pipe, display);
@@ -288,6 +293,9 @@ esp_err_t frame_pipe_start(esp_lcd_panel_handle_t panel, int32_t panel_w, int32_
     const ppa_client_config_t ppa_config = {
         .oper_type = PPA_OPERATION_SRM,
         .max_pending_trans_num = 2,  /* one stripe in flight; the spare covers its recycling */
+        /* 64-byte bursts, not the default 128: the panel's scan reads PSRAM all the time, and long PPA bursts can
+         * starve it into an underrun (a flickering line). Costs no measurable PPA speed (lvgl/lvgl#9590). */
+        .data_burst_length = PPA_DATA_BURST_LENGTH_64,
     };
     ESP_RETURN_ON_ERROR(ppa_register_client(&ppa_config, &pipe->ppa), TAG, "PPA not available");
     const ppa_event_callbacks_t ppa_callbacks = {.on_trans_done = on_stripe_done};
@@ -302,7 +310,9 @@ esp_err_t frame_pipe_start(esp_lcd_panel_handle_t panel, int32_t panel_w, int32_
     const size_t buffer_bytes = (size_t)screen_w * stripe_lines * sizeof(uint16_t);
     void *first = heap_caps_aligned_calloc(64, 1, buffer_bytes, buffer_caps);
     void *second = heap_caps_aligned_calloc(64, 1, buffer_bytes, buffer_caps);
+    bool internal = (buffer_caps & MALLOC_CAP_SPIRAM) == 0;
     if (!first || !second) {
+        internal = false;
         heap_caps_free(first);
         heap_caps_free(second);
         ESP_LOGW(TAG, "draw buffers not in the asked memory (caps 0x%x); using PSRAM", (unsigned)buffer_caps);
@@ -319,7 +329,10 @@ esp_err_t frame_pipe_start(esp_lcd_panel_handle_t panel, int32_t panel_w, int32_
     lv_display_set_flush_wait_cb(display, wait);
     lv_display_set_rotation(display, rotation);
     pipe->display = display;
-    ESP_LOGI(TAG, "two frame buffers, %u-line stripes turned by the PPA", (unsigned)stripe_lines);
+    pipe->stats.stripe_lines = stripe_lines;
+    pipe->stats.draw_internal = internal;
+    ESP_LOGI(TAG, "two frame buffers, %u-line stripes in %s turned by the PPA", (unsigned)stripe_lines,
+             internal ? "internal RAM" : "PSRAM");
     *out = display;
     return ESP_OK;
 }
@@ -327,4 +340,9 @@ esp_err_t frame_pipe_start(esp_lcd_panel_handle_t panel, int32_t panel_w, int32_
 frame_pipe_stats_t frame_pipe_stats(void)
 {
     return s_pipe.stats;
+}
+
+void frame_pipe_set_dry_run(bool on)
+{
+    s_pipe.dry_run = on;
 }
