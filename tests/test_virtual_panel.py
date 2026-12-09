@@ -210,6 +210,23 @@ class Touch(PanelCase):
         # A free-running timer would start frames anywhere in the scan (median about half a scan, ~7 ms).
         self.assertLess(stats['start_after_scan_us']['p50'], 3000, stats)
 
+    def test_a_tap_after_a_new_screen_does_not_wait_for_a_copy(self):
+        """A new screen leaves the back frame buffer owing most of the 2 MB. frame_pipe.c copies it while the deck is
+        idle, so the next small change (a tap) only copies around its own key (on the board the whole copy costs the
+        PPA tens of milliseconds, which the first tap after a page change used to wait for)."""
+        self.link.send('AD_VIEW mixer')
+        self.panel.sleep(400)
+        self.link.send('AD_VIEW keys')
+        self.panel.sleep(600)
+        self.panel.reset_counters()
+        self.panel.tap_text('Build')
+        self.link.json('deck_event')
+        self.panel.sleep(100)
+        counters = self.panel.state()['counters']
+        self.assertGreater(counters.get('flush_pixels', 0), 0, counters)
+        key_px = (1280 // 7) * (800 // 4)
+        self.assertLess(counters.get('fb_sync_pixels_in_frame', 0), 4 * key_px, counters)
+
     def test_every_key_on_the_page_reports_its_own_label(self):
         tree = self.panel.ui_tree()
         labels = ['Build', 'Run', 'Test', 'Deploy', 'Git', 'Sync', 'Pause', 'Stop', 'Log', 'Alert', 'Clean', 'Home']

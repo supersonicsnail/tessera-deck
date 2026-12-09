@@ -7,8 +7,11 @@
  * end of the panel's current scan, so the glass only ever shows whole frames: no tearing, and no page that appears
  * stripe by stripe.
  *
- * The two frame buffers take turns, so the back one holds the frame before last. Before the first stripe of a frame
- * is written, the areas the last frame changed are copied from the front buffer, unless this frame redraws them anyway.
+ * The two frame buffers take turns, so the back one holds the frame before last. The areas the last frame changed are
+ * copied into it from the front buffer ahead of time, a band of rows at a time, while nothing is being drawn (after a
+ * whole new screen that is the whole 2 MB, which the PPA needs tens of milliseconds for: done at the start of the next
+ * frame, as it used to be, the first tap after a page change waited for it). Whatever is still owed when a frame starts
+ * is copied then, unless the frame redraws it anyway.
  *
  * Nothing here waits for the panel unless it must: the swap is requested at the end of a frame and only the next
  * frame, which needs the old front buffer back, waits for the scan to finish (at most one refresh, 16.7 ms at 60 Hz).
@@ -46,6 +49,9 @@ static const char *TAG = "frame";
  * PACE_FALLBACK_MS without one. */
 #define PACE_POLL_MS      1
 #define PACE_FALLBACK_MS  50
+/* Rows of the panel copied ahead per step: 64 x 800 pixels, about 4 ms of PPA time from PSRAM (86 ns a pixel,
+ * lvgl/lvgl#9590), so a frame that becomes due waits at most that long. */
+#define SYNC_STEP_ROWS    64
 
 typedef struct {
     lv_display_t *display;
@@ -153,6 +159,30 @@ static void copy_from_front(pipe_t *pipe, const lv_area_t *area)
         return;
     }
     pipe->stats.synced_px += (uint64_t)lv_area_get_size(area);
+}
+
+/* One step of bringing the back buffer up to date ahead of time: only while the panel no longer shows it, no frame is
+ * being drawn and nothing waits to be drawn. */
+static void sync_ahead(pipe_t *pipe)
+{
+    if (pipe->dry_run || pipe->swap_pending || pipe->in_frame || pipe->changed_n == 0) {
+        return;
+    }
+    if (pipe->changed_n < 0) {
+        const lv_area_t whole = {0, 0, pipe->fb_w - 1, pipe->fb_h - 1};
+        pipe->changed[0] = whole;
+        pipe->changed_n = 1;
+    }
+    lv_area_t *owed = &pipe->changed[pipe->changed_n - 1];
+    lv_area_t step = *owed;
+    step.y2 = LV_MIN(owed->y2, owed->y1 + SYNC_STEP_ROWS - 1);
+    copy_from_front(pipe, &step);
+    pipe->stats.synced_ahead_px += (uint64_t)lv_area_get_size(&step);
+    if (step.y2 == owed->y2) {
+        --pipe->changed_n;
+    } else {
+        owed->y1 = step.y2 + 1;
+    }
 }
 
 /* The first stripe of a frame: wait until the back buffer is off the glass, then bring it up to date. */
@@ -317,7 +347,12 @@ static void pace(lv_timer_t *timer)
     const uint32_t scans = pipe->scans;
     const int64_t now = esp_timer_get_time();
     const bool new_scan = scans != pipe->paced_scan;
+    lv_timer_t *refresh = lv_display_get_refr_timer(pipe->display);
+    const bool clean = !refresh || refresh->paused;  /* LVGL pauses it while nothing is invalid */
     if (!new_scan && now - pipe->paced_at_us < PACE_FALLBACK_MS * 1000) {
+        if (clean) {
+            sync_ahead(pipe);
+        }
         return;
     }
     if (new_scan && scans - pipe->paced_scan > 1 && pipe->paced_scan) {
@@ -344,11 +379,12 @@ static void pace(lv_timer_t *timer)
     lv_display_send_vsync_event(pipe->display, NULL);
     pipe->frame_clock = false;
 
-    /* 3. Draw what changed. LVGL's refresh timer is paused while nothing is invalid. */
-    lv_timer_t *refresh = lv_display_get_refr_timer(pipe->display);
+    /* 3. Draw what changed, or else use the idle time to bring the back buffer up to date. */
     if (refresh) {
         if (!refresh->paused) {
             lv_display_refr_timer(refresh);
+        } else {
+            sync_ahead(pipe);
         }
         lv_timer_reset(refresh);  /* its own period is only a fallback: it must not fire between ends of scan */
     }
