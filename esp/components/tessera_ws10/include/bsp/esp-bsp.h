@@ -59,6 +59,7 @@ bool bsp_display_draws_in_internal_ram(void);
  * by the PPA. Hold the display lock; the whole screen is redrawn with the new path. For speed and pixel comparisons. */
 void bsp_display_set_turned(bool on);
 bool bsp_display_draws_turned(void);
+float bsp_display_refresh_hz(void);         /* the panel's scan rate from its timing (0 before the display starts) */
 /* Times the PPA, DMA and CPU copies a frame needs, on the board only, and writes one JSON object to `json`.
  * Call it with the display lock held: it uses the PPA and the memory bus, and LVGL must not draw meanwhile. */
 esp_err_t bsp_display_bench_memory(char *json, size_t size);

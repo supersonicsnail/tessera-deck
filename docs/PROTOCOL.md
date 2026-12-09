@@ -40,7 +40,7 @@ The host and the panel talk over UART0 of the ESP32-P4 at 921600 baud, through t
 | `AD_OTA_BEGIN <bytes> <sha256>`, `AD_OTA_DATA <offset> <hex>`, `AD_OTA_END`, `AD_OTA_ABORT` | see [Firmware update](#firmware-update) | Updates the firmware over USB. |
 | `AD_PRESS <id>` | `AD_PRESS OK` or `UNKNOWN` | A synthetic key press. Only `tests/hardware_smoke.py` uses it. |
 | `FQ_UI_STATUS` | `FQ_UI_STATUS {"screen":N,"labels":"…"}` | A debug dump of the visible text. The host never sends it. |
-| `FQ_BENCH` | `FQ_BENCH {"budgetMs":16.7,"turned":true,"screens":[…],"memory":{…}}` | A speed test, never sent by the host. For each screen: a whole redraw as shown (`frame`) and LVGL's drawing alone (`draw`), in ms, and the same with stripes drawn upright and turned by the PPA (`uprightFrame`, `uprightDraw`). `memory`: on the board, how long the PPA, DMA and CPU take to move one full frame. Takes a few seconds and ends on the keys screen. |
+| `FQ_BENCH` | `FQ_BENCH {"budgetMs":16.7,"refreshHz":60.0,"turned":true,"screens":[…],"memory":{…}}` | A speed test, never sent by the host. `budgetMs` is one scan of the panel (`refreshHz`). For each screen: a whole redraw as shown (`frame`) and LVGL's drawing alone (`draw`), in ms, and the same with stripes drawn upright and turned by the PPA (`uprightFrame`, `uprightDraw`). `memory`: on the board, how long the PPA, DMA and CPU take to move one full frame. Takes a few seconds and ends on the keys screen. |
 
 ### Layout
 

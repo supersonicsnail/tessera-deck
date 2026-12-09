@@ -30,6 +30,8 @@ static const char *TAG = "ws10";
 #define SCREEN_MCU_ADDRESS      (0x45)
 #define BACKLIGHT_REGISTER      (0x96)
 #define I2C_SPEED_HZ            (400000)
+/* Vertical front porch for 60 Hz at Waveshare's 80 MHz pixel clock: 1280 + 4 + 10 + 221 = 1515 lines a frame. */
+#define PANEL_60HZ_VFP          (221)
 
 #if CONFIG_TESSERA_DISPLAY_ROTATION == 270
 #define LANDSCAPE LV_DISPLAY_ROTATION_270
@@ -41,6 +43,7 @@ static i2c_master_bus_handle_t s_i2c;
 static i2c_master_dev_handle_t s_backlight;
 static esp_ldo_channel_handle_t s_phy_ldo;
 static lv_indev_t *s_touch;
+static float s_refresh_hz;
 
 esp_err_t bsp_i2c_init(void)
 {
@@ -120,6 +123,17 @@ static esp_err_t screen_new(esp_lcd_panel_io_handle_t *ret_io, esp_lcd_panel_han
     ESP_GOTO_ON_ERROR(bsp_i2c_init(), err, TAG, "I2C bus not opened");
     esp_lcd_dpi_panel_config_t dpi_config = JD9365_800_1280_PANEL_60HZ_DPI_CONFIG(LCD_COLOR_FMT_RGB565);
     dpi_config.num_fbs = 2;  /* one on the glass, one being drawn; they swap at the end of a scan (frame_pipe.c) */
+#if !CONFIG_TESSERA_PANEL_WAVESHARE_TIMING
+    /* Despite its name that timing scans at 80 MHz / (880 x 1324) = 68.66 Hz. A longer vertical front porch makes it
+     * 80 MHz / (880 x 1515) = 60.01 Hz (Kconfig: Tessera > Panel refresh). */
+    dpi_config.video_timing.vsync_front_porch = PANEL_60HZ_VFP;
+#endif
+    s_refresh_hz = dpi_config.dpi_clock_freq_mhz * 1e6f /
+                   ((float)(dpi_config.video_timing.h_size + dpi_config.video_timing.hsync_pulse_width +
+                            dpi_config.video_timing.hsync_back_porch + dpi_config.video_timing.hsync_front_porch) *
+                    (float)(dpi_config.video_timing.v_size + dpi_config.video_timing.vsync_pulse_width +
+                            dpi_config.video_timing.vsync_back_porch + dpi_config.video_timing.vsync_front_porch));
+    ESP_LOGI(TAG, "Panel refresh %.2f Hz", (double)s_refresh_hz);
     jd9365_vendor_config_t vendor_config = {
         .mipi_config = {
             .dsi_bus = bus,
@@ -276,6 +290,11 @@ void bsp_display_set_turned(bool on)
     lv_obj_invalidate(lv_screen_active());
     lv_obj_invalidate(lv_layer_top());
     lv_obj_invalidate(lv_layer_sys());
+}
+
+float bsp_display_refresh_hz(void)
+{
+    return s_refresh_hz;
 }
 
 bool bsp_display_draws_turned(void)
