@@ -141,7 +141,7 @@ std::string frame_bench_run()
     settle();
 
     // The PPA, DMA and CPU tests run with LVGL stopped, so nothing else uses the PPA or draws meanwhile.
-    static char memory[1024];
+    static char memory[1536];
     if (bsp_display_lock(2000)) {
         (void)bsp_display_bench_memory(memory, sizeof(memory));
         bsp_display_unlock();

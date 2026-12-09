@@ -6,7 +6,8 @@
  *   - how fast plain DMA and the CPU move a frame's worth of pixels into PSRAM (the cost of drawing a frame in
  *     internal RAM tiles already in the panel's orientation and copying them out, with no turn at all);
  *   - the copy that design needs: LVGL cuts the landscape screen into 1280 x 32 stripes, which drawn in the panel's
- *     orientation are 32 x 1280 bands, so each lands in the frame buffer as 1280 rows of only 64 bytes.
+ *     orientation are 32 x 1280 bands, so each lands in the frame buffer as 1280 rows of only 64 bytes. The same with
+ *     64-line stripes (the pipeline's first choice): 64 x 1280 bands, rows of 128 bytes, one PSRAM cache line.
  * Every test moves one full panel frame (800 x 1280 RGB565, 2 MB) in 32-line stripes, as the pipeline does, runs three
  * times and reports the best run. The frame buffers on the glass are not touched; the panel keeps scanning, so the
  * numbers include its constant PSRAM reads, as real frames do.
@@ -39,11 +40,12 @@ typedef struct {
     async_memcpy_handle_t dma;
     SemaphoreHandle_t dma_done;
     uint16_t *tile_int, *tile_int_out, *tile_psram, *frame_psram, *frame_psram_src;
+    uint16_t *band_wide;  /* a 64 x 1280 band in internal RAM, for the 64-line cases (allocated last) */
 } bench_t;
 
 /* -------------------------------------------------------------------------------------------------------- PPA */
 
-typedef enum { TO_PANEL_TURNED, TO_LANDSCAPE_FLAT, TO_INTERNAL_TURNED, BAND_TO_PANEL } ppa_target_t;
+typedef enum { TO_PANEL_TURNED, TO_LANDSCAPE_FLAT, TO_INTERNAL_TURNED, BAND_TO_PANEL, WIDE_BAND_TO_PANEL } ppa_target_t;
 
 /* One frame through the PPA: every stripe from `src`, written as `target` says. Returns microseconds, or -1. */
 static int64_t ppa_frame(bench_t *b, const uint16_t *src, ppa_target_t target)
@@ -82,14 +84,19 @@ static int64_t ppa_frame(bench_t *b, const uint16_t *src, ppa_target_t target)
             op.out.block_offset_y = (uint32_t)(i * STRIPE);
             break;
         case BAND_TO_PANEL:  /* a 32 x 1280 band already in the panel's orientation, copied flat into its column */
-            op.in.pic_w = op.in.block_w = STRIPE;
+        case WIDE_BAND_TO_PANEL:  /* the same with 64 x 1280 bands, half as many */
+            if (target == WIDE_BAND_TO_PANEL && i >= STRIPES / 2) {
+                return esp_timer_get_time() - start;
+            }
+            op.in.buffer = target == WIDE_BAND_TO_PANEL ? b->band_wide : src;
+            op.in.pic_w = op.in.block_w = target == WIDE_BAND_TO_PANEL ? 2 * STRIPE : STRIPE;
             op.in.pic_h = op.in.block_h = PANEL_H;
             op.rotation_angle = PPA_SRM_ROTATION_ANGLE_0;
             op.out.buffer = b->frame_psram;
             op.out.buffer_size = FRAME_BYTES;
             op.out.pic_w = PANEL_W;
             op.out.pic_h = PANEL_H;
-            op.out.block_offset_x = (uint32_t)(i * STRIPE);
+            op.out.block_offset_x = (uint32_t)(i * (int)op.in.block_w);
             break;
         case TO_INTERNAL_TURNED:  /* turned into internal RAM: is writing PSRAM what makes the PPA slow? */
             op.out.buffer = b->tile_int_out;
@@ -142,13 +149,13 @@ static int64_t cpu_frame(const uint16_t *src, size_t src_step, uint16_t *dst)
     return esp_timer_get_time() - start;
 }
 
-/* The CPU copying 32 x 1280 bands into their columns of the frame buffer: 1280 rows of 64 bytes per band. */
-static int64_t cpu_bands(const uint16_t *band, uint16_t *frame)
+/* The CPU copying `width` x 1280 bands into their columns of the frame buffer: 1280 rows of width x 2 bytes each. */
+static int64_t cpu_bands(const uint16_t *band, uint16_t *frame, int width)
 {
     const int64_t start = esp_timer_get_time();
-    for (int i = 0; i < STRIPES; ++i) {
+    for (int i = 0; i < PANEL_W / width; ++i) {
         for (int row = 0; row < PANEL_H; ++row) {
-            memcpy(frame + (size_t)row * PANEL_W + (size_t)i * STRIPE, band + (size_t)row * STRIPE, STRIPE * 2);
+            memcpy(frame + (size_t)row * PANEL_W + (size_t)i * width, band + (size_t)row * width, (size_t)width * 2);
         }
     }
     esp_cache_msync(frame, FRAME_BYTES, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
@@ -173,7 +180,7 @@ static int64_t best_of(int64_t (*run)(bench_t *, int), bench_t *b, int which)
 }
 
 enum { PPA_SRAM, PPA_PSRAM, PPA_FLAT, PPA_SRAM_TO_SRAM, DMA_SRAM_TO_PSRAM, CPU_SRAM_TO_PSRAM, CPU_PSRAM_TO_PSRAM,
-       PPA_BANDS, CPU_BANDS };
+       PPA_BANDS, CPU_BANDS, PPA_WIDE_BANDS, CPU_WIDE_BANDS };
 
 static int64_t run_one(bench_t *b, int which)
 {
@@ -186,7 +193,9 @@ static int64_t run_one(bench_t *b, int which)
     case CPU_SRAM_TO_PSRAM: return b->tile_int ? cpu_frame(b->tile_int, 0, b->frame_psram) : -1;
     case CPU_PSRAM_TO_PSRAM: return cpu_frame(b->frame_psram_src, TILE_BYTES, b->frame_psram);
     case PPA_BANDS: return b->tile_int ? ppa_frame(b, b->tile_int, BAND_TO_PANEL) : -1;
-    case CPU_BANDS: return b->tile_int ? cpu_bands(b->tile_int, b->frame_psram) : -1;
+    case CPU_BANDS: return b->tile_int ? cpu_bands(b->tile_int, b->frame_psram, STRIPE) : -1;
+    case PPA_WIDE_BANDS: return b->band_wide ? ppa_frame(b, b->band_wide, WIDE_BAND_TO_PANEL) : -1;
+    case CPU_WIDE_BANDS: return b->band_wide ? cpu_bands(b->band_wide, b->frame_psram, 2 * STRIPE) : -1;
     default: return -1;
     }
 }
@@ -255,8 +264,22 @@ esp_err_t bsp_display_bench_memory(char *json, size_t size)
                         b.tile_int && b.tile_int_out ? "true" : "false");
     static const char *const names[] = {"ppaTurnFromInternal", "ppaTurnFromPsram", "ppaCopyNoTurn",
                                         "ppaTurnInternalToInternal", "dmaInternalToPsram", "cpuInternalToPsram",
-                                        "cpuPsramToPsram", "ppaBandsFromInternal", "cpuBandsFromInternal"};
+                                        "cpuPsramToPsram", "ppaBandsFromInternal", "cpuBandsFromInternal",
+                                        "ppaWideBandsFromInternal", "cpuWideBandsFromInternal"};
     for (int which = PPA_SRAM; which <= CPU_BANDS; ++which) {
+        used = add(json, size, used, names[which], best_of(run_one, &b, which));
+    }
+    /* The 64-line cases need a 160 KB band in internal RAM: made from the room the 32-line tiles leave. */
+    heap_caps_free(b.tile_int_out);
+    heap_caps_free(b.tile_int);
+    b.tile_int_out = b.tile_int = NULL;
+    b.band_wide = heap_caps_aligned_calloc(128, 1, (size_t)TILE_BYTES * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    if (b.band_wide) {
+        for (int i = 0; i < 2 * TILE_PX; ++i) {
+            b.band_wide[i] = (uint16_t)(i * 2654435761u >> 16);
+        }
+    }
+    for (int which = PPA_WIDE_BANDS; which <= CPU_WIDE_BANDS; ++which) {
         used = add(json, size, used, names[which], best_of(run_one, &b, which));
     }
     if (used >= 0 && (size_t)used < size) {
@@ -278,6 +301,7 @@ done:
     heap_caps_free(b.tile_psram);
     heap_caps_free(b.frame_psram);
     heap_caps_free(b.frame_psram_src);
+    heap_caps_free(b.band_wide);
     if (err != ESP_OK) {
         snprintf(json, size, "{\"error\":\"%s\"}", esp_err_to_name(err));
     }

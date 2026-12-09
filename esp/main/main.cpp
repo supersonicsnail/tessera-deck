@@ -853,11 +853,12 @@ extern "C" void app_main(void)
     cfg.lvgl_port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
     // The PPA and the panel's DMA share DW-GDMA's private interrupt group: keep LVGL on core 0 with them.
     cfg.lvgl_port_cfg.task_affinity = 0;
-    /* Two 32-line draw buffers of the landscape screen (80 KB each) in internal RAM: LVGL draws the next stripe while the
-     * PPA turns the last one into the back frame buffer. Internal RAM, not PSRAM: the CPU draws several times faster
-     * there, and the PPA turns a stripe read from internal RAM about 4x faster (22 vs 86 ns a pixel, lvgl/lvgl#9590).
-     * frame_pipe falls back to PSRAM, with a warning, if internal RAM is short. */
-    cfg.buffer_size = BSP_SCREEN_W * 32;
+    /* Two 64-line draw buffers of the landscape screen (160 KB each) in internal RAM: LVGL draws the next stripe while
+     * the last one is copied into the back frame buffer. Internal RAM, not PSRAM: the CPU draws several times faster
+     * there, and the PPA reads it about 4x faster (22 vs 86 ns a pixel, lvgl/lvgl#9590). 64 lines: half the passes
+     * over the widgets of 32, and turned stripes land as 128-byte rows, one PSRAM cache line. frame_pipe tries 48 and
+     * then 32 lines if internal RAM is short, and falls back to PSRAM, with a warning, after that. */
+    cfg.buffer_size = BSP_SCREEN_W * 64;
     cfg.flags.buff_dma = true;
     cfg.flags.buff_spiram = false;
     cfg.lvgl_port_cfg.task_stack = 65536;
