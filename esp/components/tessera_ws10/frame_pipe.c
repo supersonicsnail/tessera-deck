@@ -12,6 +12,12 @@
  *
  * Nothing here waits for the panel unless it must: the swap is requested at the end of a frame and only the next
  * frame, which needs the old front buffer back, waits for the scan to finish (at most one refresh, 16.7 ms at 60 Hz).
+ *
+ * Frames are paced by the panel, not by LVGL's free-running 15 ms timer (a timer that drifts against the scan makes
+ * motion uneven even when every frame is fast). Right after each end of scan the LVGL task reads the touch, moves the
+ * animations to the time of that scan (LVGL's vsync mode for animations) and draws what changed, so every frame shown
+ * is one scan later than the last and its animations moved by exactly one scan's time. If the panel stops scanning, a
+ * fallback keeps the UI going at 20 Hz.
  */
 #include "frame_pipe.h"
 
@@ -36,6 +42,10 @@ static const char *TAG = "frame";
  * freezing the UI for good. */
 #define PPA_TIMEOUT_MS   100
 #define SCAN_TIMEOUT_MS  100
+/* The pacer looks for a new end of scan this often (the LVGL task's own loop adds a tick), and draws anyway after
+ * PACE_FALLBACK_MS without one. */
+#define PACE_POLL_MS      1
+#define PACE_FALLBACK_MS  50
 
 typedef struct {
     lv_display_t *display;
@@ -55,6 +65,16 @@ typedef struct {
     int drawing_n;
     frame_pipe_stats_t stats;
     volatile bool dry_run;           /* speed tests: draw, but keep the frame buffers out of it */
+
+    /* Pacing (see the top of this file). */
+    volatile uint32_t scans;         /* ends of scan so far, counted by the interrupt */
+    volatile int64_t scan_at_us;     /* when the last one happened */
+    uint32_t paced_scan;             /* the end of scan the pacer last acted on */
+    int64_t paced_at_us;
+    lv_timer_t *pacer;
+    bool frame_clock;                /* LVGL's clock reads frame_ms while the animations move */
+    uint32_t frame_ms;
+    uint32_t last_tick;              /* LVGL's clock never runs backwards */
 } pipe_t;
 
 static pipe_t s_pipe;
@@ -80,6 +100,8 @@ static IRAM_ATTR bool on_scan_done(esp_lcd_panel_handle_t panel, esp_lcd_dpi_pan
     (void)panel;
     (void)event;
     pipe_t *pipe = (pipe_t *)user;
+    pipe->scan_at_us = esp_timer_get_time();
+    pipe->scans = pipe->scans + 1;
     if (!pipe->swap_pending) {
         return false;
     }
@@ -271,6 +293,78 @@ static void wait(lv_display_t *display)
     }
 }
 
+/* ---------------------------------------------------------------------------------------------------- pacing */
+
+/* LVGL's clock, in milliseconds. While the animations move it reads the time of the end of scan they are drawn for,
+ * so each frame moves them by exactly one scan, however late the LVGL task woke up. It never runs backwards: an
+ * animation started a moment after that end of scan must not see a negative age. */
+static uint32_t tick_ms(void)
+{
+    pipe_t *pipe = &s_pipe;
+    uint32_t now = pipe->frame_clock ? pipe->frame_ms : (uint32_t)(esp_timer_get_time() / 1000);
+    if ((int32_t)(now - pipe->last_tick) < 0) {
+        now = pipe->last_tick;
+    }
+    pipe->last_tick = now;
+    return now;
+}
+
+/* An LVGL timer, so it runs in the LVGL task with LVGL locked. */
+static void pace(lv_timer_t *timer)
+{
+    (void)timer;
+    pipe_t *pipe = &s_pipe;
+    const uint32_t scans = pipe->scans;
+    const int64_t now = esp_timer_get_time();
+    const bool new_scan = scans != pipe->paced_scan;
+    if (!new_scan && now - pipe->paced_at_us < PACE_FALLBACK_MS * 1000) {
+        return;
+    }
+    if (new_scan && scans - pipe->paced_scan > 1 && pipe->paced_scan) {
+        pipe->stats.scans_missed += scans - pipe->paced_scan - 1;
+    }
+    if (!new_scan) {
+        ++pipe->stats.pace_fallbacks;
+    }
+    pipe->paced_scan = scans;
+    pipe->paced_at_us = now;
+
+    /* 1. The touch, read once a frame just before it is drawn (instead of on a timer of its own). */
+    for (lv_indev_t *indev = lv_indev_get_next(NULL); indev; indev = lv_indev_get_next(indev)) {
+        lv_timer_t *own = lv_indev_get_read_timer(indev);
+        if (own) {
+            lv_timer_pause(own);
+        }
+        lv_indev_read(indev);
+    }
+
+    /* 2. Animations, moved to the time of this end of scan. */
+    pipe->frame_ms = (uint32_t)((new_scan ? pipe->scan_at_us : now) / 1000);
+    pipe->frame_clock = true;
+    lv_display_send_vsync_event(pipe->display, NULL);
+    pipe->frame_clock = false;
+
+    /* 3. Draw what changed. LVGL's refresh timer is paused while nothing is invalid. */
+    lv_timer_t *refresh = lv_display_get_refr_timer(pipe->display);
+    if (refresh) {
+        if (!refresh->paused) {
+            lv_display_refr_timer(refresh);
+        }
+        lv_timer_reset(refresh);  /* its own period is only a fallback: it must not fire between ends of scan */
+    }
+}
+
+static void pace_start(pipe_t *pipe, lv_display_t *display)
+{
+    lv_tick_set_cb(tick_ms);
+    lv_anim_enable_vsync_mode(true);
+    lv_timer_t *refresh = lv_display_get_refr_timer(display);
+    if (refresh) {
+        lv_timer_set_period(refresh, 1000);
+    }
+    pipe->pacer = lv_timer_create(pace, PACE_POLL_MS, NULL);
+}
+
 /* ----------------------------------------------------------------------------------------------------- start */
 
 esp_err_t frame_pipe_start(esp_lcd_panel_handle_t panel, int32_t panel_w, int32_t panel_h, lv_display_rotation_t rotation,
@@ -334,6 +428,7 @@ esp_err_t frame_pipe_start(esp_lcd_panel_handle_t panel, int32_t panel_w, int32_
     lv_display_set_rotation(display, rotation);
     turned_draw_start(display);
     pipe->display = display;
+    pace_start(pipe, display);
     pipe->stats.stripe_lines = stripe_lines;
     pipe->stats.draw_internal = internal;
     ESP_LOGI(TAG, "two frame buffers, %u-line stripes in %s, %s", (unsigned)stripe_lines,

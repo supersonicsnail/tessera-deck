@@ -18,6 +18,8 @@ typedef struct {
     uint64_t synced_px;      /* pixels copied from the front buffer to bring the back one up to date */
     uint64_t scan_wait_us;   /* time spent waiting for the panel to finish showing the old front buffer */
     uint32_t scan_timeouts, ppa_timeouts, ppa_errors;
+    uint32_t scans_missed;   /* ends of scan the pacer never saw (a frame took longer than a scan) */
+    uint32_t pace_fallbacks; /* frames drawn without an end of scan (the panel was not scanning) */
     uint32_t stripe_lines;   /* lines per draw buffer */
     bool draw_internal;      /* the draw buffers are in internal RAM (false: they fell back to PSRAM) */
 } frame_pipe_stats_t;
