@@ -144,7 +144,7 @@ jobs:
     name: Firmware build and native LVGL tests
     needs: changes
     runs-on: ubuntu-latest
-    container: ${{ needs.changes.outputs.firmware == 'true' && 'espressif/idf:v6.1' || '' }}  # no image to pull when the steps are skipped
+    container: ${{ needs.changes.outputs.firmware == 'true' && 'espressif/idf:v6.1.1' || '' }}  # no image to pull when the steps are skipped
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.changes.outputs.firmware == 'true'

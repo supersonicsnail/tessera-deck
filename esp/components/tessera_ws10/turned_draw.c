@@ -1,0 +1,304 @@
+/*
+ * Drawing straight into the panel's own orientation (docs/WS10.md, "Frame pipeline").
+ *
+ * The panel scans 800 x 1280 portrait and the UI is 1280 x 800 landscape. Turning finished stripes costs a full extra
+ * pass over every pixel (the PPA needs over 20 ms for a whole screen, more than a 60 Hz frame). So the display's draw
+ * buffers hold their stripe already turned, and the flush is a flat copy.
+ *
+ * LVGL itself keeps working in landscape: layout, invalidation, touch and every draw task are unchanged. All of its
+ * software drawing ends in lv_draw_sw_blend(), and LVGL lets a blend handler take that over per colour format.
+ * For the display's own buffers this handler:
+ *   - fills solid, opaque rectangles straight into the turned stripe (most of a screen's pixels), and
+ *   - for anything else (text, rounded corners, images, transparency) copies the few pixels it covers out of the
+ *     turned stripe into a small upright tile in internal RAM, lets LVGL's own blend code do the work there, and puts
+ *     the tile back. LVGL's blend code runs unchanged, so every source format and blend mode stays exact.
+ * Every other RGB565 layer (key snapshots, layers with opacity) is blended exactly as LVGL would do it.
+ *
+ * Index of a landscape pixel (lx, ly) of a w x h stripe in the turned buffer (h pixels a row, w rows), from
+ * lv_display_rotate_area():  rotation 90: (w-1-lx) * h + ly     rotation 270: lx * h + (h-1-ly)
+ */
+#include "turned_draw.h"
+
+#include <stdatomic.h>
+#include <string.h>
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "lvgl_private.h"
+#include "src/draw/sw/blend/lv_draw_sw_blend_private.h"
+#include "src/draw/sw/blend/lv_draw_sw_blend_to_rgb565.h"
+
+static const char *TAG = "turned";
+
+/* Upright tile per drawing thread: 8192 pixels is at least 6 full-width lines. Two threads draw (LV_DRAW_SW_DRAW_UNIT_CNT);
+ * the spare slots only matter if that grows. Threads are told apart by a thread-local pointer: LVGL 9.6 does not fill in
+ * a task's draw_unit. */
+#define TILE_PX     8192
+#define TILE_SLOTS  4
+
+typedef struct {
+    lv_display_t *display;
+    const void *buf[2];         /* the display's draw buffers */
+    bool flip_x;                /* rotation 90: landscape column lx is turned row w-1-lx (else lx) */
+    bool flip_y;                /* rotation 270: landscape row ly is turned column h-1-ly (else ly) */
+    bool can_turn;              /* the display has a quarter turn */
+    volatile bool on;
+    atomic_int tiles_taken;
+    uint16_t *tile[TILE_SLOTS];
+} turned_t;
+
+static turned_t s_turned;
+
+/* ------------------------------------------------------------------------------------------------ LVGL's blend */
+
+/* What lv_draw_sw_blend() does after clipping, for an RGB565 destination at `dest` (the pixel at area->x1, y1). */
+static void blend_rgb565(const lv_draw_sw_blend_dsc_t *dsc, const lv_area_t *area, void *dest, int32_t dest_stride,
+                         const lv_area_t *relative)
+{
+    const lv_opa_t *mask = (dsc->mask_buf && dsc->mask_res != LV_DRAW_SW_MASK_RES_FULL_COVER) ? dsc->mask_buf : NULL;
+    int32_t mask_stride = 0;
+    if (mask) {
+        mask_stride = dsc->mask_stride ? dsc->mask_stride : lv_area_get_width(dsc->mask_area);
+        mask += mask_stride * (area->y1 - dsc->mask_area->y1) + (area->x1 - dsc->mask_area->x1);
+    }
+
+    if (dsc->src_buf == NULL) {
+        lv_draw_sw_blend_fill_dsc_t fill = {
+            .dest_buf = dest,
+            .dest_w = lv_area_get_width(area),
+            .dest_h = lv_area_get_height(area),
+            .dest_stride = dest_stride,
+            .mask_buf = mask,
+            .mask_stride = mask_stride,
+            .color = dsc->color,
+            .opa = dsc->opa,
+            .relative_area = *relative,
+        };
+        lv_draw_sw_blend_color_to_rgb565(&fill);
+        return;
+    }
+
+    const uint8_t *src = dsc->src_buf;
+    src += dsc->src_stride * (uint32_t)(area->y1 - dsc->src_area->y1);
+    src += ((uint32_t)(area->x1 - dsc->src_area->x1) * lv_color_format_get_bpp(dsc->src_color_format)) >> 3;
+    lv_draw_sw_blend_image_dsc_t image = {
+        .dest_buf = dest,
+        .dest_w = lv_area_get_width(area),
+        .dest_h = lv_area_get_height(area),
+        .dest_stride = dest_stride,
+        .mask_buf = mask,
+        .mask_stride = mask_stride,
+        .src_buf = src,
+        .src_stride = (int32_t)dsc->src_stride,
+        .src_color_format = dsc->src_color_format,
+        .opa = dsc->opa,
+        .blend_mode = dsc->blend_mode,
+        .relative_area = *relative,
+        .src_area = *dsc->src_area,
+    };
+    lv_area_move(&image.src_area, relative->x1 - area->x1, relative->y1 - area->y1);
+    lv_draw_sw_blend_image_to_rgb565(&image);
+}
+
+/* ------------------------------------------------------------------------------------------------- turned stripe */
+
+typedef struct {
+    uint16_t *base;
+    int32_t x0, y0;     /* the stripe's top-left corner in screen coordinates */
+    int32_t w, h;       /* landscape size: the turned stripe has w rows of h pixels */
+} stripe_t;
+
+/* The turned row that holds screen column x, and where screen row y sits in it. */
+static inline uint16_t *row_of(const stripe_t *s, int32_t x)
+{
+    const int32_t lx = x - s->x0;
+    return s->base + (size_t)(s_turned.flip_x ? s->w - 1 - lx : lx) * (size_t)s->h;
+}
+
+static inline int32_t col_of(const stripe_t *s, int32_t y)
+{
+    const int32_t ly = y - s->y0;
+    return s_turned.flip_y ? s->h - 1 - ly : ly;
+}
+
+static void fill16(uint16_t *p, uint16_t color, int32_t n)
+{
+    if (n > 0 && ((uintptr_t)p & 2)) {
+        *p++ = color;
+        --n;
+    }
+    uint32_t *p32 = (uint32_t *)p;
+    const uint32_t two = (uint32_t)color | ((uint32_t)color << 16);
+    for (int32_t i = 0; i < n / 2; ++i) {
+        p32[i] = two;
+    }
+    if (n & 1) {
+        p[n - 1] = color;
+    }
+}
+
+/* Solid, opaque: write straight into the turned stripe, one contiguous run per screen column. */
+static void turned_fill(const stripe_t *s, const lv_area_t *a, uint16_t color)
+{
+    const int32_t first = LV_MIN(col_of(s, a->y1), col_of(s, a->y2));
+    const int32_t n = lv_area_get_height(a);
+    for (int32_t x = a->x1; x <= a->x2; ++x) {
+        fill16(row_of(s, x) + first, color, n);
+    }
+}
+
+/* Copies area `a` between the turned stripe and an upright tile (`a`'s width a line). */
+static void tile_in(const stripe_t *s, const lv_area_t *a, uint16_t *tile)
+{
+    const int32_t w = lv_area_get_width(a), h = lv_area_get_height(a);
+    const int32_t step = s_turned.flip_y ? -1 : 1;
+    for (int32_t x = a->x1; x <= a->x2; ++x) {
+        const uint16_t *from = row_of(s, x) + col_of(s, a->y1);
+        uint16_t *to = tile + (x - a->x1);
+        for (int32_t i = 0; i < h; ++i, from += step, to += w) {
+            *to = *from;
+        }
+    }
+}
+
+static void tile_out(const stripe_t *s, const lv_area_t *a, const uint16_t *tile)
+{
+    const int32_t w = lv_area_get_width(a), h = lv_area_get_height(a);
+    const int32_t step = s_turned.flip_y ? -1 : 1;
+    for (int32_t x = a->x1; x <= a->x2; ++x) {
+        uint16_t *to = row_of(s, x) + col_of(s, a->y1);
+        const uint16_t *from = tile + (x - a->x1);
+        for (int32_t i = 0; i < h; ++i, to += step, from += w) {
+            *to = *from;
+        }
+    }
+}
+
+/* This drawing thread's tile, taken on its first blend and kept for good. */
+static uint16_t *my_tile(void)
+{
+    static _Thread_local uint16_t *mine;
+    if (!mine) {
+        const int slot = atomic_fetch_add(&s_turned.tiles_taken, 1);
+        mine = slot < TILE_SLOTS ? s_turned.tile[slot] : NULL;
+    }
+    return mine;
+}
+
+static bool is_turned(const lv_layer_t *layer)
+{
+    if (!s_turned.on || !layer->draw_buf) {
+        return false;
+    }
+    const void *data = layer->draw_buf->data;
+    return data == s_turned.buf[0] || data == s_turned.buf[1];
+}
+
+/* --------------------------------------------------------------------------------------------------- the handler */
+
+static void blend(lv_draw_task_t *t, const lv_draw_sw_blend_dsc_t *dsc)
+{
+    lv_layer_t *layer = t->target_layer;
+    lv_area_t area;
+    if (!lv_area_intersect(&area, dsc->blend_area, &t->clip_area)) {
+        return;
+    }
+    if (dsc->src_buf) {
+        if (!lv_area_intersect(&area, &area, dsc->src_area)) {
+            return;
+        }
+        if (dsc->mask_area && !lv_area_intersect(&area, &area, dsc->mask_area)) {
+            return;
+        }
+    }
+
+    lv_area_t relative = area;
+    lv_area_move(&relative, -layer->buf_area.x1, -layer->buf_area.y1);
+
+    if (!is_turned(layer)) {
+        void *dest = lv_draw_layer_go_to_xy(layer, relative.x1, relative.y1);
+        blend_rgb565(dsc, &area, dest, (int32_t)layer->draw_buf->header.stride, &relative);
+        return;
+    }
+
+    const stripe_t stripe = {
+        .base = (uint16_t *)layer->draw_buf->data,
+        .x0 = layer->buf_area.x1,
+        .y0 = layer->buf_area.y1,
+        .w = lv_area_get_width(&layer->buf_area),
+        .h = lv_area_get_height(&layer->buf_area),
+    };
+    const bool no_mask = dsc->mask_buf == NULL || dsc->mask_res == LV_DRAW_SW_MASK_RES_FULL_COVER;
+
+    if (dsc->src_buf == NULL && no_mask && dsc->opa >= LV_OPA_MAX) {
+        turned_fill(&stripe, &area, lv_color_to_u16(dsc->color));
+        return;
+    }
+
+    uint16_t *tile = my_tile();
+    if (!tile) {
+        ESP_LOGE(TAG, "no tile for this drawing thread");
+        return;
+    }
+    /* An opaque RGB565 picture replaces what is under it: nothing to read first. */
+    const bool replaces = dsc->src_buf && dsc->src_color_format == LV_COLOR_FORMAT_RGB565 && no_mask &&
+                          dsc->opa >= LV_OPA_MAX && dsc->blend_mode == LV_BLEND_MODE_NORMAL;
+    const int32_t w = lv_area_get_width(&area);
+    const int32_t lines = LV_MAX(1, TILE_PX / w);
+    for (int32_t y = area.y1; y <= area.y2; y += lines) {
+        const lv_area_t part = {area.x1, y, area.x2, LV_MIN(area.y2, y + lines - 1)};
+        const lv_area_t in_tile = {0, 0, w - 1, part.y2 - part.y1};
+        if (!replaces) {
+            tile_in(&stripe, &part, tile);
+        }
+        blend_rgb565(dsc, &part, tile, w * (int32_t)sizeof(uint16_t), &in_tile);
+        tile_out(&stripe, &part, tile);
+    }
+}
+
+/* ----------------------------------------------------------------------------------------------------- control */
+
+void turned_draw_start(lv_display_t *display)
+{
+    turned_t *s = &s_turned;
+    s->display = display;
+    s->buf[0] = display->buf_1 ? display->buf_1->data : NULL;
+    s->buf[1] = display->buf_2 ? display->buf_2->data : NULL;
+    const lv_display_rotation_t rotation = lv_display_get_rotation(display);
+    s->can_turn = rotation == LV_DISPLAY_ROTATION_90 || rotation == LV_DISPLAY_ROTATION_270;
+    s->flip_x = rotation == LV_DISPLAY_ROTATION_90;
+    s->flip_y = rotation == LV_DISPLAY_ROTATION_270;
+
+    for (int i = 0; i < TILE_SLOTS && s->can_turn; ++i) {
+        if (s->tile[i]) {
+            continue;
+        }
+        const size_t bytes = TILE_PX * sizeof(uint16_t);
+        /* Two tiles in fast internal RAM for the two drawing threads; the spares can live in PSRAM. */
+        s->tile[i] = heap_caps_aligned_calloc(4, 1, bytes, i < 2 ? MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT : MALLOC_CAP_SPIRAM);
+        if (!s->tile[i]) {
+            s->tile[i] = heap_caps_aligned_calloc(4, 1, bytes, MALLOC_CAP_SPIRAM);
+        }
+        if (!s->tile[i]) {
+            ESP_LOGE(TAG, "no memory for tiles: stripes stay upright");
+            s->can_turn = false;
+        }
+    }
+
+    static lv_draw_sw_custom_blend_handler_t handler = {.dest_cf = LV_COLOR_FORMAT_RGB565, .handler = blend};
+    if (s->can_turn && lv_draw_sw_register_blend_handler(&handler)) {
+        s->on = true;
+    } else {
+        s->can_turn = false;
+    }
+    ESP_LOGI(TAG, "stripes %s", s->on ? "drawn turned" : "drawn upright");
+}
+
+bool turned_draw_on(void)
+{
+    return s_turned.on;
+}
+
+void turned_draw_set(bool on)
+{
+    s_turned.on = on && s_turned.can_turn;
+}

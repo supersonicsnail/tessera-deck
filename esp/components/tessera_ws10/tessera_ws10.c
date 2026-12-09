@@ -15,6 +15,9 @@
 #include "esp_lcd_jd9365.h"
 #include "esp_lcd_touch_gt911.h"
 #include "hal/axi_icm_ll.h"
+#include "esp_heap_caps.h"
+#include "frame_pipe.h"
+#include "turned_draw.h"
 
 static const char *TAG = "ws10";
 
@@ -116,7 +119,7 @@ static esp_err_t screen_new(esp_lcd_panel_io_handle_t *ret_io, esp_lcd_panel_han
      * opened here, so the bus must be open first. It also turns DMA2D on itself. */
     ESP_GOTO_ON_ERROR(bsp_i2c_init(), err, TAG, "I2C bus not opened");
     esp_lcd_dpi_panel_config_t dpi_config = JD9365_800_1280_PANEL_60HZ_DPI_CONFIG(LCD_COLOR_FMT_RGB565);
-    dpi_config.num_fbs = 1;  /* LVGL draws in partial buffers; the PPA writes the turned areas into this one */
+    dpi_config.num_fbs = 2;  /* one on the glass, one being drawn; they swap at the end of a scan (frame_pipe.c) */
     jd9365_vendor_config_t vendor_config = {
         .mipi_config = {
             .dsi_bus = bus,
@@ -213,31 +216,20 @@ lv_display_t *bsp_display_start_with_config(const bsp_display_cfg_t *cfg)
         return NULL;
     }
 
-    const lvgl_port_display_cfg_t display_config = {
-        .io_handle = io,
-        .panel_handle = panel,
-        .buffer_size = cfg->buffer_size,
-        .double_buffer = cfg->double_buffer,
-        .hres = BSP_LCD_H_RES,
-        .vres = BSP_LCD_V_RES,
-        .color_format = LV_COLOR_FORMAT_RGB565,
-        .flags = {
-            .buff_dma = cfg->flags.buff_dma,
-            .buff_spiram = cfg->flags.buff_spiram,
-            /* Turned by the PPA in hardware (CONFIG_LVGL_PORT_ENABLE_PPA), area by area on the way to the frame buffer. */
-            .sw_rotate = true,
-        },
-    };
-    const lvgl_port_display_dsi_cfg_t dsi_config = {.flags = {.avoid_tearing = false}};
-    lv_display_t *display = lvgl_port_add_disp_dsi(&display_config, &dsi_config);
-    if (!display) {
-        ESP_LOGE(TAG, "LVGL display not added");
+    /* Landscape before anything is laid out: the UI reads 1280 x 800 from LVGL, and LVGL turns the touch points back.
+     * The draw buffers are full-width landscape stripes; the PPA turns each into the back frame buffer. */
+    (void)io;
+    const uint32_t stripe_lines = cfg->buffer_size / BSP_SCREEN_W;
+    const uint32_t caps = cfg->flags.buff_spiram ? MALLOC_CAP_SPIRAM
+                                                 : (MALLOC_CAP_INTERNAL | (cfg->flags.buff_dma ? MALLOC_CAP_DMA : 0));
+    lv_display_t *display = NULL;
+    lvgl_port_lock(0);
+    const esp_err_t err = frame_pipe_start(panel, BSP_LCD_H_RES, BSP_LCD_V_RES, LANDSCAPE, stripe_lines, caps, &display);
+    lvgl_port_unlock();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "LVGL display not added: %s", esp_err_to_name(err));
         return NULL;
     }
-    /* Landscape before anything is laid out: the UI reads 1280 x 800 from LVGL. LVGL turns the touch points back. */
-    lvgl_port_lock(0);
-    lv_display_set_rotation(display, LANDSCAPE);
-    lvgl_port_unlock();
 
     s_touch = touch_start(display);
     return display;
@@ -256,4 +248,37 @@ bool bsp_display_lock(uint32_t timeout_ms)
 void bsp_display_unlock(void)
 {
     lvgl_port_unlock();
+}
+
+void bsp_display_set_dry_run(bool on)
+{
+    frame_pipe_set_dry_run(on);
+}
+
+uint64_t bsp_display_scan_wait_us(void)
+{
+    return frame_pipe_stats().scan_wait_us;
+}
+
+uint32_t bsp_display_stripe_lines(void)
+{
+    return frame_pipe_stats().stripe_lines;
+}
+
+bool bsp_display_draws_in_internal_ram(void)
+{
+    return frame_pipe_stats().draw_internal;
+}
+
+void bsp_display_set_turned(bool on)
+{
+    turned_draw_set(on);
+    lv_obj_invalidate(lv_screen_active());
+    lv_obj_invalidate(lv_layer_top());
+    lv_obj_invalidate(lv_layer_sys());
+}
+
+bool bsp_display_draws_turned(void)
+{
+    return turned_draw_on();
 }

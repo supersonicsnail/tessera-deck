@@ -63,8 +63,9 @@ class Panel:
                     return text
         raise TimeoutError('No reply starting with ' + reply_prefix)
 
-    def config(self, buttons):
-        payload = json.dumps({'buttons': buttons}, ensure_ascii=True)
+    def config(self, buttons, grid):
+        # A layout without a grid counts its slots in 6 x 3 (docs/GRID.md); the 7 x 4 panel answers that with GRID.
+        payload = json.dumps({'grid': grid, 'buttons': buttons}, ensure_ascii=True)
         self.send_line('AD_CFG_BEGIN')
         for at in range(0, len(payload), 380):
             self.send_line('AD_CFG_DATA ' + payload[at:at + 380])
@@ -91,11 +92,12 @@ def main():
         panel.send_line('{"cmd":"get_info","heartbeat":true}')
         first = panel.wait_for('info')
         assert first['boardId'] == 'tessera-p4-ws10'
+        grid = [first['cols'], first['rows']]
         panel.config([
             {'id': 1, 'label': 'USB "test"', 'icon': 'ok', 'color': '#35D07F'},
             {'id': 18, 'label': 'Slot 18 / é', 'icon': 'lc:e038', 'color': '#FFA868',
              'title': {'size': 20, 'position': 'top', 'bold': True}},
-        ])
+        ], grid)
         panel.send_line('AD_CONTEXT ' + json.dumps(
             {'profile': 'hardware test', 'page': 'main', 'canBack': True}))
         panel.wait_for('context')
@@ -125,7 +127,7 @@ def main():
             assert panel.wait_for('info')['bootId'] == first['bootId']
             time.sleep(.5)
         panel.request('AD_BRIGHTNESS ' + str(config.get('display', {}).get('brightness', 100)), 'AD_BRIGHTNESS ')
-        panel.config(originals)
+        panel.config(originals, grid)
         panel.send_line('AD_CONTEXT ' + json.dumps(
             {'profile': config['default_profile'], 'page': next(iter(profile['pages'])), 'canBack': False}))
         panel.wait_for('context')

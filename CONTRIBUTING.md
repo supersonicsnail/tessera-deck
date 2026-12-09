@@ -14,7 +14,7 @@ Thanks for wanting to help. Bug reports, ideas, ports to other boards and pull r
 
 ## Set up
 
-You need Windows 10 or 11 and Python 3.11 or newer. `Tessera.cmd --setup` creates `host\.venv` with the host's packages. On Linux you need an X11 session and Python 3.12 or newer, and `./Tessera.sh --setup` creates `host/.venv` ([Tessera on Linux](docs/LINUX.md)). For firmware work you also need ESP-IDF 6.1. For the native UI tests you need CMake and a C/C++ compiler such as MinGW. [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) describes the project layout and every tool.
+You need Windows 10 or 11 and Python 3.11 or newer. `Tessera.cmd --setup` creates `host\.venv` with the host's packages. On Linux you need an X11 session and Python 3.12 or newer, and `./Tessera.sh --setup` creates `host/.venv` ([Tessera on Linux](docs/LINUX.md)). For firmware work you also need ESP-IDF 6.1.1 or a later 6.1 release. For the native UI tests you need CMake and a C/C++ compiler such as MinGW. [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) describes the project layout and every tool.
 
 ## Run the checks
 

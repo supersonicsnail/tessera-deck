@@ -17,6 +17,7 @@
 #include "esp_app_desc.h"
 #include "esp_timer.h"
 #include "deck_images.h"
+#include "frame_bench.h"
 #include "protocol_version.h"
 #include "sdkconfig.h"
 #include "driver/uart.h"
@@ -60,7 +61,7 @@ static int host_link_read(uint8_t *buffer, size_t size)
 {
     size_t ready = 0;
     uart_get_buffered_data_len(HOST_UART, &ready);
-    return uart_read_bytes(HOST_UART, buffer, static_cast<uint32_t>(ready ? std::min(ready, size) : 1), pdMS_TO_TICKS(20));
+    return uart_read_bytes(HOST_UART, buffer, static_cast<uint32_t>(ready ? std::min(ready, size) : 1), pdMS_TO_TICKS(5));  /* short: a key press waits for this read before it is sent */
 }
 
 /* Backlight level restored by AD_DISPLAY_WAKE; set by the host with AD_BRIGHTNESS
@@ -470,7 +471,7 @@ static void usb_console_task(void *)
     const uint32_t boot_id = esp_random();
     const char *const reset_reason = reset_reason_name();
     uint32_t wake_seen = deck_model_wake_sequence();
-    /* A hung loop restarts the panel (CONFIG_ESP_TASK_WDT_TIMEOUT_S); every read below returns within 20 ms. */
+    /* A hung loop restarts the panel (CONFIG_ESP_TASK_WDT_TIMEOUT_S); every read below returns within 5 ms. */
     const bool watched = esp_task_wdt_add(nullptr) == ESP_OK;
     for (;;) {
         /* Housekeeping once per read, not once per byte: an image upload is hundreds of KB. */
@@ -620,6 +621,11 @@ static void usb_console_task(void *)
         }
         if (!overflow && strncmp(line, "AD_STATS ", 9) == 0) {
             printf("AD_STATS %s\n", deck_model_stats_from_json(line + 9) ? "OK" : "INVALID");
+            fflush(stdout);
+        }
+        if (!overflow && strcmp(line, "FQ_BENCH") == 0) {  /* speed test for the road to 60 fps, never sent by the host */
+            const std::string report = frame_bench_run();
+            printf("FQ_BENCH %s\n", report.c_str());
             fflush(stdout);
         }
         if (!overflow && strcmp(line, "FQ_UI_STATUS") == 0) {
@@ -847,12 +853,13 @@ extern "C" void app_main(void)
     cfg.lvgl_port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
     // The PPA and the panel's DMA share DW-GDMA's private interrupt group: keep LVGL on core 0 with them.
     cfg.lvgl_port_cfg.task_affinity = 0;
-    /* Two 240-line draw buffers of the landscape screen (600 KB each) and the PPA's output buffer, all in PSRAM: LVGL
-     * draws the next stripe while the PPA turns the last one onto the panel. */
-    cfg.buffer_size = BSP_SCREEN_W * 240;
-    cfg.double_buffer = true;
-    cfg.flags.buff_dma = false;
-    cfg.flags.buff_spiram = true;
+    /* Two 32-line draw buffers of the landscape screen (80 KB each) in internal RAM: LVGL draws the next stripe while the
+     * PPA turns the last one into the back frame buffer. Internal RAM, not PSRAM: the CPU draws several times faster
+     * there, and the PPA turns a stripe read from internal RAM about 4x faster (22 vs 86 ns a pixel, lvgl/lvgl#9590).
+     * frame_pipe falls back to PSRAM, with a warning, if internal RAM is short. */
+    cfg.buffer_size = BSP_SCREEN_W * 32;
+    cfg.flags.buff_dma = true;
+    cfg.flags.buff_spiram = false;
     cfg.lvgl_port_cfg.task_stack = 65536;
     cfg.lvgl_port_cfg.task_stack_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
 

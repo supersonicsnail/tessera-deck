@@ -4,6 +4,7 @@ idf_component_register(
         "time_service.c"
         "deck_model.c"
         "deck_images.cpp"
+        "frame_bench.cpp"
         "ui/ui.cpp"
         "ui/fonts/deck_lucide_60.c"
         "ui/fonts/fq_dejavu_16.c"

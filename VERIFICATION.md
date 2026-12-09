@@ -21,7 +21,7 @@ CI and `python -m unittest discover -s tests` run over 1,400 tests on Windows an
 Other automatic checks:
 
 - The native LVGL tests (`tests/native`) build the real firmware UI and model for the PC. They render 1280 x 800 frames, also with the screen created as the 800 x 1280 portrait panel turned 90° and 270° and every tap sent as the raw point the touch controller reports, drive touch input and check the image cache limit, key colors, the ambient screen, hold events, the rail, the agents, mixer and status screens, wide keys and text contrast. The firmware's own touch handling for hold, lock and swipe runs there only against simulated touches.
-- CI compiles the firmware with ESP-IDF 6.1 and runs `cppcheck` on the sources.
+- CI compiles the firmware with ESP-IDF 6.1.1 and runs `cppcheck` on the sources.
 - `tests/cache_bench.py` runs the real host against the firmware's image cache, model and UI on 7 x 4, 6 x 3 and 8 x 4 keys.
 - The editor smoke test opens the editor in a real browser and checks the deck, dialogs, focus and axe accessibility rules (CI only, see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)).
 - `ruff` finds syntax errors, undefined names, unused imports and bug-prone patterns. `pip-audit` checks the host's packages.

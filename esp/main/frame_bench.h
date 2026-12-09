@@ -1,0 +1,7 @@
+// FQ_BENCH: the speed test for the road to 60 fps (docs/PROTOCOL.md). Times a full redraw of every screen, with the
+// frame pipeline and with drawing alone, plus the board-only PPA, DMA and CPU copy tests (display_bench.c).
+#pragma once
+#include <string>
+
+// Takes a few seconds, switches screens while it runs and ends on the keys screen. Returns one JSON object.
+std::string frame_bench_run();

@@ -122,7 +122,7 @@ It talks to a connected panel: identity, layout push, 21 synthetic presses, boot
 
 ## Firmware
 
-The firmware builds with ESP-IDF 6.1, for one board: the Waveshare ESP32-P4-WIFI6-DB with the 10.1" screen ([the board guide](WS10.md)). In an ESP-IDF 6.1 shell, from the `esp` folder:
+The firmware builds with ESP-IDF 6.1.1 or a later 6.1 release (6.1.0 can hang the PPA when it turns the picture), for one board: the Waveshare ESP32-P4-WIFI6-DB with the 10.1" screen ([the board guide](WS10.md)). In an ESP-IDF 6.1.1 shell, from the `esp` folder:
 
 ```powershell
 cd esp
@@ -155,6 +155,11 @@ One Python tool builds on the native build:
 It uses the folders in the command above when you leave the arguments out (`host/profiles.json` is the profile default).
 
 The brand assets have their own generators, which need no native build: `tools/make_logo.py` writes `logo-mark.svg`, `logo.svg` and `logo.png` in `docs/images`, and `tools/make_icon.py` writes `host/tessera.ico` from the tray mark. Run them with `host\.venv\Scripts\python.exe` after a change to the logo.
+
+### The virtual panel
+
+The whole firmware also runs on a Linux PC behind a pseudo-terminal, so the host, the OTA upload and
+`tests/hardware_smoke.py` can be tested end to end without a board. See [TESTING.md](TESTING.md).
 
 ### Image cache benchmark
 
@@ -196,7 +201,7 @@ GitHub Actions runs these on every pull request and every push to main:
 | `ci.yml`, host-lock | The tests in a clean venv installed from `host/requirements.lock`, on Windows with Python 3.11 and 3.14 |
 | `ci.yml`, host-lock-linux | A clean venv installed from `host/requirements.lock` on Linux (Python 3.12), then an import of every package the first start checks for, under Xvfb |
 | `ci.yml`, firmware-analysis | `cppcheck` on the firmware sources |
-| `ci.yml`, firmware | Firmware build in the ESP-IDF 6.1 container, packaging, native LVGL tests at 1280 x 800 (as drawn, and turned 90° and 270° as on the panel), and the image cache benchmark with `--check` on 7 x 4, 6 x 3 and 8 x 4 keys |
+| `ci.yml`, firmware | Firmware build in the ESP-IDF 6.1.1 container, packaging, native LVGL tests at 1280 x 800 (as drawn, and turned 90° and 270° as on the panel), and the image cache benchmark with `--check` on 7 x 4, 6 x 3 and 8 x 4 keys |
 | `editor-smoke.yml` | The editor smoke test, when `host/**` or the smoke test changes |
 | `audit.yml` | `pip-audit` on the versions in `host/requirements.lock`, once on Windows and once on Linux, because each skips the packages marked for the other system. It runs when `host/requirements*` changes and every Monday |
 
