@@ -266,6 +266,30 @@ class TypedNumberTests(DaemonCase):
         self.assertIn(unittest.mock.call(('api-press', 28)), daemon.enqueue.call_args_list)
 
 
+class GridChoiceTests(DaemonCase):
+    def test_the_editors_grid_choice_reaches_the_panel(self):
+        daemon = self.make({'pages': {'main': [key(7, 'row 2')]}}, grid=G74)
+        daemon.enqueue = Mock()
+        command = self.profiles.with_name('deck-command.local.json')
+        command.write_text(json.dumps({'grid': '8x4'}))
+        daemon.take_command(command)
+        daemon.enqueue.assert_called_once_with(('grid', G84))
+        daemon.panel.grids = [key_grid.DEFAULT, G74, G84]
+        daemon.panel.choose_grid = Mock(side_effect=lambda grid: setattr(daemon.panel, 'grid', grid))  # as PanelSerial does
+        daemon.handle_job(('grid', G84))
+        daemon.panel.choose_grid.assert_called_once_with(G84)
+        self.assertEqual(daemon.grid, G84)
+        self.assertEqual(json.loads(self.profiles.with_name('deck-grid.local.json').read_text()), {'grid': [8, 4]})
+
+    def test_the_editor_reads_the_last_grid(self):
+        import tessera_app
+        key_grid.save_last_grid(self.profiles.with_name(key_grid.LAST_GRID_FILE), G74)
+        editor = tessera_app.Editor(self.profiles, dashboard=lambda: {'running': False, 'device': {}})
+        self.assertEqual(editor.read_for_editor()['grid'], [7, 4])
+        with self.assertRaises(ValueError):  # no panel that offers it
+            editor.command('grid', {'grid': '8x4'})
+
+
 class StoredPageTests(unittest.TestCase):
     def test_stamps_follow_renames_and_deletes(self):
         profile = {'pages': {'a': [], 'b': []}, 'grids': {'a': [7, 4]}}
