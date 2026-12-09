@@ -11,6 +11,7 @@
 #include <iterator>
 #include <string>
 #include <vector>
+#include "cJSON.h"
 #include "deck_images.h"
 #include "deck_model.h"
 #include "ui/ui.h"
@@ -702,6 +703,79 @@ static void test_touch_across_screen_change(){
     deck_model_request_feedback(2,DECK_FEEDBACK_OK);keep_host(1000);while(!taken().empty()){}
     deck_model_replace_buttons(saved,saved_count);updates();
 }
+/* ---- Key grids (docs/GRID.md) ---- */
+static deck_grid_t grid_of(const cJSON* pair){return deck_grid_t{static_cast<uint8_t>(cJSON_GetArrayItem(pair,0)->valueint),static_cast<uint8_t>(cJSON_GetArrayItem(pair,1)->valueint)};}
+static void test_grid_cases(){
+    /* The worked examples the host and the editor are checked against: the panel rearranges its saved layout the same way. */
+    std::ifstream file(GRID_CASES);assert(file);std::string text((std::istreambuf_iterator<char>(file)),std::istreambuf_iterator<char>());
+    cJSON* cases=cJSON_Parse(text.c_str());assert(cases);int checked=0;
+    const cJSON* convert=cJSON_GetObjectItemCaseSensitive(cases,"convert");
+    for(const cJSON* item=convert->child;item;item=item->next){
+        const char* name=cJSON_GetObjectItemCaseSensitive(item,"name")->valuestring;
+        deck_button_t keys[DECK_MAX_BUTTONS]{};int n=0;
+        for(const cJSON* key=cJSON_GetObjectItemCaseSensitive(item,"page")->child;key;key=key->next,++n){
+            keys[n].id=cJSON_GetObjectItemCaseSensitive(key,"id")->valueint;snprintf(keys[n].label,sizeof(keys[n].label),"K%d",keys[n].id);
+            const cJSON* span=cJSON_GetObjectItemCaseSensitive(key,"span");keys[n].span=span?static_cast<uint8_t>(span->valueint):1;
+            keys[n].live=cJSON_GetObjectItemCaseSensitive(key,"live")!=nullptr;}
+        const int kept=deck_grid_convert(keys,n,grid_of(cJSON_GetObjectItemCaseSensitive(item,"from")),grid_of(cJSON_GetObjectItemCaseSensitive(item,"to")));
+        const cJSON* shown=cJSON_GetObjectItemCaseSensitive(item,"shown");
+        if(kept!=cJSON_GetArraySize(shown)){fprintf(stderr,"%s: %d keys, want %d\n",name,kept,cJSON_GetArraySize(shown));assert(false);}
+        int i=0;for(const cJSON* want=shown->child;want;want=want->next,++i){
+            const cJSON* span=cJSON_GetObjectItemCaseSensitive(want,"span");
+            if(keys[i].id!=cJSON_GetObjectItemCaseSensitive(want,"id")->valueint||keys[i].span!=(span?span->valueint:1)){
+                fprintf(stderr,"%s: key %d is %d wide %d\n",name,i,keys[i].id,keys[i].span);assert(false);}}
+        ++checked;}
+    assert(checked>=10);cJSON_Delete(cases);
+}
+static void test_layout_grid(){
+    /* A layout names its grid; one without is 6 x 3. Ids count in that grid, and a layout for another grid is told apart. */
+    deck_button_t keys[DECK_MAX_BUTTONS]{};int n=0;deck_grid_t grid{};const deck_grid_t six{6,3},seven{7,4};
+    assert(deck_model_layout_from_json(R"({"buttons":[{"id":18,"label":"A"}]})",&six,keys,DECK_MAX_BUTTONS,&n,&grid)==DECK_LAYOUT_OK&&grid.cols==6&&grid.rows==3);
+    assert(deck_model_layout_from_json(R"({"buttons":[{"id":19,"label":"A"}]})",&six,keys,DECK_MAX_BUTTONS,&n,nullptr)==DECK_LAYOUT_INVALID);
+    assert(deck_model_layout_from_json(R"({"grid":[7,4],"buttons":[{"id":28,"label":"A","live":true,"span":1}]})",&seven,keys,DECK_MAX_BUTTONS,&n,&grid)==DECK_LAYOUT_OK&&n==1&&keys[0].live&&grid.cols==7);
+    assert(deck_model_layout_from_json(R"({"grid":[7,4],"buttons":[{"id":29,"label":"A"}]})",&seven,keys,DECK_MAX_BUTTONS,&n,nullptr)==DECK_LAYOUT_INVALID);
+    assert(deck_model_layout_from_json(R"({"grid":[7,4],"buttons":[{"id":1,"label":"A"}]})",&six,keys,DECK_MAX_BUTTONS,&n,&grid)==DECK_LAYOUT_OTHER_GRID&&grid.cols==7&&grid.rows==4);
+    assert(deck_model_layout_from_json(R"({"buttons":[{"id":1,"label":"A"}]})",&seven,keys,DECK_MAX_BUTTONS,&n,nullptr)==DECK_LAYOUT_OTHER_GRID);
+    assert(deck_model_layout_from_json(R"({"grid":[8,4],"buttons":[{"id":32,"label":"A"}]})",nullptr,keys,DECK_MAX_BUTTONS,&n,&grid)==DECK_LAYOUT_OK&&grid.cols==8);
+    for(const char* bad:{R"({"grid":[9,4],"buttons":[]})",R"({"grid":[0,3],"buttons":[]})",R"({"grid":[7],"buttons":[]})",R"({"grid":[7,4,1],"buttons":[]})",
+                         R"({"grid":"7x4","buttons":[]})",R"({"grid":[7.5,4],"buttons":[]})",R"({"grid":[8,5],"buttons":[]})"})
+        assert(deck_model_layout_from_json(bad,nullptr,keys,DECK_MAX_BUTTONS,&n,nullptr)==DECK_LAYOUT_INVALID);
+    /* The panel's own check: deck_model_buttons_from_json takes only its current grid, 6 x 3 here. */
+    assert(!deck_model_buttons_from_json(R"({"grid":[7,4],"buttons":[{"id":1,"label":"A"}]})",keys,DECK_MAX_BUTTONS,&n));
+    for(const char* text:{"6x3","7x4","8x4","1x1"})assert(deck_grid_parse(text,&grid));
+    for(const char* text:{"","7","7x","x4","9x4","8x5","07x4","7x4 ","7X4"})assert(!deck_grid_parse(text,&grid));
+}
+static int grid_key_x(deck_grid_t grid,int id){const int w=(content_w-(grid.cols-1)*gap)/grid.cols;return rail_w+pad+((id-1)%grid.cols)*(w+gap)+w/2;}
+static int grid_key_y(deck_grid_t grid,int id){const int h=(height-2*top-head_h-(grid.rows-1)*gap)/grid.rows;return top+head_h+((id-1)/grid.cols)*(h+gap)+h/2;}
+static void test_grid_switch(){
+    /* A board that offers 7 x 4 and 8 x 4: switching rearranges the keys on show, a tap lands on the key of its slot in the
+     * new grid, and going back to 6 x 3 gives back the same keys. A grid the board does not offer is refused. */
+    deck_button_t saved[DECK_MAX_BUTTONS]{};int saved_count=0;saved_buttons(saved,&saved_count);
+    const deck_grid_t six{6,3},seven{7,4},eight{8,4},offered[]={six,seven,eight};
+    assert(!deck_model_set_grid(seven));deck_model_offer_grids(offered,3);
+    deck_grid_t listed[DECK_GRIDS_MAX]{};assert(deck_model_grids(listed,DECK_GRIDS_MAX)==3&&deck_grid_equal(listed[2],eight));
+    deck_button_t keys[DECK_MAX_BUTTONS]{};int n=0;
+    assert(deck_model_buttons_from_json(R"({"buttons":[{"id":1,"label":"One"},{"id":7,"label":"Seven"},{"id":13,"label":"Music","span":3,"live":true},
+ {"id":18,"label":"Last"}]})",keys,DECK_MAX_BUTTONS,&n)&&deck_model_replace_buttons(keys,n));updates();
+    const uint32_t version=deck_model_buttons_version();
+    assert(deck_model_set_grid(seven)&&deck_grid_equal(deck_model_grid(),seven)&&deck_model_buttons_version()!=version);updates();
+    deck_button_t now[DECK_MAX_BUTTONS]{};int now_count=0;saved_buttons(now,&now_count);
+    assert(now_count==4&&now[0].id==1&&now[1].id==8&&now[2].id==15&&now[2].span==3&&now[3].id==20);  /* row and column kept */
+    assert(visible("Seven")&&visible("Last"));capture("keys-7x4.ppm");
+    int before=deck_model_last_event_id();deck_event_t event{};
+    tap(grid_key_x(seven,8),grid_key_y(seven,8));assert(deck_model_events_since(before,&event,1)==1&&event.button_id==8&&!strcmp(event.label,"Seven"));
+    deck_model_request_feedback(8,DECK_FEEDBACK_OK);keep_host(1000);while(!taken().empty()){}
+    before=deck_model_last_event_id();tap(grid_key_x(seven,7),grid_key_y(seven,7));assert(deck_model_last_event_id()==before);  /* the new column is empty */
+    /* A 7 x 4 layout on the 7 x 4 panel, then 8 x 4, and back. */
+    assert(deck_model_buttons_from_json(R"({"grid":[7,4],"buttons":[{"id":7,"label":"Corner"},{"id":26,"label":"Timer","span":3,"live":true},{"id":22,"label":"Low"}]})",keys,DECK_MAX_BUTTONS,&n)
+           &&deck_model_replace_buttons(keys,n));updates();assert(visible("Corner")&&visible("Low"));
+    assert(deck_model_set_grid(eight));updates();saved_buttons(now,&now_count);
+    assert(now_count==3&&now[0].id==7&&now[1].id==25&&now[2].id==29&&now[2].span==3);capture("keys-8x4.ppm");
+    assert(deck_model_set_grid(six));updates();saved_buttons(now,&now_count);
+    assert(now_count==0);  /* column 7 and row 4 have no place on 6 x 3: the panel waits for the host's 6 x 3 page */
+    const deck_grid_t only_six[]={six};deck_model_offer_grids(only_six,1);assert(!deck_model_set_grid(seven));
+    assert(deck_model_replace_buttons(saved,saved_count));updates();
+}
 int main(int argc,char** argv){
     output=argc>1?argv[1]:".";std::filesystem::create_directories(output);
     alignas(64)static uint32_t buffer[1024*600];
@@ -727,7 +801,8 @@ int main(int argc,char** argv){
      {"status screen",test_status_screen},{"image cache",test_image_cache},{"image upload with acknowledgements",test_image_upload_ack},{"key styling",test_key_styling},
      {"tap after a layout swap",test_tap_after_layout_swap},{"image fills its key",test_image_fills_its_key},
      {"ambient clock",test_ambient_clock},{"icon pack",test_icon_pack},{"boot screen",test_boot_screen},{"notice banner",test_notice_banner},
-     {"touch across a screen change",test_touch_across_screen_change}};
+     {"touch across a screen change",test_touch_across_screen_change},
+     {"grid cases",test_grid_cases},{"layout grid",test_layout_grid},{"grid switch",test_grid_switch}};
     for(const auto& test:tests){printf("- %s\n",test.name);fflush(stdout);test.run();}
     capture("deck.ppm");puts("Standalone Deck model, context and render checks passed.");
 }

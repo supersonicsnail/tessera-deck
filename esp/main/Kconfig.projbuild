@@ -42,6 +42,14 @@ menu "Tessera board"
         default "tessera-s3-8048s070" if TESSERA_BOARD_S3_8048S070
         default "tessera-s3-crowpanel7" if TESSERA_BOARD_S3_CROWPANEL7
 
+    # A board whose screen has room for more keys than 6 x 3 selects this: the user can switch between 6 x 3, 7 x 4
+    # and 8 x 4 (AD_GRID), the panel reports protocol 5 and keeps room for 32 keys (docs/GRID.md).
+    config TESSERA_GRID_CHOICE
+        bool "Offer 7 x 4 and 8 x 4 keys"
+        default n
+        help
+            For a screen with room for more keys than 6 x 3. Set in the board's boards/*.defaults file.
+
     config TESSERA_IMAGE_CACHE_KB
         int "Key image cache (KiB)"
         depends on IDF_TARGET_ESP32S3
