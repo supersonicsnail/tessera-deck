@@ -153,11 +153,10 @@ class HostTests(HostCase):
         daemon.panel.send_line.assert_any_call('AD_DISPLAY_WAKE')
         daemon.panel.push_buttons.assert_called_once()
 
-    def test_1024x600_panel_is_enabled_after_controller_init(self):
-        source = (ROOT / 'esp/components/espressif__esp32_p4_function_ev_board/'
-                  'esp32_p4_function_ev_board.c').read_text(encoding='utf-8')
-        init = source.index('esp_lcd_panel_init(disp_panel)')
-        display_on = source.index('esp_lcd_panel_disp_on_off(disp_panel, true)', init)
+    def test_the_panel_is_switched_on_after_controller_init(self):
+        source = (ROOT / 'esp/components/tessera_ws10/tessera_ws10.c').read_text(encoding='utf-8')
+        init = source.index('esp_lcd_panel_init(panel)')
+        display_on = source.index('esp_lcd_panel_disp_on_off(panel, true)', init)
         self.assertGreater(display_on, init)
 
     def test_duplicate_button_ids_are_rejected(self):

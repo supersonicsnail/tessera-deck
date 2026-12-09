@@ -11,16 +11,19 @@
 #include <iterator>
 #include <string>
 #include <vector>
+#include "cJSON.h"
 #include "deck_images.h"
 #include "deck_model.h"
 #include "ui/ui.h"
 #include "ui/ui_palette.h"
 #include "ui/icon_pack.h"
+extern const lv_font_t fq_font_montserrat_60;
+extern const lv_font_t fq_font_dejavu_16,fq_font_dejavu_20,fq_font_dejavu_bold_20,fq_font_dejavu_bold_24,fq_font_dejavu_bold_28,fq_font_dejavu_bold_34;
 
 static uint32_t tick=10000;static std::vector<uint8_t> pixels;static unsigned flushes=0;
-/* The screen (TESSERA_SCREEN=800x480, default 1024x600) and the panel's layout from the same formulas as ui.cpp:
- * lengths drawn for 1024 x 600 and scaled by sc(). */
-static int width=1024,height=600;static float scale=1;
+/* The screen (1280 x 800, the Waveshare 10.1" turned to landscape) and the panel's layout from the same formulas as
+ * ui.cpp: lengths in units of the 1024 x 600 design, scaled by sc(). */
+static int width=1280,height=800;static float scale=1;
 static int sc(int v){return static_cast<int>(std::lround(v*scale));}
 static int rail_w,pad,top,head_h,content_w,gap,key_w,key_h,fader_w,track_h;
 static void set_layout(){
@@ -40,7 +43,16 @@ static std::filesystem::path output;
 static void save(const char* name){lv_refr_now(nullptr);std::ofstream out(output/name,std::ios::binary);out<<"P6\n"<<width<<" "<<height<<"\n255\n";assert(flushes);assert(*std::max_element(pixels.begin(),pixels.end())>128);for(size_t i=0;i<pixels.size();i+=3){out.put(pixels[i+2]);out.put(pixels[i+1]);out.put(pixels[i]);}}
 static void capture(const char* name){for(int i=0;i<6;++i)step();save(name);}
 static bool touching=false;static lv_point_t touch_at{};
-static void touch_read(lv_indev_t*,lv_indev_data_t* data){data->point=touch_at;data->state=touching?LV_INDEV_STATE_PRESSED:LV_INDEV_STATE_RELEASED;}
+/* TESSERA_ROTATION=90 or 270: the screen is a portrait panel (the Waveshare 10.1", 800 x 1280) run as landscape, as on
+ * tessera-p4-ws10. The touch controller then reports panel coordinates. A point the UI drew at (x, y) is on the panel
+ * where esp_lvgl_port's PPA path puts it (lcd_ppa.c: 90 -> (y, W-1-x), 270 -> (H-1-y, x)); LVGL must turn the touch
+ * there back into (x, y), so every tap below goes in as the raw panel point. */
+static int rotation=0;
+static lv_point_t panel_point(lv_point_t p){
+    if(rotation==90)return {p.y,width-1-p.x};
+    if(rotation==270)return {height-1-p.y,p.x};
+    return p;}
+static void touch_read(lv_indev_t*,lv_indev_data_t* data){data->point=panel_point(touch_at);data->state=touching?LV_INDEV_STATE_PRESSED:LV_INDEV_STATE_RELEASED;}
 static void tap(int x,int y){touch_at={x,y};touching=true;updates();touching=false;updates();}
 /* Keeps a finger down for about `ms` and lifts it. */
 static void hold(int x,int y,uint32_t ms){touch_at={x,y};touching=true;for(uint32_t t=0;t<ms;t+=40)step();touching=false;updates();}
@@ -56,7 +68,7 @@ static bool view_is(const char* name){char want[32];snprintf(want,sizeof(want),"
 static lv_obj_t* arc_in(lv_obj_t* parent){for(uint32_t i=0;i<lv_obj_get_child_count(parent);++i)if(lv_obj_check_type(lv_obj_get_child(parent,i),&lv_arc_class))return lv_obj_get_child(parent,i);return nullptr;}
 static bool bg_is(lv_obj_t* object,uint32_t rgb){return lv_color_eq(lv_obj_get_style_bg_color(object,LV_PART_MAIN),lv_color_hex(rgb));}
 static int arcs_in(lv_obj_t* parent){int n=0;for(uint32_t i=0;i<lv_obj_get_child_count(parent);++i)n+=lv_obj_check_type(lv_obj_get_child(parent,i),&lv_arc_class);return n;}
-/* Key slot centres: on 1024 x 600 the keys start at (110, 72), 150 px apart across and 172 down. */
+/* Key slot centres on the 6 x 3 grid the tests start on. */
 static int key_x(int id){return rail_w+pad+((id-1)%6)*(key_w+gap)+key_w/2;}
 static int key_y(int id){return top+head_h+((id-1)/6)*(key_h+gap)+key_h/2;}
 /* Rail button n (42, 111 + 60 n), the logo and lock badge (42, 41), an agent lane's right button (912, 145 + 160 lane),
@@ -423,8 +435,9 @@ static void test_status_screen(){
  {"name":"VRAM","value":"14","unit":"%","p":14,"color":"#B388FF"},{"name":"Network","value":"244","unit":"KB/s","p":20,"color":"#A3B2BC"}]})"));
     ui_show_view(3);updates();assert(visible("CPU load")&&visible("Disk is high")&&visible("244")&&visible("KB/s"));
     capture("status.ppm");
-    /* A value that fits keeps the big font (40 px on a small screen, as ui_init picks it); a long one steps down. */
-    const lv_font_t* big=scale<.9f?&lv_font_montserrat_40:&lv_font_montserrat_48;
+    /* A value that fits keeps the big font (40 px on a small screen and 60 px on a large one, as ui_init picks it); a long
+       one steps down. */
+    const lv_font_t* big=&fq_font_montserrat_60;
     auto font_of=[](const char* value){auto* text=find(lv_screen_active(),value);assert(text);return lv_obj_get_style_text_font(text,LV_PART_MAIN);};
     assert(font_of("244")==big);
     /* The longest values host/cockpit.py really sends fit their card with the unit beside them. */
@@ -434,7 +447,6 @@ static void test_status_screen(){
  {"name":"Uptime","value":"3d 23h","unit":"","p":40}]})";
     assert(deck_model_stats_from_json(longest.c_str()));
     ui_show_view(3);updates();capture("status_long.ppm");
-    /* Without the smaller fonts 4800, 2450 and 3d 23h overflow only on 800 x 480, so CI runs this test at that size too. */
     int clipped=0;
     for(const char* value:{"123.4M","12d 23h","4800","2450","23h 59m","3d 23h"}){
         auto* row=lv_obj_get_parent(find(lv_screen_active(),value));
@@ -443,8 +455,7 @@ static void test_status_screen(){
             if(part.x2>room.x2){fprintf(stderr,"%s: ends at %d, the card's room at %d\n",value,(int)part.x2,(int)room.x2);++clipped;}}}
     assert(!clipped);
     assert(font_of("123.4M")!=big&&font_of("12d 23h")!=big&&font_of("23h 59m")!=big);
-    /* 4800 MHz and 2450 RPM fit in 48 px on 1024 x 600 but not in 40 px on the narrower 800 x 480 cards. */
-    assert((font_of("4800")==big)==(scale>=.9f)&&(font_of("2450")==big)==(scale>=.9f));
+    assert(font_of("4800")==big&&font_of("2450")==big);
     /* The same card with a short value again gets the big font back. */
     longest.replace(longest.find("123.4M"),6,"9");assert(deck_model_stats_from_json(longest.c_str()));updates();assert(font_of("9")==big);
     /* Twelve readings make three rows of four, and every card is whole on the screen. A thirteenth is refused. */
@@ -702,13 +713,111 @@ static void test_touch_across_screen_change(){
     deck_model_request_feedback(2,DECK_FEEDBACK_OK);keep_host(1000);while(!taken().empty()){}
     deck_model_replace_buttons(saved,saved_count);updates();
 }
+/* ---- Key grids (docs/GRID.md) ---- */
+static deck_grid_t grid_of(const cJSON* pair){return deck_grid_t{static_cast<uint8_t>(cJSON_GetArrayItem(pair,0)->valueint),static_cast<uint8_t>(cJSON_GetArrayItem(pair,1)->valueint)};}
+static void test_grid_cases(){
+    /* The worked examples the host and the editor are checked against: the panel rearranges its saved layout the same way. */
+    std::ifstream file(GRID_CASES);assert(file);std::string text((std::istreambuf_iterator<char>(file)),std::istreambuf_iterator<char>());
+    cJSON* cases=cJSON_Parse(text.c_str());assert(cases);int checked=0;
+    const cJSON* convert=cJSON_GetObjectItemCaseSensitive(cases,"convert");
+    for(const cJSON* item=convert->child;item;item=item->next){
+        const char* name=cJSON_GetObjectItemCaseSensitive(item,"name")->valuestring;
+        deck_button_t keys[DECK_MAX_BUTTONS]{};int n=0;
+        for(const cJSON* key=cJSON_GetObjectItemCaseSensitive(item,"page")->child;key;key=key->next,++n){
+            keys[n].id=cJSON_GetObjectItemCaseSensitive(key,"id")->valueint;snprintf(keys[n].label,sizeof(keys[n].label),"K%d",keys[n].id);
+            const cJSON* span=cJSON_GetObjectItemCaseSensitive(key,"span");keys[n].span=span?static_cast<uint8_t>(span->valueint):1;
+            keys[n].live=cJSON_GetObjectItemCaseSensitive(key,"live")!=nullptr;}
+        const int kept=deck_grid_convert(keys,n,grid_of(cJSON_GetObjectItemCaseSensitive(item,"from")),grid_of(cJSON_GetObjectItemCaseSensitive(item,"to")));
+        const cJSON* shown=cJSON_GetObjectItemCaseSensitive(item,"shown");
+        if(kept!=cJSON_GetArraySize(shown)){fprintf(stderr,"%s: %d keys, want %d\n",name,kept,cJSON_GetArraySize(shown));assert(false);}
+        int i=0;for(const cJSON* want=shown->child;want;want=want->next,++i){
+            const cJSON* span=cJSON_GetObjectItemCaseSensitive(want,"span");
+            if(keys[i].id!=cJSON_GetObjectItemCaseSensitive(want,"id")->valueint||keys[i].span!=(span?span->valueint:1)){
+                fprintf(stderr,"%s: key %d is %d wide %d\n",name,i,keys[i].id,keys[i].span);assert(false);}}
+        ++checked;}
+    assert(checked>=10);cJSON_Delete(cases);
+}
+static void test_layout_grid(){
+    /* A layout names its grid; one without is 6 x 3. Ids count in that grid, and a layout for another grid is told apart. */
+    deck_button_t keys[DECK_MAX_BUTTONS]{};int n=0;deck_grid_t grid{};const deck_grid_t six{6,3},seven{7,4};
+    assert(deck_model_layout_from_json(R"({"buttons":[{"id":18,"label":"A"}]})",&six,keys,DECK_MAX_BUTTONS,&n,&grid)==DECK_LAYOUT_OK&&grid.cols==6&&grid.rows==3);
+    assert(deck_model_layout_from_json(R"({"buttons":[{"id":19,"label":"A"}]})",&six,keys,DECK_MAX_BUTTONS,&n,nullptr)==DECK_LAYOUT_INVALID);
+    assert(deck_model_layout_from_json(R"({"grid":[7,4],"buttons":[{"id":28,"label":"A","live":true,"span":1}]})",&seven,keys,DECK_MAX_BUTTONS,&n,&grid)==DECK_LAYOUT_OK&&n==1&&keys[0].live&&grid.cols==7);
+    assert(deck_model_layout_from_json(R"({"grid":[7,4],"buttons":[{"id":29,"label":"A"}]})",&seven,keys,DECK_MAX_BUTTONS,&n,nullptr)==DECK_LAYOUT_INVALID);
+    assert(deck_model_layout_from_json(R"({"grid":[7,4],"buttons":[{"id":1,"label":"A"}]})",&six,keys,DECK_MAX_BUTTONS,&n,&grid)==DECK_LAYOUT_OTHER_GRID&&grid.cols==7&&grid.rows==4);
+    assert(deck_model_layout_from_json(R"({"buttons":[{"id":1,"label":"A"}]})",&seven,keys,DECK_MAX_BUTTONS,&n,nullptr)==DECK_LAYOUT_OTHER_GRID);
+    assert(deck_model_layout_from_json(R"({"grid":[8,4],"buttons":[{"id":32,"label":"A"}]})",nullptr,keys,DECK_MAX_BUTTONS,&n,&grid)==DECK_LAYOUT_OK&&grid.cols==8);
+    for(const char* bad:{R"({"grid":[9,4],"buttons":[]})",R"({"grid":[0,3],"buttons":[]})",R"({"grid":[7],"buttons":[]})",R"({"grid":[7,4,1],"buttons":[]})",
+                         R"({"grid":"7x4","buttons":[]})",R"({"grid":[7.5,4],"buttons":[]})",R"({"grid":[8,5],"buttons":[]})"})
+        assert(deck_model_layout_from_json(bad,nullptr,keys,DECK_MAX_BUTTONS,&n,nullptr)==DECK_LAYOUT_INVALID);
+    /* The panel's own check: deck_model_buttons_from_json takes only its current grid, 6 x 3 here. */
+    assert(!deck_model_buttons_from_json(R"({"grid":[7,4],"buttons":[{"id":1,"label":"A"}]})",keys,DECK_MAX_BUTTONS,&n));
+    for(const char* text:{"6x3","7x4","8x4","1x1"})assert(deck_grid_parse(text,&grid));
+    for(const char* text:{"","7","7x","x4","9x4","8x5","07x4","7x4 ","7X4"})assert(!deck_grid_parse(text,&grid));
+}
+static int grid_key_x(deck_grid_t grid,int id){const int w=(content_w-(grid.cols-1)*gap)/grid.cols;return rail_w+pad+((id-1)%grid.cols)*(w+gap)+w/2;}
+static int grid_key_y(deck_grid_t grid,int id){const int h=(height-2*top-head_h-(grid.rows-1)*gap)/grid.rows;return top+head_h+((id-1)/grid.cols)*(h+gap)+h/2;}
+static void test_grid_switch(){
+    /* A board that offers 7 x 4 and 8 x 4: switching rearranges the keys on show, a tap lands on the key of its slot in the
+     * new grid, and going back to 6 x 3 gives back the same keys. A grid the board does not offer is refused. */
+    deck_button_t saved[DECK_MAX_BUTTONS]{};int saved_count=0;saved_buttons(saved,&saved_count);
+    const deck_grid_t six{6,3},seven{7,4},eight{8,4},offered[]={six,seven,eight};
+    assert(!deck_model_set_grid(seven));deck_model_offer_grids(offered,3);
+    deck_grid_t listed[DECK_GRIDS_MAX]{};assert(deck_model_grids(listed,DECK_GRIDS_MAX)==3&&deck_grid_equal(listed[2],eight));
+    deck_button_t keys[DECK_MAX_BUTTONS]{};int n=0;
+    assert(deck_model_buttons_from_json(R"({"buttons":[{"id":1,"label":"One"},{"id":7,"label":"Seven"},{"id":13,"label":"Music","span":3,"live":true},
+ {"id":18,"label":"Last"}]})",keys,DECK_MAX_BUTTONS,&n)&&deck_model_replace_buttons(keys,n));updates();
+    const uint32_t version=deck_model_buttons_version();
+    assert(deck_model_set_grid(seven)&&deck_grid_equal(deck_model_grid(),seven)&&deck_model_buttons_version()!=version);updates();
+    deck_button_t now[DECK_MAX_BUTTONS]{};int now_count=0;saved_buttons(now,&now_count);
+    assert(now_count==4&&now[0].id==1&&now[1].id==8&&now[2].id==15&&now[2].span==3&&now[3].id==20);  /* row and column kept */
+    assert(visible("Seven")&&visible("Last"));capture("keys-7x4.ppm");
+    int before=deck_model_last_event_id();deck_event_t event{};
+    tap(grid_key_x(seven,8),grid_key_y(seven,8));assert(deck_model_events_since(before,&event,1)==1&&event.button_id==8&&!strcmp(event.label,"Seven"));
+    deck_model_request_feedback(8,DECK_FEEDBACK_OK);keep_host(1000);while(!taken().empty()){}
+    before=deck_model_last_event_id();tap(grid_key_x(seven,7),grid_key_y(seven,7));assert(deck_model_last_event_id()==before);  /* the new column is empty */
+    /* A 7 x 4 layout on the 7 x 4 panel, then 8 x 4, and back. */
+    assert(deck_model_buttons_from_json(R"({"grid":[7,4],"buttons":[{"id":7,"label":"Corner"},{"id":26,"label":"Timer","span":3,"live":true},{"id":22,"label":"Low"}]})",keys,DECK_MAX_BUTTONS,&n)
+           &&deck_model_replace_buttons(keys,n));updates();assert(visible("Corner")&&visible("Low"));
+    assert(deck_model_set_grid(eight));updates();saved_buttons(now,&now_count);
+    assert(now_count==3&&now[0].id==7&&now[1].id==25&&now[2].id==29&&now[2].span==3);capture("keys-8x4.ppm");
+    assert(deck_model_set_grid(six));updates();saved_buttons(now,&now_count);
+    assert(now_count==0);  /* column 7 and row 4 have no place on 6 x 3: the panel waits for the host's 6 x 3 page */
+    const deck_grid_t only_six[]={six};deck_model_offer_grids(only_six,1);assert(!deck_model_set_grid(seven));
+    assert(deck_model_replace_buttons(saved,saved_count));updates();
+}
+static void test_screen_type(){
+    /* The 10.1" 1280 x 800 screen: the cockpit a quarter larger with its type one size up; 7 x 4 keys there are about the
+       size of 6 x 3 keys on 1024 x 600 (138 x 160) and are drawn like them, larger 6 x 3 keys get the larger type. */
+    deck_button_t saved[DECK_MAX_BUTTONS]{};int saved_count=0;saved_buttons(saved,&saved_count);
+    const deck_grid_t six{6,3},seven{7,4},offered[]={six,seven};deck_model_offer_grids(offered,2);
+    ui_show_view(0);updates();
+    auto font_of=[](const char* text){auto* found=find(lv_screen_active(),text);assert(found);return lv_obj_get_style_text_font(found,LV_PART_MAIN);};
+    deck_button_t keys[DECK_MAX_BUTTONS]{};int n=0;
+    assert(deck_model_buttons_from_json(R"({"buttons":[{"id":1,"label":"Plain"},{"id":2,"label":"Wide","sub":"second line","span":2}]})",keys,DECK_MAX_BUTTONS,&n)&&deck_model_replace_buttons(keys,n));
+    deck_model_set_context("main","type",false);updates();
+    assert(font_of("Type")==&fq_font_dejavu_bold_34);  /* the page heading */
+    assert(font_of("Plain")==&fq_font_dejavu_20);  /* 6 x 3: 172 x 217 keys on 1280 x 800 */
+    assert(deck_model_set_grid(seven));updates();
+    auto* tile=lv_obj_get_parent(find(lv_screen_active(),"Plain"));
+    {
+        assert(lv_obj_get_width(tile)>=140&&lv_obj_get_width(tile)<=150&&lv_obj_get_height(tile)>=155&&lv_obj_get_height(tile)<=165);
+        capture("keys-7x4-type.ppm");
+    }
+    assert(font_of("Plain")==&fq_font_dejavu_16&&font_of("Wide")==&fq_font_dejavu_bold_24);  /* 7 x 4 keys: drawn like the design's keys */
+    assert(deck_model_set_grid(six));const deck_grid_t only_six[]={six};deck_model_offer_grids(only_six,1);
+    assert(deck_model_replace_buttons(saved,saved_count));updates();
+}
 int main(int argc,char** argv){
     output=argc>1?argv[1]:".";std::filesystem::create_directories(output);
-    alignas(64)static uint32_t buffer[1024*600];
-    if(const char* size=getenv("TESSERA_SCREEN"))
-        if(sscanf(size,"%dx%d",&width,&height)!=2||width<320||height<240||width*height>1024*600){fprintf(stderr,"TESSERA_SCREEN must be WxH, at most 1024x600 pixels\n");return 2;}
+    alignas(64)static uint32_t buffer[1280*800];
+    if(const char* turn=getenv("TESSERA_ROTATION")){rotation=atoi(turn);if(rotation!=0&&rotation!=90&&rotation!=270){fprintf(stderr,"TESSERA_ROTATION must be 0, 90 or 270\n");return 2;}}
     set_layout();
-    lv_init();lv_tick_set_cb(millis);pixels.resize(static_cast<size_t>(width)*height*3);auto* display=lv_display_create(width,height);
+    lv_init();lv_tick_set_cb(millis);pixels.resize(static_cast<size_t>(width)*height*3);
+    /* A rotated screen is created as the portrait panel and turned, as main.cpp does on tessera-p4-ws10. */
+    auto* display=rotation?lv_display_create(height,width):lv_display_create(width,height);
+    if(rotation){lv_display_set_rotation(display,rotation==90?LV_DISPLAY_ROTATION_90:LV_DISPLAY_ROTATION_270);
+        assert(lv_display_get_horizontal_resolution(display)==width&&lv_display_get_vertical_resolution(display)==height);}
     lv_display_set_color_format(display,LV_COLOR_FORMAT_XRGB8888);
     lv_display_set_buffers(display,buffer,nullptr,static_cast<uint32_t>(width*height*4),LV_DISPLAY_RENDER_MODE_FULL);lv_display_set_flush_cb(display,flush);lv_tick_inc(tick);deck_model_init();
     auto* touch=lv_indev_create();lv_indev_set_type(touch,LV_INDEV_TYPE_POINTER);lv_indev_set_read_cb(touch,touch_read);deck_model_note_host();
@@ -727,7 +836,8 @@ int main(int argc,char** argv){
      {"status screen",test_status_screen},{"image cache",test_image_cache},{"image upload with acknowledgements",test_image_upload_ack},{"key styling",test_key_styling},
      {"tap after a layout swap",test_tap_after_layout_swap},{"image fills its key",test_image_fills_its_key},
      {"ambient clock",test_ambient_clock},{"icon pack",test_icon_pack},{"boot screen",test_boot_screen},{"notice banner",test_notice_banner},
-     {"touch across a screen change",test_touch_across_screen_change}};
+     {"touch across a screen change",test_touch_across_screen_change},
+     {"grid cases",test_grid_cases},{"layout grid",test_layout_grid},{"grid switch",test_grid_switch},{"screen type",test_screen_type}};
     for(const auto& test:tests){printf("- %s\n",test.name);fflush(stdout);test.run();}
     capture("deck.ppm");puts("Standalone Deck model, context and render checks passed.");
 }

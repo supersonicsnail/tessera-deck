@@ -7,10 +7,10 @@ import threading
 
 from platform_support import IS_LINUX, load
 
-ESPRESSIF_VID = 0x303A  # USB Serial/JTAG of the ESP32-P4 and of the native-USB S3 board
-CH340_VID = 0x1A86  # the UART bridge of the ESP32-8048S070 and the CrowPanel boards
+ESPRESSIF_VID = 0x303A  # Espressif's own USB (Serial/JTAG); the panel's board talks through its CH343 bridge instead
+CH340_VID = 0x1A86  # WCH: the CH343P USB-UART bridge on the Waveshare ESP32-P4-WIFI6-DB
 PANEL_VIDS = (ESPRESSIF_VID, CH340_VID)
-UART_BAUD = 921600  # firmware UART speed on the CH340 board; USB Serial/JTAG ignores the baud rate
+UART_BAUD = 921600  # the firmware's UART speed behind the board's CH343 bridge
 DEFAULT_BAUD = 115200
 DEFAULT_PORT = load('labels').DEFAULT_PORT  # Linux has no fixed port name: the panel is found by its USB id
 PIN_FILE = 'deck-port.local.json'  # {"port": ...}: the one port to use, set in the editor

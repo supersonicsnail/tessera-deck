@@ -152,8 +152,6 @@ class DisplayMixin:
         """The screen action: the clock or the keys on demand, whether or not the idle clock is switched on."""
         if self.panel is None:
             raise ValueError('The panel is not connected')
-        if (self.device_info.get('protocol') or 1) < 3:
-            raise ValueError('The panel firmware does not have the clock screen; update it first')
         if show == 'toggle':
             show = 'keys' if self.ambient_active else 'clock'
         if show == 'keys':
@@ -170,8 +168,7 @@ class DisplayMixin:
         """Show the ambient clock after `after` seconds without a press and without keyboard or mouse input on the PC,
         and keep its weather line fresh. Input on the PC takes an idle clock away again; one asked for by a key stays."""
         settings = self.ambient_settings()
-        supported = (self.device_info.get('protocol') or 1) >= 3
-        if self.panel is None or not supported or not (settings['enabled'] or self.ambient_requested):
+        if self.panel is None or not (settings['enabled'] or self.ambient_requested):
             if self.ambient_active:
                 self.leave_ambient()
             return

@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md)
 
-The host and the panel talk over USB Serial/JTAG at 115200 baud. On both CrowPanel Advance 7.0 boards (P4 and S3) and the Sunton ESP32-8048S070 the link is a UART at 921600 baud through the board's USB-UART bridge. This page lists every line they exchange. The source is `esp/main/main.cpp` and `esp/main/deck_model.c` on the panel, `host/panel_serial.py` and `host/tesserad.py` on the host. The current protocol is version 4; [Releasing](RELEASING.md) lists what each version added.
+The host and the panel talk over UART0 of the ESP32-P4 at 921600 baud, through the board's CH343 USB-UART bridge. This page lists every line they exchange. The source is `esp/main/main.cpp` and `esp/main/deck_model.c` on the panel, `host/panel_serial.py` and `host/tesserad.py` on the host. The current protocol is version 5, which adds the key grid ([Key grids](GRID.md)); the host speaks only version 5. [Releasing](RELEASING.md) lists what each version added.
 
 ## Framing
 
@@ -20,8 +20,9 @@ The host and the panel talk over USB Serial/JTAG at 115200 baud. On both CrowPan
 | `{"cmd":"get_info"}` | `{"type":"info",…}` (table below) | The handshake. The host refuses another board or a protocol it does not support. |
 | `AD_PING` | none | Heartbeat every second. The rail shows *NO PC* after 3.5 s without any line from the host. |
 | `AD_TIME YYYY-MM-DDTHH:MM:SS [12h\|24h]` | `AD_TIME OK` or `INVALID` | The PC's local time, sent every 10 minutes and when the clock format changes. The panel has no network clock. The optional format sets 12- or 24-hour clocks; older firmware ignores it. |
-| `AD_CFG_BEGIN`, `AD_CFG_DATA <chunk>`, `AD_CFG_END` | `AD_CFG_BEGIN OK`, none, then `AD_CFG_END OK <keys>`, `INVALID` or `TOO_BIG 8192` | Pushes the key layout (JSON, chunked). See [Layout](#layout). |
-| `AD_IMG_BEGIN <id> <bytes> <crc32> [ack]`, `AD_IMG_DATA <offset> <hex>`, `AD_IMG_END` | `AD_IMG_END OK <id>`, `INVALID` or `FULL`; with `ack` also `AD_IMG_DATA OK <bytes received>` or `AD_IMG_DATA INVALID` | Uploads a key image. `FULL` means the image cache (8 MiB on the P4 boards, 2 MiB on the S3 boards) cannot hold it. See [Image upload](#image-upload). |
+| `AD_CFG_BEGIN`, `AD_CFG_DATA <chunk>`, `AD_CFG_END` | `AD_CFG_BEGIN OK`, none, then `AD_CFG_END OK <keys>`, `INVALID`, `TOO_BIG <layoutMax>` or (protocol 5) `GRID <cols>x<rows>` | Pushes the key layout (JSON, chunked). See [Layout](#layout). |
+| `AD_GRID <cols>x<rows>` | `AD_GRID OK <cols>x<rows>` or `AD_GRID INVALID` | Switches to one of the panel's `grids` and keeps the choice (protocol 5). The keys on show are rearranged by the rules in [Key grids](GRID.md). The host takes the grid from the answer and pushes the page for the new grid. |
+| `AD_IMG_BEGIN <id> <bytes> <crc32> [ack]`, `AD_IMG_DATA <offset> <hex>`, `AD_IMG_END` | `AD_IMG_END OK <id>`, `INVALID` or `FULL`; with `ack` also `AD_IMG_DATA OK <bytes received>` or `AD_IMG_DATA INVALID` | Uploads a key image. `FULL` means the image cache (8 MiB) cannot hold it. See [Image upload](#image-upload). |
 | `AD_CONTEXT {"profile":"…","page":"…","canBack":true}` | `AD_CONTEXT OK` or `INVALID` | Profile, page and back state for the header. |
 | `AD_FEEDBACK ok <id>` or `AD_FEEDBACK alert <id>` | `AD_FEEDBACK OK` or `INVALID` | Ends the pressed highlight with a green or red flash. |
 | `AD_BRIGHTNESS <1-100>` | `AD_BRIGHTNESS OK <level>`, `FAILED <level>` or `INVALID` | Sets the backlight and stores the level on the panel. |
@@ -42,9 +43,11 @@ The host and the panel talk over USB Serial/JTAG at 115200 baud. On both CrowPan
 
 ### Layout
 
-`AD_CFG_END` takes one JSON object, `{"buttons":[…]}`, of up to 18 keys and 8,192 bytes. A bigger layout is answered `TOO_BIG 8192`. The host sends the layout once more if the panel does not answer within 4 s.
+`AD_CFG_END` takes one JSON object, `{"buttons":[…]}`, of up to one key per slot (28 on 7 × 4, 32 on 8 × 4) and `layoutMax` bytes: 16,384. A bigger layout is answered `TOO_BIG <layoutMax>`. The host sends the layout once more if the panel does not answer within 4 s.
 
-Each key needs `id` (1 to 18, no duplicates) and a non-empty `label`. The other fields are optional:
+On protocol 5 the object also names its grid, `{"grid":[7,4],"buttons":[…]}`. A layout without `grid` is 6 × 3. A layout for another grid than the panel's is answered `GRID <cols>x<rows>` with the panel's grid, and the host takes the grid from that answer and pushes the page again, placed for it.
+
+Each key needs `id` (1 to cols × rows, no duplicates) and a non-empty `label`. The other fields are optional:
 
 | Field | Meaning |
 |---|---|
@@ -54,10 +57,11 @@ Each key needs `id` (1 to 18, no duplicates) and a non-empty `label`. The other 
 | `gauge` | `{"p":0-100,"t":"text","b":"badge icon"}`, a percentage on the key. |
 | `hold`, `double` | `true` when the key has a long-press or double-press action. |
 | `cf` | `1` for a confirm key. See [Confirm keys](#confirm-keys). |
-| `span` | 1 to 3: a wide key covering that many slots to the right (protocol 4). |
+| `span` | 1 to 3: a wide key covering that many slots to the right (protocol 4). The panel cuts it at the end of its row. |
+| `live` | `true` on music, a timer or a widget. A panel that rearranges its saved layout for another grid keeps such a key at least 2 slots wide (protocol 5). |
 | `sub`, `progress`, `ring` | A second line, a progress bar from 0 to 100, and `true` to draw the progress as a ring (protocol 4). The host fills these for music, timers and every widget, so a new widget needs no new firmware. |
 
-An invalid key makes the whole layout `INVALID`. A valid layout is saved on the panel after a short delay, so the panel shows its keys without the PC. The panel keeps the previous layout as a backup (`/store/layout.json` and `layout.bak`). Firmware from before the A/B layout kept only 3,800 bytes.
+An invalid key makes the whole layout `INVALID`. A valid layout is saved on the panel after a short delay, so the panel shows its keys without the PC. The panel keeps the previous layout as a backup (`/store/layout.json` and `layout.bak`). A saved layout for another grid than the panel's is rearranged by the rules in [Key grids](GRID.md) before the panel shows it. Firmware from before the A/B layout kept only 3,800 bytes.
 
 ### Screens
 
@@ -76,8 +80,8 @@ A color is a hex string. A wrong color, an unknown `k` or a missing name makes t
 
 | Message | When | What the host does |
 |---|---|---|
-| `{"type":"info","boardId":"tessera-p4","firmwareVersion":"…","protocol":4,"bootId":N,"uptime":N,"heap":N,"psramFree":N,"w":N,"h":N,"imgCache":N,"reset":"…","ota":1,"imgAck":1,"notify":1,"statsMax":12,"layoutSaved":N,"draws":N,"drawMaxMs":N,"usbGaps":N}` | The answer to `get_info` | Accepts a board id from `BOARD_IDS` in `host/panel_serial.py` and a supported protocol. See [Handshake fields](#handshake-fields). |
-| `{"type":"deck_event","id":N,"button":N,"label":"…","hold":true}` | A key was pressed. `hold` is present for a long press. | Runs the key's actions. |
+| `{"type":"info","boardId":"tessera-p4-ws10","firmwareVersion":"…","protocol":5,"bootId":N,"uptime":N,"heap":N,"psramFree":N,"w":N,"h":N,"imgCache":N,"reset":"…","ota":1,"imgAck":1,"notify":1,"statsMax":12,"layoutMax":N,"imgSize":72,"railMax":7,"fadersMax":5,"agentsMax":3,"layoutSaved":N,"draws":N,"drawMaxMs":N,"cols":7,"rows":4,"grids":[[6,3],[7,4],[8,4]]}` | The answer to `get_info` | Accepts a board id from `BOARD_IDS` in `host/panel_serial.py` and a supported protocol. See [Handshake fields](#handshake-fields). |
+| `{"type":"deck_event","id":N,"button":N,"label":"…","hold":true}` | A key was pressed. `hold` is present for a long press. `button` is the key's slot in the panel's grid. | Runs the key's actions. |
 | `{"type":"wake"}` | A touch woke the dimmed panel. | Resets the idle timer. No key is pressed. |
 | `{"type":"brightness","level":N}` | The brightness slider was released. | Stores the level (1 to 100). |
 | `{"type":"screen","name":"deck","by":"touch"}` | A touch left the ambient screen (protocol 3). | Stops showing the ambient clock. |
@@ -96,15 +100,17 @@ A color is a hex string. A wrong color, an unknown `k` or a missing name makes t
 | `boardId`, `firmwareVersion`, `protocol` | Identify the panel. The protocol number is the panel's own. |
 | `bootId`, `uptime` | A new `bootId` tells the host the panel restarted. `uptime` is in seconds. |
 | `heap`, `psramFree` | Free internal and external memory in bytes. |
-| `w`, `h`, `imgCache` | The screen size in pixels and the size of the image cache in bytes. Missing on firmware older than 1.1.0; the host then assumes 1024 × 600 and 8 MiB. |
+| `w`, `h`, `imgCache` | The screen size in pixels and the size of the image cache in bytes. 1280 × 800 and 8 MiB. |
 | `reset` | Why the panel last started: `poweron`, `sw`, `panic`, `int_wdt`, `task_wdt`, `wdt`, `brownout`, `deepsleep`, `ext` or `unknown`. The host warns about `panic`, `int_wdt`, `task_wdt`, `wdt` and `brownout`. |
 | `ota` | `1` when the panel accepts `AD_OTA_*`. Missing on older firmware. |
 | `imgAck` | `1` when `AD_IMG_BEGIN` takes `ack` and the panel then acknowledges image data. Missing on older firmware: the host sends 160-byte lines and pauses 10 ms after every 4. |
 | `layoutSaved` | Unix time of the saved offline layout, 0 when unknown. Missing on older firmware. |
 | `notify` | `1` when the panel shows `AD_NOTIFY` banners. Missing on older firmware. |
 | `statsMax` | How many readings one `AD_STATS` list may hold (12). The panel refuses a longer list as a whole. Missing on older firmware, which shows 8; the host then sends at most 8. |
+| `cols`, `rows`, `grids` | Protocol 5 only: the panel's key grid, and every grid `AD_GRID` can switch to, as `[[6,3],[7,4],[8,4]]`. A panel without them is 6 × 3. See [Key grids](GRID.md). |
+| `layoutMax` | The largest layout in bytes `AD_CFG` takes. Missing on older firmware, which takes 8,192. |
+| `imgSize`, `railMax`, `fadersMax`, `agentsMax` | The key image size in pixels (72), and how many rail buttons (7), faders (5) and agent lanes (3) the panel shows. Missing on older firmware, which has those values. |
 | `draws`, `drawMaxMs` | Screen updates since the previous `get_info`, and how long the slowest took to draw and send to the panel, in ms. Reading them starts a new count. Missing on older firmware. |
-| `usbGaps` | Times since the start that the USB driver wrongly took the PC for unplugged for a moment and the firmware held on to the line it was printing. Only on boards with a USB console, and missing on firmware up to 1.2.10, which lost such a line. |
 
 A pressed key stays highlighted until the host answers with `AD_FEEDBACK`. Without a host it flashes red at once.
 

@@ -6,10 +6,13 @@
 // paint_us is PC time, "missing" the layout's images the cache lacks (one per blank key), "evicted" the stored
 // images the cache has dropped since the last report. "BENCH_TAP <id>" taps that key through the LVGL touch path
 // and prints the press as the panel sends it, then BENCH {"tap":<id>}.
-// Its get_info answer has "imgAck":1, so the host waits for image acknowledgements; --old-firmware leaves it out and
-// the host paces image lines as it does for firmware without them.
+// Its get_info answer has "imgAck":1, so the host waits for image acknowledgements.
+// It offers 6x3, 7x4 and 8x4 as the firmware does and starts on 7x4, or on TESSERA_GRID (6x3, 7x4 or 8x4): get_info
+// reports protocol 5 with cols, rows and grids, AD_GRID switches, and a layout for another grid is answered AD_CFG_END GRID.
 #include <lvgl.h>
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -25,6 +28,7 @@
 #include "ui/ui.h"
 
 static uint32_t tick = 10000;
+static int width = 1280, height = 800;  // the Waveshare 10.1", turned to landscape
 uint32_t millis() { return tick; }
 extern "C" int64_t esp_timer_get_time() { return static_cast<int64_t>(tick) * 1000; }
 extern "C" const char* time_service_time_text() { return "14:32"; }
@@ -93,6 +97,13 @@ static void layout(const std::string& json) {
     static deck_button_t buttons[DECK_MAX_BUTTONS];
     int count = 0;
     memset(buttons, 0, sizeof(buttons));
+    const deck_grid_t grid = deck_model_grid();
+    if (deck_model_layout_from_json(json.c_str(), &grid, buttons, DECK_MAX_BUTTONS, &count, nullptr) ==
+        DECK_LAYOUT_OTHER_GRID) {
+        say("AD_CFG_END GRID " + std::to_string(grid.cols) + "x" + std::to_string(grid.rows));
+        report(0, {});
+        return;
+    }
     if (!deck_model_buttons_from_json(json.c_str(), buttons, DECK_MAX_BUTTONS, &count) ||
         !deck_model_replace_buttons(buttons, count)) {
         say("AD_CFG_END INVALID");
@@ -119,7 +130,13 @@ static void draw() {
 }
 
 static void tap(int id) {
-    touch_at = {110 + ((id - 1) % 6) * 150 + 69, 72 + ((id - 1) / 6) * 172 + 80};  // the key's slot centre
+    // The key's slot centre, from the formulas of ui_init and build_keys in ui.cpp: lengths in units of the 1024 x 600 design, scaled.
+    const deck_grid_t grid = deck_model_grid();
+    const float scale = std::min(width / 1024.f, height / 600.f);
+    auto sc = [scale](int v) { return static_cast<int>(std::lround(v * scale)); };
+    const int left = sc(84) + sc(26), top = sc(22) + sc(50), gap = sc(12), content_w = width - sc(84) - 2 * sc(26);
+    const int key_w = (content_w - (grid.cols - 1) * gap) / grid.cols, key_h = (height - 2 * sc(22) - sc(50) - (grid.rows - 1) * gap) / grid.rows;
+    touch_at = {left + ((id - 1) % grid.cols) * (key_w + gap) + key_w / 2, top + ((id - 1) / grid.cols) * (key_h + gap) + key_h / 2};
     touching = true;
     for (int i = 0; i < 6; ++i) step();
     touching = false;
@@ -128,17 +145,26 @@ static void tap(int id) {
     say("BENCH {\"tap\":" + std::to_string(id) + "}");
 }
 
-int main(int argc, char** argv) {
-    const bool old_firmware = argc > 1 && !strcmp(argv[1], "--old-firmware");
+int main() {
     lv_init();
     lv_tick_set_cb(millis);
-    auto* display = lv_display_create(1024, 600);
+    auto* display = lv_display_create(width, height);
     lv_display_set_color_format(display, LV_COLOR_FORMAT_XRGB8888);
-    alignas(64) static uint32_t buffer[1024 * 600];
-    lv_display_set_buffers(display, buffer, nullptr, sizeof(buffer), LV_DISPLAY_RENDER_MODE_FULL);
+    alignas(64) static uint32_t buffer[1280 * 800];
+    lv_display_set_buffers(display, buffer, nullptr, static_cast<uint32_t>(width * height * 4), LV_DISPLAY_RENDER_MODE_FULL);
     lv_display_set_flush_cb(display, flush);
     lv_tick_inc(tick);
     deck_model_init();
+    {
+        static const deck_grid_t offered[] = {{6, 3}, {7, 4}, {8, 4}};
+        const char* chosen = getenv("TESSERA_GRID");
+        deck_grid_t grid{};
+        deck_model_offer_grids(offered, 3);
+        if (!deck_grid_parse(chosen ? chosen : "7x4", &grid) || !deck_model_set_grid(grid)) {
+            fprintf(stderr, "TESSERA_GRID must be 6x3, 7x4 or 8x4\n");
+            return 2;
+        }
+    }
     auto* touch = lv_indev_create();
     lv_indev_set_type(touch, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(touch, touch_read);
@@ -157,8 +183,16 @@ int main(int argc, char** argv) {
             if (!reply.compare(0, 14, "AD_IMG_END OK ")) stored.insert(reply.substr(14));
             if (!reply.empty()) say(reply);
         } else if (line == "{\"cmd\":\"get_info\"}") {
-            say("{\"type\":\"info\",\"boardId\":\"tessera-p4\",\"firmwareVersion\":\"cache-bench\",\"protocol\":" +
-                std::to_string(TESSERA_PROTOCOL) + ",\"bootId\":1" + (old_firmware ? "}" : ",\"imgAck\":1}"));
+            const deck_grid_t grid = deck_model_grid();
+            say("{\"type\":\"info\",\"boardId\":\"tessera-p4-ws10\",\"firmwareVersion\":\"cache-bench\",\"protocol\":" +
+                std::to_string(TESSERA_PROTOCOL) + ",\"bootId\":1,\"cols\":" + std::to_string(grid.cols) + ",\"rows\":" +
+                std::to_string(grid.rows) + ",\"grids\":[[6,3],[7,4],[8,4]],\"imgAck\":1}");
+        } else if (!line.compare(0, 8, "AD_GRID ")) {
+            deck_grid_t grid{};
+            if (deck_grid_parse(line.c_str() + 8, &grid) && deck_model_set_grid(grid))
+                say("AD_GRID OK " + std::to_string(grid.cols) + "x" + std::to_string(grid.rows));
+            else
+                say("AD_GRID INVALID");
         } else if (line == "AD_CFG_BEGIN") {
             cfg_active = true;
             cfg.clear();

@@ -3,7 +3,7 @@ body:
     attributes:
       value: |
         Ask anything about setting up or using Tessera. When an answer solves it, mark it as the answer so the next person finds it.
-        Something that worked before and broke, or a crash, is better as a [bug report](https://github.com/catorendal-a11y/tessera-deck/issues/new/choose).
+        Something that worked before and broke, or a crash, is better as a [bug report](https://github.com/supersonicsnail/tessera-deck/issues/new/choose).
   - type: textarea
     id: question
     attributes:
@@ -16,12 +16,7 @@ body:
     attributes:
       label: Board
       options:
-        - GUITION JC1060P470C
-        - Elecrow CrowPanel Advance 7.0 (ESP32-P4)
-        - Waveshare ESP32-S3-Touch-LCD-7
-        - Waveshare ESP32-S3-Touch-LCD-7B
-        - Sunton ESP32-8048S070
-        - Elecrow CrowPanel Advance 7.0 ESP32-S3
+        - Waveshare ESP32-P4-WIFI6-DB + 10.1-DSI-TOUCH-A
         - Another board, or none yet
   - type: input
     id: system

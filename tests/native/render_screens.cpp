@@ -1,6 +1,6 @@
 // Draws screens with the real panel UI. tools/render_screens.py writes the manifest this reads.
 // Each manifest line is tab separated: "image id crc path" or "screen out-file json-file profile page back(0/1)".
-// TESSERA_SCREEN=800x480 draws another screen size (default 1024x600).
+// The screen is 1280 x 800. It offers 6x3, 7x4 and 8x4 as the firmware does and draws on 7x4, or on TESSERA_GRID.
 #include <lvgl.h>
 #include <cstdint>
 #include <cstdio>
@@ -18,7 +18,7 @@
 
 static uint32_t tick = 10000;
 static std::vector<uint8_t> pixels;
-static int width = 1024, height = 600;
+static int width = 1280, height = 800;  // the Waveshare 10.1", turned to landscape
 uint32_t millis() { return tick; }
 extern "C" int64_t esp_timer_get_time() { return static_cast<int64_t>(tick) * 1000; }
 extern "C" const char* time_service_time_text() { return "14:32"; }
@@ -76,13 +76,7 @@ static bool show(const std::string& json, const std::string& profile, const std:
 
 int main(int argc, char** argv) {
     if (argc != 2) { fprintf(stderr, "usage: render_screens manifest\n"); return 2; }
-    alignas(64) static uint32_t buffer[1024 * 600];
-    if (const char* size = getenv("TESSERA_SCREEN")) {
-        if (sscanf(size, "%dx%d", &width, &height) != 2 || width < 320 || height < 240 || width * height > 1024 * 600) {
-            fprintf(stderr, "TESSERA_SCREEN must be WxH, at most 1024x600 pixels\n");
-            return 2;
-        }
-    }
+    alignas(64) static uint32_t buffer[1280 * 800];
     lv_init();
     lv_tick_set_cb(millis);
     pixels.resize(static_cast<size_t>(width) * height * 3);
@@ -92,6 +86,16 @@ int main(int argc, char** argv) {
     lv_display_set_flush_cb(display, flush);
     lv_tick_inc(tick);
     deck_model_init();
+    {
+        static const deck_grid_t offered[] = {{6, 3}, {7, 4}, {8, 4}};
+        const char* chosen = getenv("TESSERA_GRID");
+        deck_grid_t grid{};
+        deck_model_offer_grids(offered, 3);
+        if (!deck_grid_parse(chosen ? chosen : "7x4", &grid) || !deck_model_set_grid(grid)) {
+            fprintf(stderr, "TESSERA_GRID must be 6x3, 7x4 or 8x4\n");
+            return 2;
+        }
+    }
     deck_model_note_host();
     ui_init();
 

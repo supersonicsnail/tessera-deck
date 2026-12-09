@@ -164,6 +164,149 @@ bool deck_model_replace_buttons(const deck_button_t *buttons, int count)
     return true;
 }
 
+/* ---- Key grid (docs/GRID.md) -------------------------------------------------------------------- */
+static deck_grid_t s_grid = {DECK_GRID_DEFAULT_COLS, DECK_GRID_DEFAULT_ROWS};
+static deck_grid_t s_grids[DECK_GRIDS_MAX] = {{DECK_GRID_DEFAULT_COLS, DECK_GRID_DEFAULT_ROWS}};
+static int s_grid_count = 1;
+
+bool deck_grid_valid(deck_grid_t grid)
+{
+    return grid.cols >= 1 && grid.cols <= DECK_GRID_MAX_COLS && grid.rows >= 1 && grid.rows <= DECK_GRID_MAX_ROWS &&
+           grid.cols * grid.rows <= DECK_MAX_BUTTONS;
+}
+
+bool deck_grid_equal(deck_grid_t a, deck_grid_t b)
+{
+    return a.cols == b.cols && a.rows == b.rows;
+}
+
+bool deck_grid_parse(const char *text, deck_grid_t *out)
+{
+    if (!text || !out || text[0] < '1' || text[0] > '9' || text[1] != 'x' || text[2] < '1' || text[2] > '9' || text[3])
+        return false;
+    const deck_grid_t grid = {(uint8_t)(text[0] - '0'), (uint8_t)(text[2] - '0')};
+    if (!deck_grid_valid(grid)) return false;
+    *out = grid;
+    return true;
+}
+
+static uint8_t span_of(const deck_button_t *button)
+{
+    return button->span > 1 ? button->span : 1;
+}
+
+int deck_grid_convert(deck_button_t *buttons, int count, deck_grid_t from, deck_grid_t to)
+{
+    if (!buttons || count <= 0 || count > DECK_MAX_BUTTONS || !deck_grid_valid(from) || !deck_grid_valid(to)) return 0;
+    bool used[DECK_GRID_MAX_ROWS][DECK_GRID_MAX_COLS] = {{false}};
+    int order[DECK_MAX_BUTTONS] = {0}, moving[DECK_MAX_BUTTONS] = {0}, moving_count = 0;
+    int slot[DECK_MAX_BUTTONS];   /* the new id, 0 while hidden */
+    uint8_t span[DECK_MAX_BUTTONS];
+    for (int i = 0; i < count; ++i) {  /* slot order: the stored order does not change the result */
+        int at = i;
+        while (at > 0 && buttons[order[at - 1]].id > buttons[i].id) { order[at] = order[at - 1]; --at; }
+        order[at] = i;
+        slot[i] = 0;
+        span[i] = 0;
+    }
+    for (int n = 0; n < count; ++n) {
+        const int i = order[n], index = buttons[i].id - 1, width = span_of(&buttons[i]);
+        if (index < 0 || index >= from.cols * from.rows) continue;
+        const int row = index / from.cols, col = index % from.cols;
+        if (row >= to.rows || col >= to.cols || used[row][col]) continue;  /* outside, or a key that stays is there */
+        bool room = col + width <= to.cols;
+        for (int w = 0; room && w < width; ++w) room = !used[row][col + w];
+        if (!room) { moving[moving_count++] = i; continue; }  /* after the keys that keep their place */
+        for (int w = 0; w < width; ++w) used[row][col + w] = true;
+        slot[i] = row * to.cols + col + 1;
+        span[i] = (uint8_t)width;
+    }
+    for (int n = 0; n < moving_count; ++n) {
+        const int i = moving[n], index = buttons[i].id - 1, width = span_of(&buttons[i]);
+        const int row = index / from.cols, col = index % from.cols, start = to.cols - width;
+        bool room = start >= 0 && start < col;  /* slide left just far enough */
+        for (int w = 0; room && w < width; ++w) room = !used[row][start + w];
+        int at = start, fit = width;
+        if (!room) {  /* else shrink in place, a live key to no less than 2 */
+            at = col;
+            fit = width < to.cols - col ? width : to.cols - col;
+            for (; fit >= (buttons[i].live ? 2 : 1); --fit) {
+                bool free = true;
+                for (int w = 0; free && w < fit; ++w) free = !used[row][col + w];
+                if (free) break;
+            }
+            if (fit < (buttons[i].live ? 2 : 1)) continue;
+        }
+        for (int w = 0; w < fit; ++w) used[row][at + w] = true;
+        slot[i] = row * to.cols + at + 1;
+        span[i] = (uint8_t)fit;
+    }
+    /* Static, not on the stack (32 keys are about 5 KB): the callers never overlap. The boot restore runs before the
+     * USB console task starts, and AD_GRID runs on that task. */
+    static deck_button_t kept[DECK_MAX_BUTTONS];
+    int kept_count = 0;
+    for (int first = 1; first <= to.cols * to.rows; ++first)
+        for (int i = 0; i < count; ++i)
+            if (slot[i] == first) {
+                kept[kept_count] = buttons[i];
+                kept[kept_count].id = first;
+                kept[kept_count].span = span[i];
+                ++kept_count;
+            }
+    memcpy(buttons, kept, sizeof(deck_button_t) * (size_t)kept_count);
+    return kept_count;
+}
+
+deck_grid_t deck_model_grid(void)
+{
+    model_lock();
+    const deck_grid_t grid = s_grid;
+    model_unlock();
+    return grid;
+}
+
+void deck_model_offer_grids(const deck_grid_t *grids, int count)
+{
+    if (!grids || count < 1) return;
+    model_lock();
+    s_grid_count = 0;
+    for (int i = 0; i < count && s_grid_count < DECK_GRIDS_MAX; ++i)
+        if (deck_grid_valid(grids[i])) s_grids[s_grid_count++] = grids[i];
+    if (!s_grid_count) s_grids[s_grid_count++] = (deck_grid_t){DECK_GRID_DEFAULT_COLS, DECK_GRID_DEFAULT_ROWS};
+    model_unlock();
+}
+
+int deck_model_grids(deck_grid_t *out, int max_out)
+{
+    model_lock();
+    int count = 0;
+    for (; out && count < s_grid_count && count < max_out; ++count) out[count] = s_grids[count];
+    model_unlock();
+    return count;
+}
+
+bool deck_model_grid_offered(deck_grid_t grid)
+{
+    model_lock();
+    bool offered = false;
+    for (int i = 0; i < s_grid_count; ++i) offered |= deck_grid_equal(s_grids[i], grid);
+    model_unlock();
+    return offered;
+}
+
+bool deck_model_set_grid(deck_grid_t grid)
+{
+    if (!deck_model_grid_offered(grid)) return false;
+    model_lock();
+    if (!deck_grid_equal(grid, s_grid)) {
+        s_button_count = deck_grid_convert(s_buttons, s_button_count, s_grid, grid);
+        s_grid = grid;
+        s_buttons_version++;  /* the UI rebuilds the deck for the new grid */
+    }
+    model_unlock();
+    return true;
+}
+
 uint32_t deck_model_buttons_version(void)
 {
     return s_buttons_version; /* atomic-enough read of a uint32 */
@@ -452,14 +595,33 @@ static bool parse_color_hex(const char *text, uint32_t *out)
     return true;
 }
 
-bool deck_model_buttons_from_json(const char *json_text, deck_button_t *out,
-                                  int max_out, int *count)
+deck_layout_result_t deck_model_layout_from_json(const char *json_text, const deck_grid_t *want, deck_button_t *out,
+                                                 int max_out, int *count, deck_grid_t *grid_out)
 {
-    if (!json_text || !out || max_out <= 0 || !count) return false;
+    if (!json_text || !out || max_out <= 0 || !count) return DECK_LAYOUT_INVALID;
     cJSON *json = cJSON_Parse(json_text);
-    if (!json) return false;
+    if (!json) return DECK_LAYOUT_INVALID;
     const cJSON *buttons = cJSON_GetObjectItemCaseSensitive(json, "buttons");
-    bool valid = cJSON_IsArray(buttons) && cJSON_GetArraySize(buttons) <= max_out;
+    /* "grid":[cols,rows] names the grid the ids count in (protocol 5); a layout without it is 6 x 3. */
+    deck_grid_t grid = {DECK_GRID_DEFAULT_COLS, DECK_GRID_DEFAULT_ROWS};
+    const cJSON *grid_json = cJSON_GetObjectItemCaseSensitive(json, "grid");
+    bool valid = cJSON_IsArray(buttons);
+    if (grid_json) {
+        const cJSON *cols = cJSON_GetArrayItem(grid_json, 0), *rows = cJSON_GetArrayItem(grid_json, 1);
+        valid = valid && cJSON_IsArray(grid_json) && cJSON_GetArraySize(grid_json) == 2 && cJSON_IsNumber(cols) &&
+                cJSON_IsNumber(rows) && cols->valuedouble == (int)cols->valuedouble && rows->valuedouble == (int)rows->valuedouble &&
+                cols->valuedouble >= 1 && cols->valuedouble <= DECK_GRID_MAX_COLS && rows->valuedouble >= 1 &&
+                rows->valuedouble <= DECK_GRID_MAX_ROWS;
+        if (valid) grid = (deck_grid_t){(uint8_t)cols->valueint, (uint8_t)rows->valueint};
+        valid = valid && deck_grid_valid(grid);
+    }
+    if (valid && want && !deck_grid_equal(*want, grid)) {
+        cJSON_Delete(json);
+        if (grid_out) *grid_out = grid;
+        return DECK_LAYOUT_OTHER_GRID;
+    }
+    const int slots = grid.cols * grid.rows;
+    valid = valid && cJSON_GetArraySize(buttons) <= max_out && cJSON_GetArraySize(buttons) <= slots;
     int parsed = 0;
     for (cJSON *item = valid ? buttons->child : NULL; item && parsed < max_out;
          item = item->next) {
@@ -467,7 +629,7 @@ bool deck_model_buttons_from_json(const char *json_text, deck_button_t *out,
         const cJSON *label = cJSON_GetObjectItemCaseSensitive(item, "label");
         const cJSON *icon = cJSON_GetObjectItemCaseSensitive(item, "icon");
         const cJSON *color = cJSON_GetObjectItemCaseSensitive(item, "color");
-        if (!cJSON_IsNumber(id) || id->valuedouble < 1 || id->valuedouble > DECK_MAX_BUTTONS ||
+        if (!cJSON_IsNumber(id) || id->valuedouble < 1 || id->valuedouble > slots ||
             id->valuedouble != (int)id->valuedouble ||
             !cJSON_IsString(label) || label->valuestring[0] == '\0') {
             valid = false;
@@ -524,6 +686,7 @@ bool deck_model_buttons_from_json(const char *json_text, deck_button_t *out,
         out[parsed].has_hold=cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item,"hold"));
         out[parsed].has_double=cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item,"double"));
         {const cJSON *confirm=cJSON_GetObjectItemCaseSensitive(item,"cf");out[parsed].confirm=cJSON_IsTrue(confirm)||(cJSON_IsNumber(confirm)&&confirm->valueint==1);}
+        {const cJSON *live=cJSON_GetObjectItemCaseSensitive(item,"live");out[parsed].live=cJSON_IsTrue(live)||(cJSON_IsNumber(live)&&live->valueint==1);}
         {
             const struct {const char *key; uint8_t bit; uint32_t *target;} styles[] = {
                 {"bg", DECK_STYLE_BG, &out[parsed].bg}, {"text_color", DECK_STYLE_TEXT, &out[parsed].text},
@@ -545,9 +708,17 @@ bool deck_model_buttons_from_json(const char *json_text, deck_button_t *out,
         ++parsed;
     }
     cJSON_Delete(json);
-    if (!valid) return false;
+    if (!valid) return DECK_LAYOUT_INVALID;
     *count = parsed;
-    return true;
+    if (grid_out) *grid_out = grid;
+    return DECK_LAYOUT_OK;
+}
+
+bool deck_model_buttons_from_json(const char *json_text, deck_button_t *out,
+                                  int max_out, int *count)
+{
+    const deck_grid_t grid = deck_model_grid();
+    return deck_model_layout_from_json(json_text, &grid, out, max_out, count, NULL) == DECK_LAYOUT_OK;
 }
 
 

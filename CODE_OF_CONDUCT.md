@@ -17,6 +17,6 @@ Tessera is a small project and should be a pleasant place to ask a question, rep
 
 ## If something goes wrong
 
-Tell the maintainer through GitHub: use **Report content** on the comment, or contact [@catorendal-a11y](https://github.com/catorendal-a11y) directly. Reports are handled privately. The maintainer may edit or remove comments, and may block someone who keeps breaking these rules.
+Tell the maintainer through GitHub: use **Report content** on the comment, or contact [@supersonicsnail](https://github.com/supersonicsnail) directly. Reports are handled privately. The maintainer may edit or remove comments, and may block someone who keeps breaking these rules.
 
 This text is short on purpose. Where it is silent, the [Contributor Covenant 2.1](https://www.contributor-covenant.org/version/2/1/code_of_conduct/) describes the spirit we follow.

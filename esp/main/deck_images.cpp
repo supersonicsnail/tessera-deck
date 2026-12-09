@@ -33,11 +33,7 @@ bool id_ok(const char* id) {
     return true;
 }
 // Decoded RGBA bytes kept between pages; PANEL_CACHE_BYTES in host/panel_serial.py, which get_info's "imgCache" overrides.
-#ifdef CONFIG_TESSERA_IMAGE_CACHE_KB
-constexpr size_t CacheLimit=size_t(CONFIG_TESSERA_IMAGE_CACHE_KB)*1024;  // the S3 boards, main/Kconfig.projbuild
-#else
 constexpr size_t CacheLimit=8*1024*1024;
-#endif
 // The host uploads a page's images before its layout and trims its own record only afterwards, so an upload may
 // pass CacheLimit by one page of images (18 keys of 72x72x12 frames at 8 MiB, the same share of a smaller cache);
 // beyond that an upload is refused.

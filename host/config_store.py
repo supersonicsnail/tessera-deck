@@ -11,7 +11,12 @@ import time
 from pathlib import Path
 from typing import Callable
 
-CONFIG_VERSION = 2
+import key_grid
+
+CONFIG_VERSION = 3  # the newest version this Tessera reads
+# Version 3 only adds grid stamps for pages made on a grid other than 6 x 3 (docs/GRID.md). A file without such a page is
+# written as version 2, so going back to an older Tessera keeps working for everyone with a 6 x 3 panel.
+PLAIN_VERSION = 2
 BACKUP_KEEP = 30
 BACKUP_INTERVAL_SECONDS = 600
 BACKUP_NAME = re.compile(r'profiles-\d{8}-\d{6}(?:-\d+)?(-keep)?\.json')  # -keep: the user kept it, so pruning leaves it
@@ -65,11 +70,20 @@ def _v1_to_v2(config: dict) -> dict:
     return config
 
 
-MIGRATIONS: dict[int, Callable[[dict], dict]] = {1: _v1_to_v2}
+def _v2_to_v3(config: dict) -> dict:
+    # Version 3 added the "grids" and "pinned_grid" stamps of a profile. A page without one is 6 x 3, as before.
+    return config
+
+
+MIGRATIONS: dict[int, Callable[[dict], dict]] = {1: _v1_to_v2, 2: _v2_to_v3}
 
 
 def migrate(config: dict) -> dict:
-    """A copy of `config` brought up to CONFIG_VERSION; refuses files from the future."""
+    """A copy of `config` brought up to date; refuses files from the future.
+
+    The copy says version 3 only when a page or pinned list is stamped with a grid other than 6 x 3, and version 2
+    otherwise; 6 x 3 stamps are dropped, since a page without a stamp is 6 x 3.
+    """
     if not isinstance(config, dict):
         raise ValueError('The configuration must be a JSON object')
     version = version_of(config)
@@ -80,7 +94,8 @@ def migrate(config: dict) -> dict:
     while version < CONFIG_VERSION:
         result = MIGRATIONS[version](result)
         version += 1
-    result['version'] = CONFIG_VERSION
+    key_grid.drop_default_stamps(result)
+    result['version'] = CONFIG_VERSION if key_grid.uses_other_grids(result) else PLAIN_VERSION
     return result
 
 

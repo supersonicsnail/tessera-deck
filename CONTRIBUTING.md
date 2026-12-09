@@ -6,9 +6,9 @@ Thanks for wanting to help. Bug reports, ideas, ports to other boards and pull r
 
 | You have | Do this |
 |---|---|
-| A bug | Open an [issue](https://github.com/catorendal-a11y/tessera-deck/issues). Say what you did, what you expected and what happened. Attach the file from **More → Save diagnostics** in the editor. It leaves out your keys' contents and redacts secrets. |
+| A bug | Open an [issue](https://github.com/supersonicsnail/tessera-deck/issues). Say what you did, what you expected and what happened. Attach the file from **More → Save diagnostics** in the editor. It leaves out your keys' contents and redacts secrets. |
 | An idea | Open an issue and describe the problem it solves. |
-| A first contribution | Pick an issue marked [good first issue](https://github.com/catorendal-a11y/tessera-deck/labels/good%20first%20issue). Issues marked [help wanted](https://github.com/catorendal-a11y/tessera-deck/labels/help%20wanted) need the hardware or special skills. |
+| A first contribution | Pick an issue marked [good first issue](https://github.com/supersonicsnail/tessera-deck/labels/good%20first%20issue). Issues marked [help wanted](https://github.com/supersonicsnail/tessera-deck/labels/help%20wanted) need the hardware or special skills. |
 | A larger change | Open an issue first, so we agree on the approach before you write code. |
 | A security problem | Do not open a public issue. Follow [SECURITY.md](SECURITY.md). |
 
@@ -22,7 +22,7 @@ CI runs these on every pull request and every push to main. The tool versions ar
 
 ```powershell
 host\.venv\Scripts\python.exe -m pip install ruff==0.17.2 coverage==7.17.0
-host\.venv\Scripts\python.exe -m ruff check host tests tools plugins hardware --select E9,F,B --exclude host/.venv
+host\.venv\Scripts\python.exe -m ruff check host tests tools plugins --select E9,F,B --exclude host/.venv
 host\.venv\Scripts\python.exe -m coverage run --source=host --omit="host/.venv/*,host/tessera_terminal.py" -m unittest discover -s tests -v
 host\.venv\Scripts\python.exe -m coverage report --fail-under=73
 host\.venv\Scripts\python.exe host\tessera_terminal.py --check
@@ -64,8 +64,10 @@ Commit both files. CI installs from the lock file on Windows with Python 3.11 an
 - Nothing that sends data off the PC unless the user asks for it, since Tessera runs locally.
 - The pull request template's test list filled in. Say which firmware you tried it on, or that you did not try it on a panel.
 
-## Port to another board
+## Other hardware
 
-Tessera is made for the GUITION 7-inch ESP32-P4 board (JC1060P470C). A port needs a board support package for the display and touch, and a board id of its own. The UI scales its 1024 x 600 layout to the screen size at start. The [CrowPanel Advance 7.0 port](docs/CROWPANEL.md) shows what that takes for another ESP32-P4 board. It adds a board choice and its id to `esp/main/Kconfig.projbuild`, puts its pins, power and screen setup behind `CONFIG_TESSERA_BOARD_P4_CROWPANEL7` in `esp/components/espressif__esp32_p4_function_ev_board`, keeps its build settings in `esp/boards/crowpanel-p4-7.defaults` and adds the id to `BOARD_IDS` in `host/panel_serial.py` and `BOARD_CHIPS` in `host/firmware_update.py`. `tests/test_boards.py` checks that the two lists match. Open an issue with the board's name and resolution and we can work out what it takes.
+This fork runs on one hardware setup only: the Waveshare ESP32-P4-WIFI6-DB with the Waveshare 10.1-DSI-TOUCH-A screen
+([the board guide](docs/WS10.md)). The board code is `esp/components/tessera_ws10`. For other boards, see the
+[original project](https://github.com/catorendal-a11y/tessera-deck).
 
 By contributing you agree that your work is released under the [MIT License](LICENSE).

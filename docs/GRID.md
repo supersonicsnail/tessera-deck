@@ -23,11 +23,9 @@ Panels with a 6 × 3 grid don't change: they keep protocol 4 and every message t
 ## Limits
 
 - 1 to 8 columns, 1 to 4 rows, at most 32 keys. A panel that reports anything else is refused with a message.
-- The grids a board offers: every board before the 10.1-inch one offers 6 × 3 only. The 10.1-inch board
-  (`tessera-p4-ws10`) offers 6 × 3, 7 × 4 and 8 × 4.
+- The panel (`tessera-p4-ws10`) offers 6 × 3, 7 × 4 and 8 × 4, and starts on 7 × 4.
 - A wide key covers 1 to 3 slots on one row, on every grid. Keys two rows tall are not part of this spec.
-- Firmware keeps room for as many keys as its largest grid has (`DECK_MAX_BUTTONS`: 18, or 32 on a board that
-  offers a larger grid).
+- Firmware keeps room for as many keys as its largest grid has (`DECK_MAX_BUTTONS`, 32).
 
 ## Protocol 5
 
@@ -49,7 +47,7 @@ field as the value in brackets:
 
 | Field | Meaning |
 |---|---|
-| `layoutMax` | The largest layout `AD_CFG` takes, in bytes: 16,384 on the P4 boards, 8,192 on the S3 boards (8,192). |
+| `layoutMax` | The largest layout `AD_CFG` takes, in bytes: 16,384 (16,384). |
 | `imgSize` | The size of a key image in pixels (72). |
 | `railMax` | Buttons on the rail (7). |
 | `fadersMax` | Faders on the mixer screen (5). |
@@ -63,7 +61,7 @@ The values stay as they are until the 1280 × 800 layout raises them on the 10.1
 |---|---|---|
 | `AD_GRID <cols>x<rows>` | `AD_GRID OK <cols>x<rows>` or `AD_GRID INVALID` | Switches the panel to one of its `grids` and stores the choice on the panel, so it survives a restart. The panel rearranges its saved offline layout by the rules below and redraws it. |
 
-After `AD_GRID OK` the host asks for `get_info` again and pushes the current page for the new grid. A panel on
+After `AD_GRID OK` the host takes the grid from the answer and pushes the current page for the new grid. A panel on
 protocol 4 does not know `AD_GRID`; the host never sends it there.
 
 ### Layout
@@ -74,9 +72,12 @@ On protocol 5 the layout names the grid its slot numbers belong to:
 {"grid":[7,4],"buttons":[{"id":8,"label":"Mute"}]}
 ```
 
-- `id` runs from 1 to `cols × rows`, and a wide key must end on its own row.
+- `id` runs from 1 to `cols × rows`. A wide key that runs past the end of its row is cut there, as panels always did.
+- `live` is `true` on music, a timer or a widget, so the panel keeps such a key at least 2 slots wide when it
+  rearranges its saved layout.
 - A layout for another grid than the panel's is answered `AD_CFG_END GRID <cols>x<rows>`, with the panel's grid.
-  The host then reads `get_info` again and pushes the layout again. This catches a grid switched from elsewhere.
+  The host takes the grid from the answer and pushes the page again, placed for that grid. This catches a grid
+  switched from elsewhere.
 - A layout without `grid` is a 6 × 3 layout.
 - The panel saves the layout with its `grid`. A saved layout for another grid than the panel's (after `AD_GRID`, or
   a saved file from older firmware, which is 6 × 3) is rearranged by the rules below before the panel shows it.
@@ -119,9 +120,16 @@ The panel shows the page's keys and the profile's pinned keys, converted from th
    pinned key has always won its slot. A wide page key that runs into a pinned key shrinks or is hidden by rule 3,
    and never slides or shrinks onto one.
 
-The editor shows the panel grid, with a note when keys are hidden ("10 keys hidden"). It never deletes or moves a
-hidden key; editing on a smaller panel leaves them as they are. The firmware applies rules 1 to 3 to its saved
-offline layout, which holds pinned and page keys together.
+The editor shows the panel grid, with a note when keys are hidden ("2 keys are not on this panel"). It never deletes
+or moves a hidden key; editing on a smaller panel leaves them as they are. A page made for a larger grid than the
+panel's shows its whole grid, with the cells the panel does not have dimmed, so a hidden key can still be seen and
+edited. The firmware applies rules 1 to 3 to its saved offline layout, which holds pinned and page keys together.
+
+The editor edits a profile in one grid, the largest of its pages, its pinned keys and the panel, so pinned keys and
+every page share one numbering while it edits. On saving, each page and the pinned keys go back to their own grid
+whenever their keys and press targets still fit it; only a page with a key outside its grid is saved with a larger
+one. The numbers in the editor's Move to slot and in press and state steps are slots of that grid, and Run now sends
+the key's slot on the panel.
 
 ## Numbers in actions
 

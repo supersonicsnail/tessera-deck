@@ -58,7 +58,7 @@ function firmwareNote(chosen, device, host, newest = chosen) {
    preselected only when that leaves one board: two boards with the same chip cannot be told apart before a firmware
    runs, and nothing refuses the other board's package on a panel that does not answer. */
 function firmwareChoices(packages, boards, all) {
-  const good = packages.filter(p => !p.error), fits = p => !boards || boards.includes(p.board || 'tessera-p4');
+  const good = packages.filter(p => !p.error), fits = p => !boards || boards.includes(p.board || 'tessera-p4-ws10');
   const shown = all ? good : good.filter(fits);
   return {shown, newest: boards?.length === 1 ? good.find(fits) : undefined, hidden: good.length - shown.length};
 }
@@ -108,7 +108,7 @@ async function refreshFirmware() {
   firmwareBlank = !panel.connected;
   const select = $('#firmware-package'), {shown, newest, hidden} = firmwareChoices(info.packages, boards, $('#firmware-all').checked);
   select.replaceChildren();
-  for (const p of shown) select.append(element('option', {value: p.path, text: `${info.names?.[p.board || 'tessera-p4'] || p.board} · version ${p.version}`}));
+  for (const p of shown) select.append(element('option', {value: p.path, text: `${info.names?.[p.board || 'tessera-p4-ws10'] || p.board} · version ${p.version}`}));
   for (const p of info.packages.filter(item => item.error)) select.append(element('option', {value: '', disabled: 'true', text: `${p.path.split(/[\\/]/).pop()} · ${p.error}`}));
   if (!info.packages.length) select.append(element('option', {value: '', text: 'No package found in dist/ or firmware/'}));
   else if (!shown.length) select.append(element('option', {value: '', text: 'No package for this board here. Check for updates downloads it.'}));
@@ -222,8 +222,12 @@ async function runKey(id, base) {
   const actions = [base, ...(base.states || [])].flatMap(holder => holder.actions || []);
   const effects = [...new Set(actions.map(a => risky[a.type]).filter(Boolean))];
   if (effects.length && !await confirmDialog('Run this key now?', `This key ${effects.join(', ')} on this PC.`, {ok: 'Run now'})) return;
+  // the host takes the key's slot on the panel, which shows the page in its own grid (docs/GRID.md)
+  const g = workGrid(), placed = gridPlacePage(buttons(), g, config.profiles[profile].pinned || [], g, viewGrid);
+  const slot = (isPinned(base) ? placed.pinned : placed.page).slots[id];
+  if (!slot) return toast('The panel has no room for this key, so it cannot press it. A panel with more keys shows it.');
   await save();  // the host runs what is saved
-  toast((await api('command/run-key', {profile, page, button: id})).message);
+  toast((await api('command/run-key', {profile, page, button: slot})).message);
 }
 
 /* Display: the panel's own settings. Brightness, dimming and quiet hours, then the big clock (and optional weather) when idle. */
@@ -729,15 +733,17 @@ function galleryTemplates() {
 }
 function showGallery(index) {
   galleryChoice = index;
-  const template = galleryTemplates()[index], keys = new Map(template.page.map(key => [key.id, key]));
+  const template = galleryTemplates()[index];
   $('#gallery-name').textContent = template.name;
   $('#gallery-desc').textContent = template.description;
-  $('#gallery-grid').replaceChildren(...Array.from({length: 18}, (_, slot) => {
-    const key = keys.get(slot + 1);
+  const g = workGrid(), placed = new Map(template.page.map(key => [gridSlot(...gridCell(key.id, GRID_DEFAULT), g), key]));  // templates are 6 x 3
+  $('#gallery-grid').style.setProperty('--cols', g[0]);
+  $('#gallery-grid').replaceChildren(...Array.from({length: gridKeys(g)}, (_, slot) => {
+    const key = placed.get(slot + 1);
     return element('div', {class: 'gallery-key' + (key ? '' : ' empty'), style: key ? `--c:${key.color}` : ''}, key ? text('span', key.label) : '');
   }));
   const used = template.page.length;
-  $('#gallery-info').textContent = used ? `${used} keys, ${18 - used} free.` : '18 free keys.';
+  $('#gallery-info').textContent = used ? `${used} keys, ${gridKeys(g) - used} free.` : `${gridKeys(g)} free keys.`;
   [...$('#gallery-list').children].forEach((item, i) => item.setAttribute('aria-selected', String(i === index)));
 }
 function openGallery() {
@@ -751,7 +757,8 @@ function addGalleryPage() {
   const template = galleryTemplates()[galleryChoice], pages = config.profiles[profile].pages;
   let name = template.name, suffix = 2;
   while (pages[name]) name = `${template.name} ${suffix++}`;
-  mutate(() => { pages[name] = clone(template.page); page = name; selected = template.page[0]?.id || 1; });
+  const keys = regrid(clone(template.page), GRID_DEFAULT, workGrid()) || clone(template.page);  // made for 6 x 3: the same cells here
+  mutate(() => { pages[name] = keys; page = name; selected = keys[0]?.id || 1; });
   $('#gallery-dialog').close();
   renderAll();
   toast(`Page “${name}” was added.`);

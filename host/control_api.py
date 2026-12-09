@@ -18,6 +18,7 @@ import threading
 import time
 from platform_support import load
 from action_runner import Busy
+import key_grid
 import permission
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -77,11 +78,20 @@ def make_private(path) -> None:
     load('files').make_private(path)
 
 
-def _button(data) -> int:
+def _button(data, grid=key_grid.DEFAULT) -> int:
+    """The key `button` names: a slot in the panel grid (a number, or "2:7" for row 2, column 7)."""
     value = data.get('button')
-    if type(value) is not int or not 1 <= value <= 18:
-        raise ApiError('button must be a whole number from 1 to 18')
-    return value
+    if type(value) is not int and not (isinstance(value, str) and ':' in value):  # "3" is a mistake, not a key
+        raise ApiError(f'button must be a whole number from 1 to {grid.keys}, or "row:column"')
+    try:
+        return key_grid.parse_key(value, grid)
+    except ValueError as exc:
+        raise ApiError(f'button: {exc}') from None
+
+
+def _grid_of(daemon):
+    grid = getattr(daemon, 'grid', None)  # the panel's, or the last panel's: typed numbers count in it
+    return grid if isinstance(grid, key_grid.Grid) else key_grid.DEFAULT
 
 
 class ExclusiveServer(ThreadingHTTPServer):
@@ -224,7 +234,7 @@ class ControlServer:
         self.daemon.submit(*jobs)
 
     def press(self, data):
-        button = _button(data)
+        button = _button(data, _grid_of(self.daemon))
         # The worker drops a press while the panel is away, so accepting it would answer OK for nothing.
         if self.daemon.panel is None or self.daemon.connection_failed.is_set():
             raise ApiError('The panel is not connected, so the key was not pressed. Check its USB cable, '
@@ -245,12 +255,12 @@ class ControlServer:
         value = data.get('state', 'next')
         if value != 'next' and (type(value) is not int or not 0 <= value <= 7):
             raise ApiError("state must be 'next' or a whole number from 0 to 7")
-        self.daemon.submit(('state', _button(data), value))
+        self.daemon.submit(('state', _button(data, _grid_of(self.daemon)), value))
 
     def feedback(self, data):
         if type(data.get('ok', True)) is not bool:
             raise ApiError('ok must be true or false')
-        self.daemon.submit(('feedback', _button(data), data.get('ok', True)))
+        self.daemon.submit(('feedback', _button(data, _grid_of(self.daemon)), data.get('ok', True)))
 
     def display(self, data):
         action = data.get('action')
@@ -283,7 +293,7 @@ class ControlServer:
         return {'profile': daemon.profile, 'page': daemon.page, 'connected': daemon.panel is not None
                 and not daemon.connection_failed.is_set(), 'dimmed': daemon.dimmed, 'locked': daemon.locked,
                 'variables': dict(daemon.custom_vars), 'agents': dict(daemon.agents),
-                'profile_locked': daemon.profile_locked is True,
+                'profile_locked': daemon.profile_locked is True, 'grid': str(_grid_of(daemon)),
                 'profiles': {name: list(profile.get('pages', {})) for name, profile in daemon.config.get('profiles', {}).items()},
                 'queue': {'pending': daemon.jobs.qsize(), 'capacity': daemon.jobs.maxsize,
                           'dropped': daemon.dropped_jobs, 'slow_running': len(daemon.slow_running)}}

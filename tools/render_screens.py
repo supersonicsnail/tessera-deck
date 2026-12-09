@@ -2,11 +2,12 @@
 
 Usage: host\\.venv\\Scripts\\python.exe tools\\render_screens.py [profiles.json] [output folder] [path to render_screens]
 Nothing is sent to the panel and the profile file is only read. Sensor values are read from this PC.
-Set TESSERA_SCREEN=800x480 to draw another screen size (default 1024x600).
+The screen is 1280 x 800. The pages are drawn on 7 x 4 keys, as the panel shows them at first, converted as the host converts them (docs/GRID.md); set TESSERA_GRID=6x3 or 8x4 for another grid.
 """
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -19,6 +20,7 @@ from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'host'))
+import key_grid  # noqa: E402
 import tesserad as deck  # noqa: E402
 
 # The panel's clock in the renderer is the fixed 14:32 on Tue 20 Oct 2026 (render_screens.cpp); the clock widget and
@@ -64,6 +66,8 @@ def main() -> int:
     output.mkdir(parents=True, exist_ok=True)
     daemon = deck.Daemon(types.SimpleNamespace(profiles=str(profiles), port='RENDER', verbose=False, no_focus=True, deck_only=True))
     daemon.panel, daemon.log, daemon.publish_runtime = Mock(), Mock(), Mock()
+    daemon.grid = key_grid.parse_grid(os.environ.get('TESSERA_GRID') or '7x4')
+    stamp = {'grid': key_grid.stamp(daemon.grid)} if daemon.grid != key_grid.DEFAULT else {}
     daemon.stats.sample()
     time.sleep(1.2)  # rates and Windows counters need two readings
     daemon.stats.sample()
@@ -80,7 +84,7 @@ def main() -> int:
                 images.add(name)
             stem = output / f'{safe(profile)}__{safe(page)}'
             layout = stem.with_suffix('.json')
-            layout.write_text(json.dumps({'buttons': buttons}, ensure_ascii=False), encoding='utf-8')
+            layout.write_text(json.dumps({**stamp, 'buttons': buttons}, ensure_ascii=False), encoding='utf-8')
             lines.append(f'screen\t{stem.with_suffix(".ppm")}\t{layout}\t{profile.upper()}\t{page.upper()}\t{int(number > 0)}')
             shots.append((f'{profile} / {page}', stem))
     manifest = output / 'manifest.txt'

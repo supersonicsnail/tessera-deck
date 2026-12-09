@@ -3,6 +3,7 @@ from collections import OrderedDict
 import hashlib
 import json
 
+import key_grid
 from platform_support import load
 import threading
 import time
@@ -13,27 +14,31 @@ try:
 except ImportError:
     serial = None
 
-BOARD_IDS = ('tessera-p4', 'tessera-p4-v3', 'tessera-p4-crowpanel7', 'tessera-s3-ws7', 'tessera-s3-ws7b', 'tessera-s3-8048s070', 'tessera-s3-crowpanel7')
-# 1: original, 2: hold events + protocol field, 3: key colors + ambient screen, 4: cockpit screens (agents, mixer, status)
-SUPPORTED_PROTOCOLS = (1, 2, 3, 4)
+# The one panel Tessera runs on: the Waveshare ESP32-P4-WIFI6-DB with the 10.1" screen (docs/WS10.md).
+BOARD_IDS = ('tessera-p4-ws10',)
+# 5: the key grid (docs/GRID.md). Its firmware has always spoken 5; older protocols were for other boards.
+SUPPORTED_PROTOCOLS = (5,)
+GRID_PROTOCOL = 5
 HANDSHAKE_SECONDS = 2.5
-# On Linux the kernel raises DTR and RTS when the port opens, before pyserial can lower them. The UART boards wire
-# those lines to EN and IO0, so opening the port restarts the panel and it needs about 3 s to answer. Wait longer
+# On Linux the kernel raises DTR and RTS when the port opens, before pyserial can lower them. The board's CH343P bridge
+# wires those lines to EN and BOOT, so opening the port restarts the panel and it needs about 3 s to answer. Wait longer
 # and ask again every second: a request sent while it boots is lost.
 RESETS_ON_OPEN = load('labels').RESETS_ON_OPEN
 RESET_HANDSHAKE_SECONDS = 10.0
 ASK_AGAIN_SECONDS = 1.0
 # It answers get_info before its boot screen has finished; a layout sent in that moment can lose bytes on the UART.
 SETTLE_AFTER_RESET_SECONDS = 1.5
-PANEL_CACHE_BYTES = 8 * 1024 * 1024  # what firmware without "imgCache" in get_info keeps; CacheLimit in esp/main/deck_images.cpp
-PANEL_SIZE = (1024, 600)  # what firmware without "w"/"h" in get_info has
-OFFLINE_LAYOUT_BYTES = 8192  # what the panel keeps in flash for offline use; LAYOUT_MAX in esp/main/main.cpp
+# What the panel reports in get_info, for the moment before it has answered: CacheLimit in esp/main/deck_images.cpp,
+# the landscape screen, LAYOUT_MAX in esp/main/main.cpp.
+PANEL_CACHE_BYTES = 8 * 1024 * 1024
+PANEL_SIZE = (1280, 800)
+OFFLINE_LAYOUT_BYTES = 16384
 OTA_CHUNK = 512  # image bytes per AD_OTA_DATA line; OTA_CHUNK in esp/main/main.cpp
 OTA_WINDOW = 2048  # the panel acknowledges every OTA_WINDOW bytes; OTA_ACK_BYTES in esp/main/main.cpp
 OTA_ANSWER_SECONDS = 5  # the panel answers a window within tens of milliseconds; after this long the answer is lost
 OTA_LOST_ANSWERS = 2  # windows in a row that may stay unanswered; unread windows would overflow the panel's buffer
-IMG_CHUNK = 512  # image bytes per AD_IMG_DATA line to a panel with "imgAck":1; ImgChunk in esp/main/deck_images.cpp
-IMG_WINDOW = 2048  # such a panel acknowledges every IMG_WINDOW image bytes; ImgAckBytes in esp/main/deck_images.cpp
+IMG_CHUNK = 512  # image bytes per AD_IMG_DATA line; ImgChunk in esp/main/deck_images.cpp
+IMG_WINDOW = 2048  # the panel acknowledges every IMG_WINDOW image bytes; ImgAckBytes in esp/main/deck_images.cpp
 # Handshake "reset" reasons that mean the panel crashed or lost power rather than being restarted on purpose.
 CRASH_RESETS = {'panic': 'a crash', 'int_wdt': 'a hang (interrupt watchdog)', 'task_wdt': 'a hang (task watchdog)',
                 'wdt': 'a hang (watchdog)', 'brownout': 'a power dip (brownout)'}
@@ -50,12 +55,27 @@ def restart_report(previous_boot, info):
     return f'Panel restarted ({reason})', notice
 
 
-def layout_payload(buttons):
-    return json.dumps({'buttons': buttons}, ensure_ascii=True, separators=(',', ':'))
+def layout_payload(buttons, grid=None):
+    """The AD_CFG layout, with the grid its slot numbers count in."""
+    body = {'grid': key_grid.stamp(grid), 'buttons': buttons} if grid else {'buttons': buttons}
+    return json.dumps(body, ensure_ascii=True, separators=(',', ':'))
 
 
-def layout_bytes(buttons):
-    return len(layout_payload(buttons).encode())
+def layout_bytes(buttons, grid=None):
+    return len(layout_payload(buttons, grid).encode())
+
+
+def panel_grid(info):
+    """The key grid of a panel from its get_info answer. ValueError for a grid nobody can use."""
+    return key_grid.grid_from_info(info)
+
+
+class GridChanged(ValueError):
+    """The panel answered a layout with AD_CFG_END GRID: it shows another grid now (switched from elsewhere)."""
+
+    def __init__(self, grid):
+        super().__init__(f'The panel shows {grid} keys now')
+        self.grid = grid
 
 
 class DeviceRejected(ValueError):
@@ -82,6 +102,8 @@ class PanelSerial:
         self.rx = bytearray()
         self.cfg_done = threading.Event()
         self.cfg_reply = ''
+        self.grid_done = threading.Event()
+        self.grid_reply = ''
         self.asset_done = threading.Event()
         self.asset_reply = ''
         self.assets_sent = OrderedDict()  # name -> decoded bytes on the panel, oldest first
@@ -152,8 +174,46 @@ class PanelSerial:
         protocol = info.get('protocol', 1)
         if type(protocol) is not int or protocol not in SUPPORTED_PROTOCOLS:
             raise DeviceRejected(f'Firmware protocol {protocol!r} is not supported (this host speaks '
-                                 f'{SUPPORTED_PROTOCOLS[0]}-{SUPPORTED_PROTOCOLS[-1]}); update the firmware or the host', 'protocol', info)
+                                 f'{GRID_PROTOCOL}); update the firmware or the host', 'protocol', info)
+        try:
+            key_grid.grids_from_info(info)
+        except ValueError as exc:
+            raise DeviceRejected(f'The panel reported a key grid Tessera cannot use: {exc}. Update the firmware or the host',
+                                 'protocol', info) from exc
         self.info = dict(info, protocol=protocol)
+
+    @property
+    def grid(self):
+        return panel_grid(getattr(self, 'info', {}))
+
+    @property
+    def grids(self):
+        return key_grid.grids_from_info(getattr(self, 'info', {}))
+
+    @property
+    def layout_max(self):
+        value = getattr(self, 'info', {}).get('layoutMax')
+        return value if type(value) is int and value > 0 else OFFLINE_LAYOUT_BYTES
+
+    def layout_grid(self):
+        """The grid named in a layout."""
+        return self.grid
+
+    grid_seconds = 4
+
+    def choose_grid(self, grid):
+        """AD_GRID: switch a panel that offers it to `grid`. The answer names the grid the panel shows now."""
+        if grid not in self.grids:
+            raise ValueError(f'This panel offers {", ".join(map(str, self.grids))} keys, not {grid}')
+        with self.write_lock:
+            self.grid_done.clear()
+            self.grid_reply = ''
+            self.send_line(f'AD_GRID {grid}')
+            if not self.grid_done.wait(self.grid_seconds):
+                raise TimeoutError('The panel did not answer the change of key grid')
+            if self.grid_reply != f'AD_GRID OK {grid}':
+                raise ValueError(f'The panel refused {grid} keys: {self.grid_reply}')
+            self.info = dict(self.info, cols=grid.cols, rows=grid.rows)
 
     @property
     def cache_bytes(self):
@@ -243,8 +303,8 @@ class PanelSerial:
     ack_seconds = 4
 
     def push_buttons(self, buttons):
-        payload = layout_payload(buttons)
-        if len(payload.encode()) > OFFLINE_LAYOUT_BYTES:
+        payload = layout_payload(buttons, self.layout_grid())
+        if len(payload.encode()) > self.layout_max:
             raise ValueError('The button layout is too large')
         try:
             self.push_payload(payload)
@@ -266,6 +326,10 @@ class PanelSerial:
             self.send_line('AD_CFG_END')
             if not self.cfg_done.wait(self.ack_seconds):
                 raise TimeoutError('The panel did not acknowledge the button layout')
+            if self.cfg_reply.startswith('AD_CFG_END GRID '):  # switched from elsewhere: the host pushes the page again
+                grid = key_grid.parse_grid(self.cfg_reply[16:])
+                self.info = dict(self.info, cols=grid.cols, rows=grid.rows)
+                raise GridChanged(grid)
             if not self.cfg_reply.startswith('AD_CFG_END OK'):
                 raise ValueError(self.cfg_reply)
 
@@ -279,11 +343,6 @@ class PanelSerial:
         self.send_line(f'AD_FEEDBACK {"ok" if ok else "alert"} {button_id}')
 
     image_seconds = 15
-
-    def supports_image_ack(self) -> bool:
-        """The panel acknowledges image data as it does firmware data ("imgAck":1 in get_info)."""
-        ack = self.info.get('imgAck')
-        return type(ack) is int and ack >= 1
 
     def _image_answer(self, wanted, what) -> None:
         """Wait for the AD_IMG_* line the reader loop hands over; anything but `wanted` raises with the panel's answer."""
@@ -304,26 +363,14 @@ class PanelSerial:
             with self.write_lock:
                 self.asset_done.clear()
                 self.asset_reply = ''
-                if self.supports_image_ack():
-                    # As for firmware updates, the panel answers every IMG_WINDOW bytes and the host waits for it,
-                    # so the 8 KB receive buffer cannot overrun and no pauses are needed.
-                    self.send_line(f'AD_IMG_BEGIN {name} {len(raw)} {zlib.crc32(raw)} ack')
-                    for offset in range(0, len(raw), IMG_CHUNK):
-                        self.send_line(f'AD_IMG_DATA {offset} ' + raw[offset:offset + IMG_CHUNK].hex())
-                        done = min(len(raw), offset + IMG_CHUNK)
-                        if done % IMG_WINDOW == 0 or done == len(raw):
-                            self._image_answer(f'AD_IMG_DATA OK {done}', 'the image data')
-                else:
-                    self.send_line(f'AD_IMG_BEGIN {name} {len(raw)} {zlib.crc32(raw)}')
-                    # USB Serial/JTAG accepts large writes, but the firmware task
-                    # consumes line frames in smaller bursts. Pace image chunks so
-                    # Windows cannot overrun that receive loop on detailed icons. A pause every 4 chunks (about
-                    # 1.3 KB of the panel's 8 KB buffer) is 4 times faster than one per chunk; the lock is held meanwhile.
-                    for number, offset in enumerate(range(0, len(raw), 160)):
-                        self.send_line(f'AD_IMG_DATA {offset} ' + raw[offset:offset+160].hex())
-                        if number % 4 == 3:
-                            self.ser.flush()
-                            time.sleep(.01)
+                # As for firmware updates, the panel answers every IMG_WINDOW bytes and the host waits for it,
+                # so the 8 KB receive buffer cannot overrun and no pauses are needed.
+                self.send_line(f'AD_IMG_BEGIN {name} {len(raw)} {zlib.crc32(raw)} ack')
+                for offset in range(0, len(raw), IMG_CHUNK):
+                    self.send_line(f'AD_IMG_DATA {offset} ' + raw[offset:offset + IMG_CHUNK].hex())
+                    done = min(len(raw), offset + IMG_CHUNK)
+                    if done % IMG_WINDOW == 0 or done == len(raw):
+                        self._image_answer(f'AD_IMG_DATA OK {done}', 'the image data')
                 self.send_line('AD_IMG_END')
                 self._image_answer('AD_IMG_END OK ' + name, 'the image')
                 self.assets_sent[name] = raw[4] * raw[5] * 4 * raw[6]  # width x height x RGBA x frames

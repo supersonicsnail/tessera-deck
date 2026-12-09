@@ -93,7 +93,7 @@ class FakeLink:
     def write(self, raw):
         self.sent.append(raw)
         if len(self.sent) > self.answer_after:
-            self.queue.append(b'{"type":"info","boardId":"tessera-p4-crowpanel7","protocol":4}\n')
+            self.queue.append(b'{"type":"info","boardId":"tessera-p4-ws10","protocol":5}\n')
         return len(raw)
 
     in_waiting = property(lambda self: len(self.queue[0]) if self.queue else 0)
@@ -121,7 +121,7 @@ class ResetOnOpenTests(unittest.TestCase):
             panel.verify()
         self.assertGreaterEqual(len(panel.ser.sent), 3)  # asked again until it answered
         self.assertIn(panel_serial.SETTLE_AFTER_RESET_SECONDS, slept)
-        self.assertEqual(panel.info['boardId'], 'tessera-p4-crowpanel7')
+        self.assertEqual(panel.info['boardId'], 'tessera-p4-ws10')
 
     def test_other_ports_ask_once_and_do_not_wait(self):
         import panel_serial

@@ -3,28 +3,22 @@
 [Back to the README](../README.md)
 
 > [!IMPORTANT]
-> This page is written for the main board: the **GUITION 7-inch IPS display dev board** (ESP32-P4 + ESP32-C6, 1024 × 600
-> capacitive touch screen), bought from [this AliExpress listing](https://www.aliexpress.com/item/1005010022828767.html).
-> The firmware runs on Espressif's ESP32-P4 Function EV Board support package, and the pin setup and screen layout
-> are written for this kit. Five more boards have firmware in the releases: the Elecrow CrowPanel Advance 7.0 ([CrowPanel Advance 7.0](CROWPANEL.md)) and, as an experiment, four ESP32-S3 boards ([ESP32-S3 boards](S3.md)). Those pages say what differs from the steps here. Any other board or display needs a port.
-
-<p align="center">
-  <img src="images/board.jpg" alt="The GUITION 7-inch ESP32-P4 display dev board Tessera is made for" width="420"><br>
-  <sub>The GUITION board (image from the seller's listing).</sub>
-</p>
+> Tessera here runs on one hardware setup only: the **Waveshare ESP32-P4-WIFI6-DB** board with the **Waveshare
+> 10.1-DSI-TOUCH-A** screen, shown in landscape at 1280 × 800. [The board guide](WS10.md) has the pins, the parts and
+> what was checked on the hardware. Any other board or display needs a port.
 
 ## Requirements
 
 | Part | Notes |
 |---|---|
-| Board | GUITION 7-inch ESP32-P4 display dev board, model JC1060P470C. Other sellers also list the board under this model number. Newer boards have chip revision v3.x and take their own package, `tessera-firmware-tessera-p4-v3-<version>.zip` (see [Flash the panel](#flash-the-panel)). |
-| Display | 1024 × 600 MIPI-DSI panel (JD9165) with GT911 capacitive touch |
-| Cable | USB cable from the PC to the board's USB Serial/JTAG port. No Wi-Fi is needed. |
+| Board | Waveshare ESP32-P4-WIFI6-DB (`-U` is the variant with unsoldered headers). ESP32-P4 revision v3.x, 32 MB PSRAM, 32 MB flash. The ESP32-C5 Wi-Fi chip on the board is not used. |
+| Display | Waveshare 10.1-DSI-TOUCH-A: 800 × 1280 MIPI-DSI panel (JD9365, two lanes) with GT9271 capacitive touch, turned to landscape. It connects to the board's DSI connector with the flat cable that comes with it. |
+| Cable | A USB-C cable that carries data, into the board's USB-C port. That port is a CH343 USB-UART bridge; it also powers the board and the screen. No Wi-Fi is needed. |
 | PC | Windows 10 or 11 and 64-bit (x64) Python 3.11 or newer; arm64 and 32-bit Python do not work. If no fitting Python is found, the first start installs Python 3.12 for your user with winget. On Linux: an X11 session and Python 3.12 or newer, see [Tessera on Linux](LINUX.md). |
 
 ## Download and verify
 
-1. Download `tessera-host-<version>.zip` and `SHA256SUMS` from the [latest release](https://github.com/catorendal-a11y/tessera-deck/releases/latest).
+1. Download `tessera-host-<version>.zip` and `SHA256SUMS` from the [latest release](https://github.com/supersonicsnail/tessera-deck/releases/latest).
 2. Compare the zip's SHA-256 with its line in `SHA256SUMS`. The two hashes must match (letter case does not matter).
 
    ```powershell
@@ -32,10 +26,10 @@
    Get-Content .\SHA256SUMS
    ```
 
-3. Optional, with the GitHub CLI: `gh attestation verify tessera-host-v1.2.13.zip --repo catorendal-a11y/tessera-deck` checks that the release workflow built the zip.
-4. Unpack the zip. It holds the host, the editor and the firmware packages in `firmware/`.
+3. Optional, with the GitHub CLI: `gh attestation verify tessera-host-v1.2.13.zip --repo supersonicsnail/tessera-deck` checks that the release workflow built the zip.
+4. Unpack the zip. It holds the host, the editor and the firmware package in `firmware/`.
 
-The release also has the same file as `tessera-host.zip`, without the version in its name, so one address always gives the latest: `https://github.com/catorendal-a11y/tessera-deck/releases/latest/download/tessera-host.zip`. The README's terminal commands use it. `SHA256SUMS` lists both names with the same checksum.
+The release also has the same file as `tessera-host.zip`, without the version in its name, so one address always gives the latest: `https://github.com/supersonicsnail/tessera-deck/releases/latest/download/tessera-host.zip`. The README's terminal commands use it. `SHA256SUMS` lists both names with the same checksum.
 
 Windows SmartScreen may warn about the download. Tessera is not signed with a paid code-signing certificate (a signed
 installer is on the [roadmap](ROADMAP.md)), so the warning says nothing about this file. If the hashes match, choose
@@ -44,8 +38,8 @@ installer is on the [roadmap](ROADMAP.md)), so the warning says nothing about th
 ## First 5 minutes
 
 1. Double-click `Tessera.cmd`. The tray icon, the USB host and the editor start.
-2. Plug the panel into the PC's USB port with the cable on the panel's USB Serial/JTAG port. On the GUITION board that is the USB-C port marked *Full-speed Type-C* (number 7 in GUITION's interface drawing); the *High-speed Type-C* port next to it gives the panel power but no link to the PC.
-3. A new panel needs firmware. Open **Panel → Panel firmware and updates …**, and wait a few seconds while the dialog looks at the USB port. It names the chip it found and chooses *Full install (new or blank panel)*. If only one board has that chip, its package is already chosen; otherwise choose your board in the list. Press *Install*.
+2. Plug the board's USB-C port into the PC. Windows shows it as *USB-Enhanced-SERIAL CH343* under *Ports*; if it has no driver yet, Windows Update installs one.
+3. A new panel needs firmware. Open **Panel → Panel firmware and updates …**, and wait a few seconds while the dialog looks at the USB port. The CH343 bridge could also belong to another device, so the dialog asks before it restarts the board to read its chip. Say yes. It then names the chip it found, chooses the package and *Full install (new or blank panel)*. Press *Install*.
 4. Follow the *Getting started* checklist in the editor. It ticks each step off by itself: Host running, Panel connected, Firmware up to date, Put an action on a key, Press it on the panel.
 5. For the fourth step, click an action in the action list on the right. It makes a new key. Fill it in on the **Look** and **Actions** tabs.
 6. Press the key on the panel. The editor says "It works" and lights up the key.
@@ -69,7 +63,7 @@ A new install starts with a small home page (volume, mute, play/pause, Explorer,
 show desktop, lock) and the Status, Desktop, Audio and Tools folders. Your changes save by themselves to
 `host/profiles.json`, which is created from `host/profiles.default.json`.
 
-Tessera finds the panel's USB Serial/JTAG port by itself and remembers the board's USB serial number, so it follows
+Tessera finds the panel's USB port by itself and remembers the board's USB serial number, so it follows
 the board if Windows renumbers the port. If it picks the wrong port, or you do not want it to open any other serial device,
 choose the port in the editor in **⚙ Program settings**, under *The panel's USB port*. Tessera then opens only that port and looks for the panel on no
 other, so it does not follow the board to a new port number either: choose the port again if Windows renumbers it. The
@@ -98,15 +92,14 @@ protocol before it writes anything, stops the host while it writes and starts it
 | Choice under *What to write* | Use it for |
 |---|---|
 | *Full install (new or blank panel)* | A new or blank board, and the first install of firmware with A/B slots. It writes the bootloader, the partition table and the app. |
-| *Update (keeps settings)* | Every later update. It writes only the app, over the panel's own USB connection. |
+| *Update (keeps settings)* | Every later update. It writes only the app, over the panel's USB connection. |
 
 Under the package list the dialog says when the panel already has that version, when the package is older than the firmware on the panel (installing it goes back), and when the folder has no package for this Tessera version. *Check for updates* then downloads it.
 
-- A new board without Tessera firmware does not answer. The dialog then asks the chip itself what it is: esptool reads it from the ROM bootloader, and that restarts the board. On the chip's own USB (the GUITION board, the Waveshare S3 boards) the dialog does this at once. Behind a USB serial adapter (the CH340 on the CrowPanel and Sunton boards) the device could also be an Arduino or a 3D printer, so the dialog names it and asks before it restarts it. On Windows the device is then left alone after *Cancel*, and *Install* refuses it as well until you have said yes in a new look. On Linux it may restart anyway, see the next point.
-- On Linux, opening the port of a USB serial adapter raises DTR and RTS (see [Tessera on Linux](LINUX.md#the-panel-link)), and a board that has those lines wired to its reset restarts: an Arduino, most 3D printer boards, and the UART panels (the CrowPanel and Sunton boards). The dialog has to open the port to see whether a panel answers. So on Linux such a device restarts before the question comes up, again at every new look, and when you choose *Install* after *Cancel*; *Cancel* only keeps esptool away from it. Unplug a 3D printer or another device on a CH340 before you open the dialog on Linux.
-- The dialog shows what it found, for example `New panel on COM7: ESP32-P4 revision v3.2`, and lists only the packages for boards with that chip. An ESP32-P4 behind a USB serial adapter can only be the CrowPanel, so the dialog picks its package; there is no package yet for a CrowPanel with a v3.x chip, and the dialog says so. *Show the packages for other boards too* brings the rest back, and *Look for the panel again* repeats the look after you plug the board in. *Install* then asks once before it writes everything.
-- Newer GUITION boards have an ESP32-P4 of revision v3.x, and firmware for the older v1.x chip does not start on them (the screen stays black). The dialog reads the revision and chooses the package for it. A v3.x board takes `tessera-firmware-tessera-p4-v3-<version>.zip`, an older one `tessera-firmware-<version>.zip`. If you pick the wrong one, esptool refuses it before it writes anything, and the editor says which package to use.
-- The release zip includes a firmware package. The `firmware` folder of the release zip already has the packages for every board. *Check for updates* asks GitHub for the latest release and can download the package for the connected panel, or for the board the dialog found on the USB port (when it could be more than one board, the one for GUITION boards with a v1.x chip); it is kept only if its SHA-256 matches `SHA256SUMS`. You can also put the package for your board from the Releases page in the `firmware` folder and choose it in the dialog. Pick the one named for your board: apart from the CrowPanel P4, which the dialog knows by its USB serial adapter, the installer cannot tell two boards with the same chip apart before a firmware runs on the panel.
+- A new board without Tessera firmware does not answer. The dialog then asks the chip itself what it is: esptool reads it from the ROM bootloader, and that restarts the board. The board's USB-C port is a CH343 USB serial adapter, and a device behind such an adapter could also be an Arduino or a 3D printer, so the dialog names it and asks before it restarts it. On Windows the device is then left alone after *Cancel*, and *Install* refuses it as well until you have said yes in a new look. On Linux it may restart anyway, see the next point.
+- On Linux, opening the port of a USB serial adapter raises DTR and RTS (see [Tessera on Linux](LINUX.md#the-panel-link)), and a board that has those lines wired to its reset restarts: this board, an Arduino, most 3D printer boards. The dialog has to open the port to see whether a panel answers. So on Linux such a device restarts before the question comes up, again at every new look, and when you choose *Install* after *Cancel*; *Cancel* only keeps esptool away from it. Unplug a 3D printer or another device on a CH340 or CH343 before you open the dialog on Linux.
+- The dialog shows what it found, for example `New panel on COM7: ESP32-P4 revision v3.1`, and chooses the package. Tessera runs only on the ESP32-P4 v3.x of this board; any other chip is refused before anything is written. *Look for the panel again* repeats the look after you plug the board in. *Install* then asks once before it writes everything.
+- The `firmware` folder of the release zip already has the package, `tessera-firmware-<version>.zip`. *Check for updates* asks GitHub for the latest release of this fork and can download the package; it is kept only if its SHA-256 matches `SHA256SUMS`. You can also put the package from the Releases page in the `firmware` folder and choose it in the dialog.
 - The flash has two 6 MB app slots for rollback. If a new firmware crashes or hangs before its first handshake with the host (or before it has run for 60 s), the bootloader goes back to the previous one on the next reset. The details are in [RELEASING.md](RELEASING.md).
 - On a panel with old single-slot firmware, the first update to A/B firmware must be a *Full install*. The installer says so.
 - A panel with firmware this host cannot talk to, such as the Wi-Fi beta, also needs a *Full install*. The installer says so.
@@ -120,20 +113,12 @@ hides the notice until the next Tessera version. Open the dialog, choose the pac
 
 Install [ESP-IDF 6.1](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32p4/get-started/index.html). Stop the
 host first (*Stop host* in the tray menu); it owns the port. Then, with `COMx` as the panel's port (Device Manager
-lists it under *Ports* as *USB Serial Device*):
+lists it under *Ports* as *USB-Enhanced-SERIAL CH343*):
 
 ```powershell
 cd esp
 idf.py -B build/idf6 build
 idf.py -B build/idf6 -p COMx flash          # first time: bootloader, partition table and app
-```
-
-For a GUITION board with a v3.x chip (see above), build the v3 image instead. It starts from the tested v1.x `sdkconfig`, minus the chip revision options, which `boards/tessera-p4-v3.defaults` sets:
-
-```powershell
-python ../tools/v3_sdkconfig.py sdkconfig build/tessera-p4-v3/sdkconfig
-idf.py -B build/tessera-p4-v3 -DSDKCONFIG=build/tessera-p4-v3/sdkconfig -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;boards/tessera-p4-v3.defaults" build
-idf.py -B build/tessera-p4-v3 -p COMx flash
 ```
 
 To update only the app and keep the bootloader, partition table and stored settings:
@@ -142,17 +127,11 @@ To update only the app and keep the bootloader, partition table and stored setti
 python -m esptool --chip esp32p4 -p COMx -b 460800 write-flash 0xd000 build\idf6\ota_data_initial.bin 0x10000 build\idf6\tessera.bin
 ```
 
-On a board with a v3.x chip, write the files from the v3 build instead. The partition layout is the same:
-
-```powershell
-python -m esptool --chip esp32p4 -p COMx -b 460800 write-flash 0xd000 build\tessera-p4-v3\ota_data_initial.bin 0x10000 build\tessera-p4-v3\tessera.bin
-```
-
 The OTA data image makes the bootloader start `ota_0` again, even if an update over USB left the other slot active.
 
 ## Update the Windows program
 
-From version 1.2.4 the editor does it. Open **Panel → Panel firmware and updates …**, press *Check for updates* and then *Update Tessera to …*. It downloads the release's program zip, keeps it only if its SHA-256 matches `SHA256SUMS`, and unpacks it over the program folder. Your profiles, icons and backups are not in a release, so they stay where they are. Tessera then closes and starts again by itself: the tray, the host and the editor. The zip has the firmware for every board, so the same dialog then offers the panel's update without another download. A source checkout is left alone: update it with `git pull`.
+From version 1.2.4 the editor does it. Open **Panel → Panel firmware and updates …**, press *Check for updates* and then *Update Tessera to …*. It downloads the release's program zip, keeps it only if its SHA-256 matches `SHA256SUMS`, and unpacks it over the program folder. Your profiles, icons and backups are not in a release, so they stay where they are. Tessera then closes and starts again by itself: the tray, the host and the editor. The zip has the firmware, so the same dialog then offers the panel's update without another download. A source checkout is left alone: update it with `git pull`.
 
 To do it by hand: replace the program folder with the new `tessera-host` zip, or run `git pull` in a source checkout. Copy your data
 over first: from `host/`, copy `profiles.json`, `assets/`, `backups/` and the `*.local.json` files (counters, timers,
@@ -195,10 +174,10 @@ When something blocks you, a bar at the bottom of the editor names the cause and
 | The USB host has stopped, so the panel does not react to presses. | Press *Start host*, or use the tray. *Show the host log* says why it stopped. Edits are still saved. The tray restarts a host that dies by itself after 5 s, 15 s, 60 s, then every 5 minutes. |
 | The host could not start: … | Press *Show the host log*. |
 | Another program is using the panel's USB port. | Close Arduino IDE, PuTTY, Thonny or any other serial program. The panel connects by itself. Flashing from source also needs the host stopped. |
-| A USB device stopped responding. | Unplug the device on the port the second line names and plug it in again. That is usually the panel, but it can be another ESP32 or CH340 board. This happens when it is pulled out while the host talks to it, after sleep, or with a loose cable. |
-| The USB device found is not a Tessera panel. | Plug in the panel with its USB Serial/JTAG port (on the GUITION board, the full-speed USB-C port). On a CrowPanel, use the USB-C port marked UART. |
+| A USB device stopped responding. | Unplug the device on the port the second line names and plug it in again. That is usually the panel, but it can be another ESP32 or CH340/CH343 board. This happens when it is pulled out while the host talks to it, after sleep, or with a loose cable. |
+| The USB device found is not a Tessera panel. | Check that the cable is in the board's USB-C port, and that the device on that port is the panel. A new board needs firmware first. |
 | The panel firmware is too old for this Tessera. | Press *Panel firmware …* and update. |
-| No panel found. Check the USB cable … | Use a data cable on the board's USB Serial/JTAG port (on the GUITION board, the full-speed USB-C port, not the high-speed one), or on a CrowPanel the USB-C port marked UART. A new panel needs firmware: press *Panel firmware …*. The second line shows the host's own error. |
+| No panel found. Check the USB cable … | Use a cable that carries data, in the board's USB-C port. A new panel needs firmware: press *Panel firmware …*. The second line shows the host's own error. |
 | The panel firmware (x) is older than Tessera (y). | Press *Update firmware …*, or *Not now*. |
 
 More symptoms:

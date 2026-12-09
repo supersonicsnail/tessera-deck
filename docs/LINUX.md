@@ -4,8 +4,9 @@
 
 The host runs on Linux in an **X11 session**, and in a **Wayland session on KDE Plasma or GNOME** (see [Wayland](#wayland)).
 Everything the Windows host does has a Linux counterpart, except the Windows-only pieces named under
-[Not on Linux](#not-on-linux). It is tested with the CrowPanel board on Arch Linux with Cinnamon (X11), and with the
-GUITION board on CachyOS with Plasma 6 (Wayland); other desktops should work wherever the tools below do.
+[Not on Linux](#not-on-linux). The original project tested it on Arch Linux with Cinnamon (X11) and on CachyOS with
+Plasma 6 (Wayland), with its own 7-inch boards; other desktops should work wherever the tools below do. Nobody has run
+it with the Waveshare board yet.
 
 ## Install
 
@@ -46,7 +47,7 @@ Your user must be allowed to open serial ports: the group `uucp` (Arch) or `dial
 
 ## The panel link
 
-Boards with a USB-UART bridge (the CrowPanel, and the Sunton S3 board) restart when a program opens the port: Linux raises
+The board's USB-C port is a CH343 USB-UART bridge, and the board restarts when a program opens the port: Linux raises
 DTR and RTS before the host can lower them, and those lines drive the board's reset. The host allows for it. It waits up to
 10 s for the answer, then 1.5 s more while the board shows its boot screen, and it resends a damaged layout on the same
 open port instead of reopening it. Expect the panel to restart once when the host starts, and again whenever the host
@@ -55,10 +56,9 @@ instead of flashing past it. Stop the host before you flash. A serial monitor th
 open the port, but then it takes some of the panel's answers and the host reconnects, which restarts the panel: do not
 run one at the same time.
 
-An *Update* over USB keeps the port open until the new firmware has answered: opening it again would restart a board
-with a USB-UART bridge, and a restart before that answer brings back the old firmware. If the board leaves USB while it
-restarts into the new firmware (a board on the chip's own USB, like the GUITION board, may do that), the open port
-breaks. The installer then closes it, waits a little over a minute until the new firmware has kept itself, and opens
+An *Update* over USB keeps the port open until the new firmware has answered: opening it again would restart the
+board, and a restart before that answer brings back the old firmware. If the port goes away while the board restarts
+into the new firmware, the open port breaks. The installer then closes it, waits a little over a minute until the new firmware has kept itself, and opens
 the port again to check the version. The dialog stays at 100 % meanwhile.
 
 If you have other USB serial devices, choose the panel's port in the editor in **⚙ Program settings**, and the host

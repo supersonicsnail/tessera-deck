@@ -19,7 +19,7 @@ class LayoutSizeTests(unittest.TestCase):
         panel = deck.PanelSerial.__new__(deck.PanelSerial)
         panel.push_payload = sent.append
         panel.push_buttons(buttons)
-        self.assertEqual(deck.layout_bytes(buttons), len(sent[0].encode()))
+        self.assertEqual(deck.layout_bytes(buttons, panel.layout_grid()), len(sent[0].encode()))
 
     def test_the_offline_limit_matches_the_firmware(self):
         firmware = (ROOT / 'esp/main/main.cpp').read_text(encoding='utf-8')

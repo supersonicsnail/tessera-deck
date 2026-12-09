@@ -18,6 +18,7 @@ import argparse
 from venv_paths import venv_python
 import hmac
 import json
+import re
 import secrets
 import sys
 import urllib.error
@@ -93,6 +94,19 @@ def call(info: dict, method: str, path: str, data: dict | None = None, timeout: 
         raise DeckctlError('The host sent an unreadable reply.') from exc
 
 
+KEY_HELP = 'the key: its number on the panel (1 to 18 on 6 x 3, 28 on 7 x 4, 32 on 8 x 4), or row:column such as 2:7'
+
+
+def key_text(text: str):
+    """A key number goes to the host as a number, row:column as text; the host checks both against the panel grid."""
+    text = text.strip()
+    if text.isdigit():
+        return int(text)
+    if re.fullmatch(r'\d{1,2}\s*:\s*\d{1,2}', text):
+        return text
+    raise argparse.ArgumentTypeError('a key is a number, or row:column such as 2:7')
+
+
 def state_value(text: str):
     """'next' stays 'next'; 1-8 becomes the 0-based index the API uses."""
     if text == 'next':
@@ -110,13 +124,13 @@ def build_parser() -> argparse.ArgumentParser:
     variable.add_argument('name')
     variable.add_argument('value')
     for name, about in (('press', 'press a key'), ('ok', 'flash a key green'), ('alert', 'flash a key red')):
-        commands.add_parser(name, help=about).add_argument('button', type=int, help='the key, 1 to 18')
+        commands.add_parser(name, help=about).add_argument('button', type=key_text, help=KEY_HELP)
     commands.add_parser('get', help='print one variable; exit code 1 when it is not set').add_argument('name')
     page = commands.add_parser('page', help='show a page')
     page.add_argument('profile')
     page.add_argument('page', nargs='?')
     state = commands.add_parser('state', help="set a toggle button's state")
-    state.add_argument('button', type=int)
+    state.add_argument('button', type=key_text, help=KEY_HELP)
     state.add_argument('state', nargs='?', type=state_value, default='next')
     say = commands.add_parser('say', help='show a short message on the panel')
     say.add_argument('text', nargs='+', help='the message; several words need no quotes')

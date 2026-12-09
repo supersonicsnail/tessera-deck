@@ -31,6 +31,7 @@ from tesserad import SUPPORTED_PROTOCOLS, Daemon, DeviceRejected, PanelSerial, v
 from panel_serial import serial
 from deck_assets import Assets
 import ambient
+import key_grid
 import config_store
 from control_api import REQUEST_TIMEOUT, ExclusiveServer
 import diagnostics
@@ -253,12 +254,14 @@ class Editor:
         The editor needs some configuration to open at all, and opening is how the user reaches Restore backup.
         The revision is the broken file's, and save() refuses to overwrite it except by a restore.
         """
+        # the grid of the last panel the host saw: what the editor shows and makes new pages for until the host reports one
+        grid = key_grid.stamp(key_grid.load_last_grid(self.path.with_name(key_grid.LAST_GRID_FILE)))
         try:
-            return self.read()
+            return dict(self.read(), grid=grid)
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
             raw = self._raw()
             defaults = validate_config(config_store.migrate(json.loads(seed_path(ROOT / 'host').read_bytes())))
-            return {'config': defaults, 'revision': hashlib.sha256(raw).hexdigest(),
+            return {'config': defaults, 'revision': hashlib.sha256(raw).hexdigest(), 'grid': grid,
                     'error': f'profiles.json could not be read ({str(exc)[:200]}). Restore a backup or fix the file.'}
 
     def save(self, data, force_backup=False):
@@ -523,10 +526,9 @@ class Editor:
                 found = {'port': port, 'board': board, 'firmware': info.get('firmwareVersion'), 'boards': [board]}
             else:
                 device = self.usb_device(port)
-                uart = device is not None and device.vid != ESPRESSIF_VID
-                if uart and not restart:
+                if device is not None and device.vid != ESPRESSIF_VID and not restart:
                     return {'port': port, 'ask': device.description or port}
-                found = dict(firmware_update.detect_chip(port, uart=uart), port=port)
+                found = dict(firmware_update.detect_chip(port), port=port)
             self.found_boards = found['boards']
             return found
         finally:
@@ -789,6 +791,16 @@ class Editor:
             return {'findings': review(validate_config(config)), 'config': config, 'adjusted': adjusted}
         if command == 'sanitize':
             return {'config': strip_executable(validate_config(adapt_to_this_system(data.get('config') or {})[0]))}
+        if command == 'grid':  # the editor's grid choice: the host sends it to the panel, which keeps it
+            grid = key_grid.parse_grid(data.get('grid'))
+            if grid not in [key_grid.parse_grid(item) for item in self.status().get('device', {}).get('grids') or []]:
+                raise ValueError('Connect a panel that offers this grid, and start the host first.')
+            path = ROOT / 'host/deck-command.local.json'
+            temporary = path.with_suffix('.tmp')
+            with self.lock:
+                temporary.write_text(json.dumps({'grid': str(grid)}), encoding='utf-8')
+                temporary.replace(path)
+            return {'message': f'The panel switches to {grid.cols} × {grid.rows} keys.'}
         if command in ('activate', 'run-key'):
             config = self.read()['config']
             profile, page = data.get('profile'), data.get('page')
@@ -797,8 +809,9 @@ class Editor:
             sent = {'profile': profile, 'page': page}
             if command == 'run-key':  # Run now in the editor: the host shows the page and presses the key, as the panel would
                 button = data.get('button')
-                if type(button) is not int or not 1 <= button <= 18:
-                    raise ValueError('Choose a key from 1 to 18')
+                grid = key_grid.load_last_grid(self.path.with_name(key_grid.LAST_GRID_FILE))  # a slot of the panel grid
+                if type(button) is not int or not 1 <= button <= grid.keys:
+                    raise ValueError(f'Choose a key from 1 to {grid.keys}')
                 if not self.status().get('device', {}).get('connected'):
                     raise ValueError('Connect the panel and start the host first. The host runs the key.')
                 sent.update(press=button, at=time.time())

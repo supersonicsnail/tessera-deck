@@ -1,0 +1,15 @@
+description: "Tessera: the Waveshare ESP32-P4-WIFI6-DB with the Waveshare 10.1-DSI-TOUCH-A screen"
+targets:
+  - esp32p4
+dependencies:
+  idf: ">=6.1,<6.2"
+  espressif/esp_lvgl_port:
+    version: "^2.9.0"
+    public: true
+  lvgl/lvgl:
+    version: 9.6.*
+    public: true
+  # JD9365 screen; the deprecated esp_lcd_jd9365_10_1 is not used.
+  waveshare/esp_lcd_jd9365: "2.0.0"
+  # The GT911 driver also runs the screen's GT9271.
+  espressif/esp_lcd_touch_gt911: "^1"

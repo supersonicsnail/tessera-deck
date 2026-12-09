@@ -1,4 +1,4 @@
-"""Package an ESP-IDF build as dist/tessera-firmware[-<board>]-<version>.zip (images + manifest + checksum)."""
+"""Package an ESP-IDF build as dist/tessera-firmware-<version>.zip (images + manifest + checksum)."""
 import argparse
 import json
 from pathlib import Path
@@ -7,7 +7,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'host'))
-from firmware_update import BOARD_CHIPS, BOARD_ID, OTADATA_NAME, build_package  # noqa: E402
+from firmware_update import BOARD_ID, CHIP, OTADATA_NAME, build_package  # noqa: E402
 
 
 def has_ota_slots(partition_table: bytes) -> bool:
@@ -20,18 +20,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('build_dir', type=Path)
     parser.add_argument('out_dir', type=Path)
-    parser.add_argument('--board', default=BOARD_ID, choices=sorted(BOARD_CHIPS))
     args = parser.parse_args()
-    chip = BOARD_CHIPS[args.board]
     description = args.build_dir / 'project_description.json'
     if description.is_file():
         target = json.loads(description.read_text(encoding='utf-8')).get('target')
-        if target and target != chip:
-            sys.exit(f'The build is for {target}, but {args.board} needs {chip}')
-    config = args.build_dir / 'config' / 'sdkconfig.json'
-    built = json.loads(config.read_text(encoding='utf-8')).get('TESSERA_BOARD_ID') if config.is_file() else None
-    if built and built != args.board:
-        sys.exit(f'The build is for {built}; pass --board {built}')
+        if target and target != CHIP:
+            sys.exit(f'The build is for {target}, but {BOARD_ID} needs {CHIP}')
     version = (ROOT / 'VERSION').read_text(encoding='utf-8').strip()
     header = (ROOT / 'esp' / 'main' / 'protocol_version.h').read_text(encoding='utf-8')
     protocol = int(re.search(r'#define\s+TESSERA_PROTOCOL\s+(\d+)', header).group(1))
@@ -41,8 +35,8 @@ def main():
     has_slots = table is not None and has_ota_slots(table.read_bytes())
     if has_slots and not any(Path(name).name == OTADATA_NAME for name in flash_files.values()):
         sys.exit(f'{OTADATA_NAME} is missing from the build; run a full idf.py build first')
-    target = build_package(args.build_dir, args.out_dir, version, protocol, args.board, chip)
-    print(f'Wrote {target} (board {args.board}, version {version}, protocol {protocol})')
+    target = build_package(args.build_dir, args.out_dir, version, protocol)
+    print(f'Wrote {target} (board {BOARD_ID}, version {version}, protocol {protocol})')
 
 
 if __name__ == '__main__':

@@ -16,7 +16,7 @@ OFF = 'OBS Studio is off: turn it on in More → Plugins'
 def make_daemon(info=None):
     daemon = host_support.test_daemon()
     daemon.panel, daemon.log, daemon.publish_runtime, daemon.notify = Mock(), Mock(), Mock(), Mock()
-    daemon.device_info = {'protocol': 4, 'notify': 1} if info is None else info
+    daemon.device_info = {'protocol': 5, 'notify': 1} if info is None else info
     daemon.stop.clear()
     daemon.profile, daemon.page = 'main', 'main'
     return daemon
@@ -159,14 +159,12 @@ class FailureBannerTests(unittest.TestCase):
         self.assertEqual(banners(daemon) + banners(unknown), [])
 
     def test_a_failing_child_key_shows_its_own_reason_once(self):
-        daemon = make_daemon()
+        daemon = PluginKeyTests.daemon(None, enabled=False)
         set_actions(daemon, [{'type': 'press', 'id': 2}], 1)
-        set_actions(daemon, [{'type': 'screen', 'show': 'clock'}], 2)
-        daemon.device_info = {'protocol': 2, 'notify': 1}
+        set_actions(daemon, [{'type': 'plugin', 'plugin': 'obs', 'command': 'record'}], 2)
         self.assertFalse(daemon.dispatch_press(1))
-        reason = 'The panel firmware does not have the clock screen; update it first'
-        self.assertEqual(daemon.last_action['error'], reason)
-        self.assertEqual(banners(daemon), [f'AD_NOTIFY error 6 {reason}'])
+        self.assertEqual(daemon.last_action['error'], OFF)
+        self.assertEqual(banners(daemon), [f'AD_NOTIFY error 6 {OFF.replace("→", ">")}'])
 
 
 class BannerTextTests(unittest.TestCase):
