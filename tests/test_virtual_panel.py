@@ -149,6 +149,14 @@ class BringUp(PanelCase):
         self.assertAlmostEqual(dsi['refresh_hz'], 60.0, delta=0.1)
         self.assertLess(dsi['load'], 0.8, 'DSI lanes near saturation')
 
+    def test_the_console_outranks_drawing(self):
+        """The console task sends key presses to the PC. On the board it shares core 0 with LVGL's task and drawing
+        threads; below them, a press waited for the whole frame that draws the pressed key."""
+        tasks = {t['name']: t for t in self.panel.state()['tasks']}
+        lvgl = self.panel.trace('lvgl_port', boot=-1)[0]['prio']
+        self.assertGreater(tasks['ad_usb_console']['prio'], lvgl)
+        self.assertGreater(lvgl, 3, 'LVGL drawing threads run at CONFIG_LV_DRAW_THREAD_PRIO 3')
+
     def test_draw_buffers_are_64_line_stripes(self):
         """Two 64-line stripes (fewer passes over the widgets, 128-byte rows in the frame buffer). The virtual panel
         does not model internal RAM, so the 48 and 32-line fallbacks only run on a board that is short of it."""
