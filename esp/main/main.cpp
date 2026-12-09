@@ -912,7 +912,12 @@ extern "C" void app_main(void)
         ESP_LOGW(TAG, "Backlight not set: %s", esp_err_to_name(err));  /* the panel still runs dark */
 
     ESP_LOGI(TAG, "Tessera UI running");
-    if (xTaskCreatePinnedToCore(usb_console_task, "ad_usb_console", 24576, nullptr, 1, nullptr, 0) != pdPASS)
+    /* Above LVGL's task (4) and its drawing threads (CONFIG_LV_DRAW_THREAD_PRIO, 3), on the same core: a key press is
+     * recorded by the LVGL task, which then draws the pressed key at once. At priority 1 the deck_event waited for that
+     * whole frame to be drawn before it could go to the PC. The console mostly sleeps in its 5 ms UART reads, so it
+     * takes little from the drawing. */
+    constexpr UBaseType_t CONSOLE_TASK_PRIORITY = 5;
+    if (xTaskCreatePinnedToCore(usb_console_task, "ad_usb_console", 24576, nullptr, CONSOLE_TASK_PRIORITY, nullptr, 0) != pdPASS)
         ESP_LOGW(TAG, "USB console unavailable");
 
     while (true) {
