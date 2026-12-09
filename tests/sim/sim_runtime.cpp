@@ -738,7 +738,7 @@ void sim_ota_boot() {
     // Partition table: esp/partitions.csv, as the firmware is built with.
     std::ifstream table(SIM_PARTITIONS);
     std::string line;
-    uint32_t next = 0x9000;
+    uint32_t next = 0xb000;
     int found = 0;
     while (std::getline(table, line)) {
         if (line.empty() || line[0] == '#') continue;

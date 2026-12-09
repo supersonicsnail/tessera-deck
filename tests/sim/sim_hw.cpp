@@ -270,12 +270,14 @@ lvgl_port_cfg_t port_cfg;
 std::atomic<bool> port_started{false};
 std::vector<uint8_t> rotate_buffer;
 
-// Frame statistics: one entry per LVGL refresh that drew something.
-struct Frame { int64_t at_us, cpu_us; int64_t pixels; int flushes; };
+// Frame statistics: one entry per LVGL refresh that drew something. cpu_us is the LVGL task's own CPU time; LVGL's
+// draw units run in threads of their own, so work_us (the whole process, everything else is idle while a frame
+// draws) is the drawing work and wall_us the time from the start of the refresh to its last flush.
+struct Frame { int64_t at_us, cpu_us, work_us, wall_us; int64_t pixels; int flushes; };
 std::mutex stats_lock;
 std::vector<Frame> frames;
 std::vector<int64_t> touch_to_frame;
-int64_t refr_cpu_start = 0, refr_start_us = 0;
+int64_t refr_cpu_start = 0, refr_start_us = 0, refr_work_start = 0, refr_wall_start = 0;
 int64_t frame_pixels = 0;
 int frame_flushes = 0;
 uint64_t frames_total = 0;
@@ -284,6 +286,16 @@ int64_t thread_cpu_us() {
     timespec ts{};
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
     return static_cast<int64_t>(ts.tv_sec) * 1000000 + ts.tv_nsec / 1000;
+}
+
+int64_t process_cpu_us() {
+    timespec ts{};
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
+    return static_cast<int64_t>(ts.tv_sec) * 1000000 + ts.tv_nsec / 1000;
+}
+
+int64_t steady_us() {
+    return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 uint32_t tick_cb() { return static_cast<uint32_t>(sim_now_us() / 1000); }
@@ -304,6 +316,8 @@ void refr_event(lv_event_t *event) {
     const lv_event_code_t code = lv_event_get_code(event);
     if (code == LV_EVENT_REFR_START) {
         refr_cpu_start = thread_cpu_us();
+        refr_work_start = process_cpu_us();
+        refr_wall_start = steady_us();
         refr_start_us = sim_now_us();
         frame_pixels = 0;
         frame_flushes = 0;
@@ -312,7 +326,8 @@ void refr_event(lv_event_t *event) {
     if (code != LV_EVENT_REFR_READY || !frame_flushes) return;
     const int64_t now = sim_now_us();
     std::lock_guard<std::mutex> hold(stats_lock);
-    frames.push_back({now, thread_cpu_us() - refr_cpu_start, frame_pixels, frame_flushes});
+    frames.push_back({now, thread_cpu_us() - refr_cpu_start, process_cpu_us() - refr_work_start,
+                      steady_us() - refr_wall_start, frame_pixels, frame_flushes});
     if (frames.size() > 20000) frames.erase(frames.begin(), frames.begin() + 10000);
     ++frames_total;
     int64_t changed;
@@ -433,10 +448,12 @@ static int64_t percentile(std::vector<int64_t> values, double p) {
 
 std::string sim_frame_stats_json(bool reset) {
     std::lock_guard<std::mutex> hold(stats_lock);
-    std::vector<int64_t> cpu, pixels, gaps;
+    std::vector<int64_t> cpu, work, wall, pixels, gaps;
     int64_t flushes = 0;
     for (size_t i = 0; i < frames.size(); ++i) {
         cpu.push_back(frames[i].cpu_us);
+        work.push_back(frames[i].work_us);
+        wall.push_back(frames[i].wall_us);
         pixels.push_back(frames[i].pixels);
         flushes += frames[i].flushes;
         if (i) gaps.push_back(frames[i].at_us - frames[i - 1].at_us);
@@ -447,12 +464,15 @@ std::string sim_frame_stats_json(bool reset) {
     char text[1024];
     snprintf(text, sizeof(text),
              "{\"frames\":%zu,\"frames_total\":%llu,\"span_s\":%.3f,\"fps\":%.2f,\"cpu_us\":{\"p50\":%lld,\"p95\":%lld,"
-             "\"max\":%lld},\"pixels\":{\"total\":%lld,\"p50\":%lld,\"max\":%lld},\"flushes\":%lld,"
+             "\"max\":%lld},\"work_us\":{\"p50\":%lld,\"p95\":%lld},\"wall_us\":{\"p50\":%lld,\"p95\":%lld},"
+             "\"pixels\":{\"total\":%lld,\"p50\":%lld,\"max\":%lld},\"flushes\":%lld,"
              "\"frame_gap_us\":{\"p50\":%lld,\"p95\":%lld,\"max\":%lld},\"touch_to_frame_us\":{\"n\":%zu,\"p50\":%lld,"
              "\"p95\":%lld,\"max\":%lld}}",
              frames.size(), static_cast<unsigned long long>(frames_total), span,
              span > 0 ? (frames.size() - 1) / span : 0.0, static_cast<long long>(percentile(cpu, 0.5)),
              static_cast<long long>(percentile(cpu, 0.95)), static_cast<long long>(percentile(cpu, 1.0)),
+             static_cast<long long>(percentile(work, 0.5)), static_cast<long long>(percentile(work, 0.95)),
+             static_cast<long long>(percentile(wall, 0.5)), static_cast<long long>(percentile(wall, 0.95)),
              static_cast<long long>(pixel_total), static_cast<long long>(percentile(pixels, 0.5)),
              static_cast<long long>(percentile(pixels, 1.0)), static_cast<long long>(flushes),
              static_cast<long long>(percentile(gaps, 0.5)), static_cast<long long>(percentile(gaps, 0.95)),

@@ -1,8 +1,9 @@
 # Name,   Type, SubType, Offset,  Size, Flags
 # A/B application slots for over-USB updates with rollback. ota_0 stays at 0x10000, where esptool writes the app.
-nvs,      data, nvs,     0x9000,  0x4000,
-otadata,  data, ota,     0xd000,  0x2000,
-phy_init, data, phy,     0xf000,  0x1000,
+# The table sits at 0xA000 (CONFIG_PARTITION_TABLE_OFFSET), giving the bootloader 32 KB instead of 24 KB. There is no
+# phy_init: the P4 has no radio of its own.
+nvs,      data, nvs,     0xb000,  0x3000,
+otadata,  data, ota,     0xe000,  0x2000,
 ota_0,    app,  ota_0,   0x10000, 6M,
 ota_1,    app,  ota_1,   ,        6M,
 storage,  data, spiffs,  ,        0x3F0000,

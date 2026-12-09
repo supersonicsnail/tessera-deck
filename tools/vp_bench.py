@@ -115,7 +115,12 @@ def run(args):
         frames = panel.stats()
         m['full_redraw_cpu_us_p50'] = frames['cpu_us']['p50']
         m['full_redraw_cpu_us_p95'] = frames['cpu_us']['p95']
+        if 'work_us' in frames:  # all threads: LVGL's draw units draw in threads of their own
+            m['full_redraw_all_cpu_us_p50'] = frames['work_us']['p50']
+            m['full_redraw_all_cpu_us_p95'] = frames['work_us']['p95']
+            m['full_redraw_wall_us_p50'] = frames['wall_us']['p50']
         m['redraw_px_max'] = frames['pixels']['max']
+
 
         # a key press: finger down -> pressed frame, finger up -> deck_event on the link
         box = panel.find('Build')
@@ -153,6 +158,34 @@ def run(args):
             times.append((time.monotonic() - start) * 1000)
         m['layout28_push_ms_p50'] = round(statistics.median(times), 1)
         m['layout28_bytes'] = len(payload)
+
+        # page flips: a new page of 28 keys with icons arrives, as when a folder key opens one
+        icons = ['lc:e038', 'lc:e0e8', 'lc:e10b', 'lc:e1d2', 'lc:e22b', 'lc:e35f', 'lc:e4a8']
+        pages = []
+        for page in range(2):
+            buttons = [{'id': i, 'label': f'{"Page" if page else "Key"} {i}', 'icon': icons[(i + page) % len(icons)],
+                        'color': '#35D07F' if (i + page) % 2 else '#4DA3FF'} for i in range(1, 29)]
+            pages.append(json.dumps({'grid': [7, 4], 'buttons': buttons}, separators=(',', ':')))
+        panel.wait_idle()
+        panel.stats(reset=True)
+        flip_ms = []
+        for n in range(8):
+            payload = pages[n % 2]
+            link.send('AD_CFG_BEGIN')
+            for i in range(0, len(payload), 380):
+                link.send('AD_CFG_DATA ' + payload[i:i + 380])
+            before = panel.stats()['frames_total']
+            start = time.monotonic()
+            link.send('AD_CFG_END')
+            link.wait(lambda t: t.startswith('AD_CFG_END'))
+            while panel.stats()['frames_total'] == before and time.monotonic() - start < 2:
+                time.sleep(0.002)
+            flip_ms.append((time.monotonic() - start) * 1000)  # the last line sent -> the new page drawn
+            panel.wait_idle()
+        frames = panel.stats()
+        m['page_flip_all_cpu_us_p50'] = frames.get('work_us', frames['cpu_us'])['p50']
+        m['page_flip_wall_us_p50'] = frames.get('wall_us', {}).get('p50')
+        m['page_flip_end_to_frame_ms_p50'] = round(statistics.median(flip_ms), 1)
 
         # idle: nothing should redraw on a still deck
         panel.wait_idle()

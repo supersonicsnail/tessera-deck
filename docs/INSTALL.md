@@ -124,7 +124,7 @@ idf.py -B build/idf6 -p COMx flash          # first time: bootloader, partition 
 To update only the app and keep the bootloader, partition table and stored settings:
 
 ```powershell
-python -m esptool --chip esp32p4 -p COMx -b 460800 write-flash 0xd000 build\idf6\ota_data_initial.bin 0x10000 build\idf6\tessera.bin
+python -m esptool --chip esp32p4 -p COMx -b 460800 write-flash 0xe000 build\idf6\ota_data_initial.bin 0x10000 build\idf6\tessera.bin
 ```
 
 The OTA data image makes the bootloader start `ota_0` again, even if an update over USB left the other slot active.

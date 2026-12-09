@@ -56,6 +56,7 @@
 #define LV_FONT_MONTSERRAT_48    1
 #define LV_FONT_DEFAULT          &lv_font_montserrat_14
 #define LV_USE_FONT_COMPRESSED   1
+#define LV_FONT_FMT_TXT_LARGE    1  /* the plain icon font is past 1 MB (esp/sdkconfig.defaults) */
 
 // ───────────────────────────────────────────────────────────────────────────────
 // WIDGETS — LVGL 9.6 names (some renamed from 8.x)

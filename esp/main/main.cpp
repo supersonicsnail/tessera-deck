@@ -60,7 +60,7 @@ static int host_link_read(uint8_t *buffer, size_t size)
 {
     size_t ready = 0;
     uart_get_buffered_data_len(HOST_UART, &ready);
-    return uart_read_bytes(HOST_UART, buffer, static_cast<uint32_t>(ready ? std::min(ready, size) : 1), pdMS_TO_TICKS(20));
+    return uart_read_bytes(HOST_UART, buffer, static_cast<uint32_t>(ready ? std::min(ready, size) : 1), pdMS_TO_TICKS(5));  /* short: a key press waits for this read before it is sent */
 }
 
 /* Backlight level restored by AD_DISPLAY_WAKE; set by the host with AD_BRIGHTNESS
@@ -470,7 +470,7 @@ static void usb_console_task(void *)
     const uint32_t boot_id = esp_random();
     const char *const reset_reason = reset_reason_name();
     uint32_t wake_seen = deck_model_wake_sequence();
-    /* A hung loop restarts the panel (CONFIG_ESP_TASK_WDT_TIMEOUT_S); every read below returns within 20 ms. */
+    /* A hung loop restarts the panel (CONFIG_ESP_TASK_WDT_TIMEOUT_S); every read below returns within 5 ms. */
     const bool watched = esp_task_wdt_add(nullptr) == ESP_OK;
     for (;;) {
         /* Housekeeping once per read, not once per byte: an image upload is hundreds of KB. */

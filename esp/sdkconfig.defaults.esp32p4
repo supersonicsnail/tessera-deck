@@ -5,6 +5,6 @@ CONFIG_CACHE_L2_CACHE_256KB=y
 CONFIG_CACHE_L2_CACHE_LINE_128B=y
 # CONFIG_ESP32P4_SELECTS_REV_LESS_V3 is not set
 CONFIG_ESP32P4_REV_MIN_301=y
-# The v3 bootloader at INFO level does not fit the 0x6000 bytes before the partition table at 0x8000.
+# The v3 bootloader at INFO level is close to the 0x8000 bytes before the partition table at 0xA000; WARN keeps it small.
 # CONFIG_BOOTLOADER_LOG_LEVEL_INFO is not set
 CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
