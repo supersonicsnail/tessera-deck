@@ -51,6 +51,9 @@ std::mutex hw_lock;
 SimHwState hw;
 std::vector<std::pair<int, int>> touch_points;
 int64_t touch_changed_at = -1;  // panel time of the last touch change not yet followed by a finished frame
+// Ends of scan, for the pacing statistics: how long after one a frame starts drawing.
+std::atomic<int64_t> last_scan_us{-1};
+std::atomic<uint64_t> scans_total{0};
 
 int touch_model_address() {
     const char *addr = getenv("SIM_TOUCH_ADDR");
@@ -226,6 +229,8 @@ extern "C" esp_err_t esp_lcd_new_panel_jd9365(esp_lcd_panel_io_handle_t io, cons
                 std::lock_guard<std::mutex> hold(fb_lock);
                 if (the_panel != panel) return;
                 if (panel->next >= 0) { panel->shown = panel->next; panel->next = -1; }
+                last_scan_us = sim_now_us();
+                ++scans_total;
                 done = panel->callbacks.on_frame_buf_complete;
                 ctx = panel->callback_ctx;
             }
@@ -357,11 +362,12 @@ std::atomic<bool> port_started{false};
 // Frame statistics: one entry per LVGL refresh that drew something. cpu_us is the LVGL task's own CPU time; LVGL's
 // draw units run in threads of their own, so work_us (the whole process, everything else is idle while a frame
 // draws) is the drawing work and wall_us the time from the start of the refresh to its last flush.
-struct Frame { int64_t at_us, cpu_us, work_us, wall_us; int64_t pixels; int flushes; };
+struct Frame { int64_t at_us, cpu_us, work_us, wall_us; int64_t pixels; int flushes; int64_t after_scan_us; };
 std::mutex stats_lock;
 std::vector<Frame> frames;
 std::vector<int64_t> touch_to_frame;
-int64_t refr_cpu_start = 0, refr_start_us = 0, refr_work_start = 0, refr_wall_start = 0;
+int64_t refr_cpu_start = 0, refr_start_us = 0, refr_work_start = 0, refr_wall_start = 0, refr_after_scan_us = -1;
+uint64_t scans_at_reset = 0;
 int64_t frame_pixels = 0;
 int frame_flushes = 0;
 uint64_t frames_total = 0;
@@ -424,6 +430,7 @@ void refr_event(lv_event_t *event) {
         refr_work_start = process_cpu_us();
         refr_wall_start = steady_us();
         refr_start_us = sim_now_us();
+        refr_after_scan_us = last_scan_us >= 0 ? refr_start_us - last_scan_us : -1;
         frame_pixels = 0;
         frame_flushes = 0;
         return;
@@ -432,7 +439,7 @@ void refr_event(lv_event_t *event) {
     const int64_t now = sim_now_us();
     std::lock_guard<std::mutex> hold(stats_lock);
     frames.push_back({now, thread_cpu_us() - refr_cpu_start, process_cpu_us() - refr_work_start,
-                      steady_us() - refr_wall_start, frame_pixels, frame_flushes});
+                      steady_us() - refr_wall_start, frame_pixels, frame_flushes, refr_after_scan_us});
     if (frames.size() > 20000) frames.erase(frames.begin(), frames.begin() + 10000);
     ++frames_total;
     int64_t changed;
@@ -559,6 +566,7 @@ void sim_frame_stats_reset() {
     std::lock_guard<std::mutex> hold(stats_lock);
     frames.clear();
     touch_to_frame.clear();
+    scans_at_reset = scans_total;
 }
 
 static int64_t percentile(std::vector<int64_t> values, double p) {
@@ -569,9 +577,10 @@ static int64_t percentile(std::vector<int64_t> values, double p) {
 
 std::string sim_frame_stats_json(bool reset) {
     std::lock_guard<std::mutex> hold(stats_lock);
-    std::vector<int64_t> cpu, work, wall, pixels, gaps;
+    std::vector<int64_t> cpu, work, wall, pixels, gaps, after_scan;
     int64_t flushes = 0;
     for (size_t i = 0; i < frames.size(); ++i) {
+        if (frames[i].after_scan_us >= 0) after_scan.push_back(frames[i].after_scan_us);
         cpu.push_back(frames[i].cpu_us);
         work.push_back(frames[i].work_us);
         wall.push_back(frames[i].wall_us);
@@ -582,13 +591,13 @@ std::string sim_frame_stats_json(bool reset) {
     const double span = frames.size() > 1 ? (frames.back().at_us - frames.front().at_us) / 1e6 : 0;
     int64_t pixel_total = 0;
     for (auto p : pixels) pixel_total += p;
-    char text[1024];
+    char text[1280];
     snprintf(text, sizeof(text),
              "{\"frames\":%zu,\"frames_total\":%llu,\"span_s\":%.3f,\"fps\":%.2f,\"cpu_us\":{\"p50\":%lld,\"p95\":%lld,"
              "\"max\":%lld},\"work_us\":{\"p50\":%lld,\"p95\":%lld},\"wall_us\":{\"p50\":%lld,\"p95\":%lld},"
              "\"pixels\":{\"total\":%lld,\"p50\":%lld,\"max\":%lld},\"flushes\":%lld,"
              "\"frame_gap_us\":{\"p50\":%lld,\"p95\":%lld,\"max\":%lld},\"touch_to_frame_us\":{\"n\":%zu,\"p50\":%lld,"
-             "\"p95\":%lld,\"max\":%lld}}",
+             "\"p95\":%lld,\"max\":%lld},\"scans\":%llu,\"start_after_scan_us\":{\"p50\":%lld,\"p95\":%lld,\"max\":%lld}}",
              frames.size(), static_cast<unsigned long long>(frames_total), span,
              span > 0 ? (frames.size() - 1) / span : 0.0, static_cast<long long>(percentile(cpu, 0.5)),
              static_cast<long long>(percentile(cpu, 0.95)), static_cast<long long>(percentile(cpu, 1.0)),
@@ -599,8 +608,11 @@ std::string sim_frame_stats_json(bool reset) {
              static_cast<long long>(percentile(gaps, 0.5)), static_cast<long long>(percentile(gaps, 0.95)),
              static_cast<long long>(percentile(gaps, 1.0)), touch_to_frame.size(),
              static_cast<long long>(percentile(touch_to_frame, 0.5)), static_cast<long long>(percentile(touch_to_frame, 0.95)),
-             static_cast<long long>(percentile(touch_to_frame, 1.0)));
-    if (reset) { frames.clear(); touch_to_frame.clear(); }
+             static_cast<long long>(percentile(touch_to_frame, 1.0)),
+             static_cast<unsigned long long>(scans_total - scans_at_reset),
+             static_cast<long long>(percentile(after_scan, 0.5)), static_cast<long long>(percentile(after_scan, 0.95)),
+             static_cast<long long>(percentile(after_scan, 1.0)));
+    if (reset) { frames.clear(); touch_to_frame.clear(); scans_at_reset = scans_total; }
     return text;
 }
 

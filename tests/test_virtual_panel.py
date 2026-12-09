@@ -197,6 +197,19 @@ class Touch(PanelCase):
         latency = self.panel.stats()['touch_to_frame_us']
         self.assertGreater(latency['n'], 0, 'the press was never drawn')
 
+    def test_frames_are_paced_by_the_panel(self):
+        """Frames start right after an end of scan, at most one a scan (frame_pipe.c, pacing), instead of on LVGL's
+        15 ms timer, which drifts against the scan and makes motion uneven. A pressed key pulses while the PC works."""
+        self.panel.tap_text('Build')
+        self.link.json('deck_event')
+        self.panel.stats(reset=True)
+        self.panel.sleep(800)
+        stats = self.panel.stats()
+        self.assertGreater(stats['frames'], 10, stats)
+        self.assertLessEqual(stats['frames'], stats['scans'] + 1, stats)
+        # A free-running timer would start frames anywhere in the scan (median about half a scan, ~7 ms).
+        self.assertLess(stats['start_after_scan_us']['p50'], 3000, stats)
+
     def test_every_key_on_the_page_reports_its_own_label(self):
         tree = self.panel.ui_tree()
         labels = ['Build', 'Run', 'Test', 'Deploy', 'Git', 'Sync', 'Pause', 'Stop', 'Log', 'Alert', 'Clean', 'Home']
