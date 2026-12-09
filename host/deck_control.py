@@ -203,7 +203,7 @@ class Controller:
             result['device'].update({key: runtime.get(key) for key in
                                      ('connected', 'port', 'profile', 'page', 'buttons', 'error',
                                       'foreground', 'auto_profile', 'last_action', 'firmware', 'protocol', 'board', 'reset', 'layout_bytes', 'sensor_hint',
-                                      'stats_max')})
+                                      'stats_max', 'grid', 'grids', 'hidden', 'layout_max')})
             result['agents'] = runtime.get('agents', {})
             result['agent_states'] = runtime.get('agent_states', {})
             result['mixer'] = runtime.get('mixer', [])

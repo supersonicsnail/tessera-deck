@@ -9,6 +9,7 @@ import re
 from ambient import check_ambient
 import calendar_feed
 from config_store import CONFIG_VERSION, version_of
+import key_grid
 from live_state import NAME as LIVE_NAME, check_counter, check_timer
 import widgets
 from program_name import SUFFIX
@@ -37,8 +38,9 @@ TRIGGER_KINDS = ('startup', 'interval', 'daily', 'file', 'variable')
 
 
 def _check_press(action, pages, profiles):
-    if type(action['id']) is not int or not 1 <= action['id'] <= 18:
-        raise ValueError('press: id must be 1..18')
+    # The key list that holds the action checks the number against its own grid (_check_targets).
+    if type(action['id']) is not int or not 1 <= action['id'] <= key_grid.MAX_KEYS:
+        raise ValueError(f'press: id must be 1..{key_grid.MAX_KEYS}')
 
 
 def _check_hotkey(action, pages, profiles):
@@ -226,8 +228,8 @@ def _check_action(action, pages, profiles):
 
 
 def _check_state_action(action):
-    if type(action['button']) is not int or not 1 <= action['button'] <= 18:
-        raise ValueError('state: button must be 1..18')
+    if type(action['button']) is not int or not 1 <= action['button'] <= key_grid.MAX_KEYS:
+        raise ValueError(f'state: button must be 1..{key_grid.MAX_KEYS}')
     value = action.get('state', 'next')
     if value != 'next' and (type(value) is not int or not 0 <= value <= 7):
         raise ValueError("state: state must be 'next' or 0..7")
@@ -353,30 +355,54 @@ def _check_button(button, pages, profiles):
         raise ValueError('Invalid text setting')
 
 
-def _check_button_list(name, buttons, pages, profiles):
-    if not isinstance(buttons, list) or not 0 <= len(buttons) <= 18:
-        raise ValueError(f'{name}: use 0..18 buttons')
+def _check_button_list(name, buttons, pages, profiles, grid=key_grid.DEFAULT):
+    """The keys of one page or of the pinned list; their ids are slots of `grid`, the grid the list was made on."""
+    if not isinstance(buttons, list) or not 0 <= len(buttons) <= grid.keys:
+        raise ValueError(f'{name}: use 0..{grid.keys} buttons')
     ids = set()
     for button in buttons:
         if not isinstance(button, dict):
             raise ValueError('Each button must be an object')
         bid = button.get('id')
-        if type(bid) is not int or not 1 <= bid <= 18 or bid in ids:
+        if type(bid) is not int or not 1 <= bid <= grid.keys or bid in ids:
             raise ValueError(f'{name}: invalid or duplicate id')
         ids.add(bid)
         try:
             _check_button(button, pages, profiles)
+            _check_targets(button, grid)
         except ValueError as exc:
             raise ValueError(f'{name}, key {bid}: {exc}') from exc
-    _check_spans(name, buttons)
+    _check_spans(name, buttons, grid)
 
 
-def _check_spans(name, buttons):
+def _check_targets(button, grid):
+    """A press or state step names a key by its slot in the grid of the list that holds this key (docs/GRID.md)."""
+    lists = [button.get(key, []) for key in ('actions', 'hold_actions', 'double_actions')]
+    lists += [state.get('actions', []) for state in button.get('states', [])]
+    for action in (action for actions in lists for action in actions):
+        number = action.get('id') if action.get('type') == 'press' else action.get('button') if action.get('type') == 'state' else None
+        if number is not None and number > grid.keys:
+            raise ValueError(f'{action["type"]}: key {number} is outside this page\'s {grid} grid')
+
+
+def _check_spans(name, buttons, grid=key_grid.DEFAULT):
     ids = {button['id'] for button in buttons}
     for button in buttons:
         span, bid = button.get('span', 1), button['id']
-        if span > 1 and ((bid - 1) % 6 + span > 6 or any(bid + extra in ids for extra in range(1, span))):
+        if span > 1 and (not key_grid.span_fits(bid, span, grid) or any(bid + extra in ids for extra in range(1, span))):
             raise ValueError(f'{name}: a key {span} slots wide at slot {bid} needs free slots to its right on the same row')
+
+
+def _check_grids(profile, pages):
+    """The grid stamps of a profile: "grids" names a grid per page, "pinned_grid" the pinned keys' grid."""
+    grids = profile.get('grids', {})
+    if not isinstance(grids, dict) or any(page not in pages for page in grids):
+        raise ValueError('grids must name a grid for pages of this profile')
+    for page, value in list(grids.items()) + ([('Pinned buttons', profile['pinned_grid'])] if 'pinned_grid' in profile else []):
+        try:
+            key_grid.parse_grid(value)
+        except ValueError as exc:
+            raise ValueError(f'{page}: {exc}') from exc
 
 
 def _check_profile(name, profile, profiles):
@@ -388,12 +414,17 @@ def _check_profile(name, profile, profiles):
         raise ValueError('match must be a list of program names')
     if any(not isinstance(page, str) or not page.strip() or len(page) > 100 for page in pages):
         raise ValueError('Page names must be 1-100 characters')
-    for page_name, buttons in list(pages.items()) + [('Pinned buttons', profile.get('pinned', []))]:
-        _check_button_list(page_name, buttons, pages, profiles)
-    pinned = profile.get('pinned', [])
+    _check_grids(profile, pages)
+    pinned, pinned_grid = profile.get('pinned', []), key_grid.grid_of_pinned(profile)
+    for page_name, buttons in pages.items():
+        _check_button_list(page_name, buttons, pages, profiles, key_grid.grid_of_page(profile, page_name))
+    _check_button_list('Pinned buttons', pinned, pages, profiles, pinned_grid)
     for page_name, buttons in pages.items() if pinned else ():  # the panel shows both lists together, pinned keys win
+        grid = key_grid.grid_of_page(profile, page_name)
+        if grid != pinned_grid:
+            continue  # made on different grids: the panel places them by the rules of docs/GRID.md, which never overlap
         merged = {button['id']: button for button in buttons} | {button['id']: button for button in pinned}
-        _check_spans(f'{page_name} with the pinned buttons', list(merged.values()))
+        _check_spans(f'{page_name} with the pinned buttons', list(merged.values()), grid)
 
 
 def _check_trigger(trigger, pages, profiles):

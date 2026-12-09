@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 import config_store
 import import_review
+import key_grid
 from deck_control import ROOT, Controller, save_profiles
 from tesserad import Daemon, validate_config
 from deck_forms import ActionForm
@@ -120,8 +121,8 @@ class ActionEditor(ModalScreen):
                 value = int(value)
                 if kind == 'delay' and not 0 <= value <= 60000:
                     raise ValueError('The delay must be 0-60000 milliseconds')
-                if kind in ('press', 'state') and not 1 <= value <= 18:
-                    raise ValueError('The button number must be 1-18')
+                if kind in ('press', 'state') and not 1 <= value <= key_grid.MAX_KEYS:
+                    raise ValueError(f'The button number must be 1-{key_grid.MAX_KEYS}')
             if kind == 'hotkey':
                 from input_common import split_hotkey
                 split_hotkey(value)
@@ -293,7 +294,7 @@ class DeckPane(TabPane):
             yield Static('Choose a slot to edit its name, icon, color and actions.', id='deck-state')
             yield Static('Checking USB status …', id='deck-connection')
             with Grid(id='deck-grid'):
-                for index in range(1, 19):
+                for index in range(1, key_grid.MAX_KEYS + 1):  # the page's grid shows as many as it has
                     yield Button('', id=f'deck-slot-{index}')
             yield Static('DECK LOG', id='deck-log', classes='panel', markup=False)
 
@@ -322,13 +323,22 @@ class DeckPane(TabPane):
                 lines = stream.read().decode('utf-8', 'replace').splitlines()[-8:]
             self.query_one('#deck-log', Static).update('TESSERA / USB HOST\n' + '\n'.join(lines))
 
-    def refresh_grid(self):
+    def placed_page(self):
+        """The page in its own grid, with the pinned keys placed on it as a panel of that grid shows them."""
         profile = self.config['profiles'][self.profile]
-        buttons = {b['id']: b for b in profile['pages'][self.page]}
-        pinned = {b['id']: b for b in profile.get('pinned', [])}
-        buttons.update(pinned)
-        for i in range(1, 19):
+        grid = key_grid.grid_of_page(profile, self.page)
+        return grid, key_grid.place_profile_page(profile, self.page, grid, deep=False)
+
+    def refresh_grid(self):
+        grid, placed = self.placed_page()
+        buttons = {b['id']: b for b in placed.buttons}
+        pinned = {slot for slot in buttons if placed.stored(slot)[0] == 'pinned'}
+        area = self.query_one('#deck-grid', Grid)
+        area.styles.grid_size_columns, area.styles.grid_size_rows = grid.cols, grid.rows
+        area.styles.height = grid.rows * 5 + grid.rows - 1
+        for i in range(1, key_grid.MAX_KEYS + 1):
             item = self.query_one(f'#deck-slot-{i}', Button)
+            item.display = i <= grid.keys
             button = buttons.get(i)
             marker = ' ◆' if i in pinned else ''
             item.label = f'{i:02d}{marker}  {button["label"]}\n{len(button.get("actions", []))} actions' if button else f'{i:02d}\n+ Add'
@@ -406,10 +416,11 @@ class DeckPane(TabPane):
             temporary.replace(path)
             self.query_one('#deck-state', Static).update('Sent to the device: ' + self.profile + ' / ' + self.page)
         elif identifier.startswith('deck-slot-'):
-            slot = int(identifier.rsplit('-', 1)[-1])
+            _, placed = self.placed_page()
+            kind, slot = placed.stored(int(identifier.rsplit('-', 1)[-1])) or ('page', int(identifier.rsplit('-', 1)[-1]))
             profile_data = self.config['profiles'][self.profile]
             pinned = profile_data.get('pinned', [])
-            current = pinned if any(b['id'] == slot for b in pinned) else profile_data['pages'][self.page]
+            current = pinned if kind == 'pinned' else profile_data['pages'][self.page]
             button = next((b for b in current if b['id'] == slot), {'id': slot, 'label': '', 'actions': []})
             profile, page, is_pinned = self.profile, self.page, current is pinned
             def saved(result):
@@ -442,6 +453,8 @@ class DeckPane(TabPane):
                         self.query_one('#deck-state', Static).update('The page already exists')
                         return
                     draft['profiles'][self.profile]['pages'][name] = []
+                    key_grid.stamp_new_page(draft['profiles'][self.profile], name,
+                                            key_grid.load_last_grid(self.path.with_name(key_grid.LAST_GRID_FILE)))
                 self.commit(draft, select=(name, None) if kind == 'profile' else (self.profile, name))
             self.app.push_screen(ActionForm('NEW PROFILE' if kind == 'profile' else 'NEW PAGE', [('name', 'Name', 'text', '', None)]), saved)
         elif identifier == 'template-add':
@@ -492,6 +505,7 @@ class DeckPane(TabPane):
                     return
                 # same place: the first page is the one the panel opens
                 profile['pages'] = {(name if key == original else key): buttons for key, buttons in profile['pages'].items()}
+                key_grid.rename_page_stamp(profile, original, name)
                 def update_page(action):
                     if action.get('type') in ('page', 'folder') and action.get('page') == original:
                         action['page'] = name
@@ -528,6 +542,7 @@ class DeckPane(TabPane):
                 return
             draft = copy.deepcopy(self.config)
             del draft['profiles'][self.profile]['pages'][self.page]
+            key_grid.drop_page_stamp(draft['profiles'][self.profile], self.page)
             self.commit(draft, force_backup=True, select=(self.profile, None))
         elif identifier in ('deck-import', 'deck-export'):
             importing = identifier == 'deck-import'

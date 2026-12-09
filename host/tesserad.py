@@ -31,6 +31,7 @@ from control_api import ControlServer
 import agent_activity
 from datetime import datetime
 import cockpit
+import key_grid
 import permission
 from deck_assets import Assets
 from substitution import ENV_REFERENCE, check_web_url, expand_environment, substitute
@@ -53,7 +54,7 @@ from config_check import BETA_STEP, _check_display, in_quiet_hours, validate_con
 from daemon_display import DisplayMixin
 from daemon_presses import DOUBLE_PRESS_SECONDS, PressMixin  # noqa: F401
 from daemon_ticks import BackgroundMixin
-from panel_serial import (OFFLINE_LAYOUT_BYTES, SUPPORTED_PROTOCOLS, DeviceRejected,  # noqa: F401
+from panel_serial import (OFFLINE_LAYOUT_BYTES, SUPPORTED_PROTOCOLS, DeviceRejected, GridChanged,  # noqa: F401
                           PanelSerial, layout_bytes, restart_report, serial)
 
 JOB_QUEUE_SIZE = 128
@@ -262,6 +263,9 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
         self.clock_hours_sent = None
         self.boot_asked_at = float('-inf')
         self.device_state_path = Path(args.profiles).with_name('deck-device.local.json')
+        # the grid of the panel, or of the last panel seen: what typed key numbers count in without a panel
+        self.grid_path = Path(args.profiles).with_name(key_grid.LAST_GRID_FILE)
+        self.grid = key_grid.load_last_grid(self.grid_path)
 
     @staticmethod
     def load_profiles(path):
@@ -299,6 +303,10 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
             return
         with self.state_lock:  # one snapshot: the worker may switch the page between reading the keys and the page name
             profile, page, buttons = self.profile, self.page, self.current_buttons()
+            hidden = len(self.placement().hidden)
+        panel = self.panel
+        layout_max = getattr(panel, 'layout_max', None)
+        grids = panel.grids if panel is not None and isinstance(getattr(panel, 'grid', None), key_grid.Grid) else [self.grid]
         gauges = {str(item['id']): dict(item['gauge'], color=item['color']) for item in buttons if 'gauge' in item}
         # what each widget key shows, so the editor tile can show the same text
         widgets = {str(item['id']): {key: item[key] for key in ('label', 'sub', 'progress') if key in item}
@@ -307,7 +315,11 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
                  'port': self.port, 'profile': profile, 'page': page, 'gauges': gauges, 'widgets': widgets,
                  'dimmed': self.dimmed,
                  # whole: one line per port, and the editor's advice looks at every one of them
-                 'buttons': len(buttons), 'layout_bytes': layout_bytes(buttons), 'error': str(error) if error else None,
+                 'buttons': len(buttons), 'layout_bytes': layout_bytes(buttons, self.grid if self.grid != key_grid.DEFAULT else None),
+                 'layout_max': layout_max if type(layout_max) is int else OFFLINE_LAYOUT_BYTES,
+                 # the grid of the panel, or of the last panel seen; the keys of this page it cannot show
+                 'grid': key_grid.stamp(self.grid), 'grids': [key_grid.stamp(grid) for grid in grids], 'hidden': hidden,
+                 'error': str(error) if error else None,
                  'foreground': self.foreground.get('exe', ''), 'auto_profile': self.auto_profile,
                  'firmware': self.device_info.get('firmwareVersion'), 'protocol': self.device_info.get('protocol'), 'board': self.device_info.get('boardId'), 'reset': self.device_info.get('reset'),
                  'stats_max': cockpit.stats_limit(self.device_info) if self.device_info else None,  # None: no panel yet
@@ -345,15 +357,58 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
     def expand_environment(text):
         return expand_environment(text)
 
+    def placement(self):
+        """The page and the pinned keys as the panel grid shows them (docs/GRID.md). The keys are copies whose `id`
+        is the panel slot; `_from` names the stored key: ('page' or 'pinned', its id in its own grid)."""
+        placed = key_grid.place_profile_page(self.config['profiles'][self.profile], self.page, self.grid, deep=False)
+        for button in placed.buttons:
+            button['_from'] = placed.stored(button['id'])
+        return placed
+
     def effective_buttons(self):
+        """The keys on show, numbered by panel slot."""
+        return self.placement().buttons
+
+    def stored_button(self, ref):
+        """The key ('page' or 'pinned', stored id) names on the current page, shown or hidden; None if there is none.
+        A shown key comes as it is placed (its panel slot as `id`), a hidden one as stored, with `id` None."""
+        placed = self.placement()
+        shown = next((b for b in placed.buttons if b['_from'] == ref), None)
+        if shown is not None:
+            return shown
         item = self.config['profiles'][self.profile]
-        values = {b['id']: b for b in item['pages'][self.page]}
-        values.update({b['id']: b for b in item.get('pinned', [])})
-        return list(values.values())
+        kind, number = ref
+        keys = item.get('pinned', []) if kind == 'pinned' else item['pages'][self.page]
+        found = next((b for b in keys if b.get('id') == number), None)
+        return dict(found, id=None, _from=ref) if found is not None else None
+
+    def find_button(self, target):
+        """A key by panel slot (int) or by stored key (a ('page' or 'pinned', id) tuple), or None."""
+        if isinstance(target, tuple):
+            return self.stored_button(target)
+        return next((b for b in self.effective_buttons() if b['id'] == target), None)
+
+    def action_target(self, number, pinned=None):
+        """The stored key a press or state action's number means: a slot in the grid of the list that holds the
+        pressing key, read as a cell; the pinned key that starts there, else the page key (docs/GRID.md).
+        `pinned` says whether a pinned key holds the action; by default, whether the key being pressed is pinned."""
+        if pinned is None:
+            pinned = bool(self.active_press) and self.active_press[-1][1] == '*'
+        item = self.config['profiles'][self.profile]
+        grid = key_grid.grid_of_pinned(item) if pinned else key_grid.grid_of_page(item, self.page)
+        if not 1 <= number <= grid.keys:
+            return ('page', number)  # names nothing: reported as an unknown button
+        row, col = key_grid.cell(number, grid)
+        pinned = key_grid.key_at(item.get('pinned', []), key_grid.grid_of_pinned(item), row, col)
+        if pinned is not None:
+            return ('pinned', pinned['id'])
+        page = key_grid.key_at(item['pages'][self.page], key_grid.grid_of_page(item, self.page), row, col)
+        return ('page', page['id'] if page is not None else number)
 
     def state_key(self, button):
-        pinned = button in self.config['profiles'][self.profile].get('pinned', [])
-        return (self.profile, '*' if pinned else self.page, button['id'])
+        """Where a toggle key's state is kept: per page, or per profile for a pinned key; by its stored id."""
+        kind, number = button.get('_from') or ('page', button['id'])
+        return (self.profile, '*' if kind == 'pinned' else self.page, number)
 
     def resolved_button(self, button):
         states = button.get('states', [])
@@ -363,18 +418,20 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
             index = int(self.live.is_running(bound[14:]) if bound.startswith('timer-running:') else self.pc.flag(bound))
         return dict(button, **states[index % len(states)]) if states else button
 
-    def set_button_state(self, button_id, value):
-        """Set a toggle button's state ('next' or a 0-based index) and refresh the panel."""
-        button = next((b for b in self.effective_buttons() if b['id'] == button_id), None)
+    def set_button_state(self, target, value):
+        """Set a toggle button's state ('next' or a 0-based index) and refresh the panel. `target` is a panel slot
+        or a stored key (see find_button)."""
+        button = self.find_button(target)
+        name = target[1] if isinstance(target, tuple) else target
         if button is None:
-            raise ValueError(f'Button {button_id} does not exist on this page')
+            raise ValueError(f'Button {name} does not exist on this page')
         states = button.get('states', [])
         if not states:
-            raise ValueError(f'Button {button_id} has no states')
+            raise ValueError(f'Button {name} has no states')
         key = self.state_key(button)
         index = (self.button_states.get(key, 0) + 1) % len(states) if value == 'next' else value
         if not 0 <= index < len(states):
-            raise ValueError(f'Button {button_id} has no state {index + 1}')
+            raise ValueError(f'Button {name} has no state {index + 1}')
         self.button_states[key] = index
         self.state_set_by_action.add(key)
         self.push_page()
@@ -445,6 +502,8 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
                 entry['double'] = True  # the panel draws a mark; the host tells one tap from two
             if button.get('confirm') is True:
                 entry['cf'] = 1  # the panel sends the press only after a 600 ms hold
+            if button.get('live'):
+                entry['live'] = True  # the panel keeps it 2 slots wide when it rearranges its saved layout
             if button.get('span', 1) > 1:
                 entry['span'] = button['span']
                 entry.update(self.live_content(button.get('live')))
@@ -462,6 +521,9 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
         if self.panel is None or self.connection_failed.is_set():
             self.last_push = None  # nothing to draw on; the page is pushed in full when a panel connects
             return
+        grid = getattr(self.panel, 'grid', None)  # a stand-in panel in the tests may have none
+        if isinstance(grid, key_grid.Grid) and grid != self.grid:
+            self.note_grid(grid)
         buttons = self.current_buttons()
         payload = json.dumps(buttons, sort_keys=True)
         if force or payload != self.last_push:
@@ -469,7 +531,13 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
                 self.panel.push_assets(buttons, self.assets)
             if not self.dimmed:
                 self.panel.send_line('AD_DISPLAY_WAKE')
-            self.panel.push_buttons(buttons)
+            try:
+                self.panel.push_buttons(buttons)
+            except GridChanged as exc:  # the grid was switched on the panel: place the page again and push it once more
+                self.note_grid(exc.grid)
+                buttons = self.current_buttons()
+                payload = json.dumps(buttons, sort_keys=True)
+                self.panel.push_buttons(buttons)
             self.panel.send_line('AD_CONTEXT ' + json.dumps({'profile': self.profile, 'page': self.page,
                                                              'canBack': bool(self.folder_stack)}))
             self.last_push = payload
@@ -479,6 +547,21 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
             self.pushed_labels = [entry for entry in self.pushed_labels if entry[0] == path][-1:] + [(path, labels)]
             if fresh:  # live values refresh the page every few seconds; that is not news for the log
                 self.log(f'{self.profile} / {self.page}: {len(buttons)} buttons acknowledged')
+
+    def note_grid(self, grid):
+        """The panel shows `grid` now: keep it (also on disk, for when no panel is connected)."""
+        if grid != self.grid:
+            self.log(f'The panel shows {grid} keys')
+        self.grid = grid
+        key_grid.save_last_grid(self.grid_path, grid)
+
+    def choose_grid(self, grid):
+        """Switch the panel to another of its grids, then show the page on it."""
+        if self.panel is None or self.connection_failed.is_set():
+            raise ValueError('No panel is connected')
+        self.panel.choose_grid(grid)
+        self.note_grid(grid)
+        self.push_page(force=True)
 
     def switch_page(self, page, folder=False):
         if not getattr(self, 'rail_moving', False):
@@ -649,16 +732,17 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
             if self.panel is not None:
                 self.panel.send_line(f'AD_PANEL_LOCK {int(self.panel_locked)}')
         elif kind == 'press':
-            if not self.dispatch_press(int(action['id'])):  # the child's own reason says more than that it failed
+            if not self.dispatch_press(self.action_target(int(action['id']))):  # the child's own reason says more than that it failed
                 raise ValueError((self.last_action or {}).get('error') or 'The child button failed')
         elif kind == 'state':
-            self.set_button_state(action['button'], action.get('state', 'next'))
+            self.set_button_state(self.action_target(int(action['button'])), action.get('state', 'next'))
         elif kind == 'mouse':
             with self.input_turn():
                 send_mouse(action['op'], action.get('x', 0), action.get('y', 0), action.get('amount', 0))
         elif kind == 'plugin':
             self.check_plugin(action['plugin'])
-            key = {'button': self.active_press[-1][2]} if self.active_press else {}  # lets the plugin flash the key
+            slot = self.active_press[-1][3] if self.active_press else None
+            key = {'button': slot} if slot is not None else {}  # lets the plugin flash the key
             self.events.add('command', plugin=action['plugin'], command=action['command'], args=action.get('args', {}),
                             **key)
         elif kind == 'counter':
@@ -696,7 +780,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
             where = (kind, self.active_press[-1] if self.active_press else None)
             if where not in self.beta_steps_logged:
                 self.beta_steps_logged.add(where)
-                self.log('Skipped a Home Assistant step' + (f' on button {where[1][2]}' if where[1] else '')
+                self.log('Skipped a Home Assistant step' + (f' on button {where[1][3]}' if where[1] and where[1][3] else '')
                          + ': these run only on the beta panel firmware with Wi-Fi')
         else:
             raise ValueError(f'Unknown action: {kind}')
@@ -782,6 +866,9 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
                     if line.startswith('AD_CFG_END '):
                         panel.cfg_reply = line
                         panel.cfg_done.set()
+                    if line.startswith('AD_GRID '):
+                        panel.grid_reply = line
+                        panel.grid_done.set()
                     if line.startswith(('AD_IMG_DATA ', 'AD_IMG_END ')):
                         panel.asset_reply = line
                         panel.asset_done.set()
@@ -895,6 +982,8 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
             self.push_page()
         elif kind == 'state':
             self.set_button_state(job[1], job[2])
+        elif kind == 'grid':
+            self.choose_grid(job[1])
         elif kind == 'feedback':
             self.give_feedback(job[1], job[2])
         elif kind == 'api-press':
@@ -1033,7 +1122,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
                 else:  # one job: the profile's first page never shows in between
                     self.enqueue(('show', command['profile'], command['page']))
                     # the editor's Run now: a press the host finds more than 10 s late is skipped, not run by surprise
-                    if type(command.get('press')) is int and 1 <= command['press'] <= 18 \
+                    if type(command.get('press')) is int and 1 <= command['press'] <= self.grid.keys \
                             and abs(time.time() - float(command.get('at', 0))) < 10:
                         self.enqueue(('api-press', command['press']))
         except (OSError, ValueError, AttributeError, TypeError, KeyError):
@@ -1050,6 +1139,8 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
             self.panel, self.port = panel, port
             previous_boot = self.device_info.get('bootId')
             self.device_info = getattr(panel, 'info', {}) or {}
+            grid = getattr(panel, 'grid', None)  # a stand-in panel in the tests may have none
+            self.note_grid(grid if isinstance(grid, key_grid.Grid) else key_grid.DEFAULT)
             self.note_panel_restart(previous_boot)
             self.cockpit_sent = {}
             remember_port(port, self.device_state_path)

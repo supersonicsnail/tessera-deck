@@ -7,9 +7,13 @@ the host waits for image acknowledgements; --old-firmware makes it answer as fir
 paces image lines instead. Build cache_bench first (docs/DEVELOPMENT.md), then run
 
     host\\.venv\\Scripts\\python.exe tests\\cache_bench.py --exe build\\native\\cache_bench.exe
+
+--grid 7x4 plays a panel on protocol 5 that shows 7 x 4 keys: the 6 x 3 pages go to it converted (docs/GRID.md), and
+the bench taps the key where the panel shows it.
 """
 import argparse
 import base64
+import os
 import io
 import json
 import math
@@ -27,6 +31,7 @@ from unittest.mock import patch
 from PIL import Image, ImageDraw, ImageOps
 
 import host_support  # puts host/ on the path
+import key_grid  # noqa: E402
 import panel_serial  # noqa: E402
 from deck_assets import Assets  # noqa: E402
 
@@ -234,7 +239,7 @@ class Bench:
     def switch(self, when):
         before, had, page, dropped = self.mark(), set(self.link.on_panel), self.daemon.page, self.daemon.dropped_jobs
         self.press_wait = self.link.clock - when
-        self.link.command(f'BENCH_TAP {NEXT_KEY}')
+        self.link.command(f'BENCH_TAP {self.next_slot()}')
         self.taps += 1
         self.settle()
         result = self.measure(before)
@@ -247,6 +252,14 @@ class Bench:
         elif not result['stale']:
             self.errors.append(f'a tap on {page} did not change the page')
         return result
+
+    def next_slot(self):
+        """Where the panel shows the Next key: its 6 x 3 slot, moved to the panel grid."""
+        row, col = key_grid.cell(NEXT_KEY, key_grid.DEFAULT)
+        grid = self.panel.grid
+        if self.daemon.grid != grid:
+            self.errors.append(f'the host counts in {self.daemon.grid}, the panel shows {grid}')
+        return key_grid.slot_at(row, col, grid)
 
     def live_update(self, n):
         before, index = self.mark(), n % self.args.live
@@ -335,6 +348,7 @@ def main():
     # Also a guess: one 1 ms full-speed USB frame for the last line to reach the panel and one for its answer.
     parser.add_argument('--ack-ms', type=float, default=2, help='round trip for each answer the host waits for (default 2)')
     parser.add_argument('--old-firmware', action='store_true', help='cache_bench answers without "imgAck":1, as older firmware does')
+    parser.add_argument('--grid', type=key_grid.parse_grid, help='play a panel on protocol 5 with this grid, such as 7x4')
     parser.add_argument('--json', action='store_true', help='print the raw numbers as JSON')
     parser.add_argument('--check', action='store_true', help='exit 1 when a key stays blank, host and panel disagree, the host reports an error or every tap was dropped')
     parser.add_argument('--verbose', action='store_true', help="print the host's log")
@@ -347,8 +361,9 @@ def main():
     for frames in args.frames:
         with tempfile.TemporaryDirectory(prefix='tessera-bench-') as folder:
             pages, image_size = write_config(Path(folder), args, frames)
+            env = dict(os.environ, TESSERA_GRID=str(args.grid)) if args.grid else None
             process = subprocess.Popen([str(args.exe)] + ['--old-firmware'] * args.old_firmware,
-                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
             try:
                 bench = Bench(Path(folder), process, args, pages)
                 switches, updates = bench.run()

@@ -31,6 +31,7 @@ from tesserad import SUPPORTED_PROTOCOLS, Daemon, DeviceRejected, PanelSerial, v
 from panel_serial import serial
 from deck_assets import Assets
 import ambient
+import key_grid
 import config_store
 from control_api import REQUEST_TIMEOUT, ExclusiveServer
 import diagnostics
@@ -797,8 +798,9 @@ class Editor:
             sent = {'profile': profile, 'page': page}
             if command == 'run-key':  # Run now in the editor: the host shows the page and presses the key, as the panel would
                 button = data.get('button')
-                if type(button) is not int or not 1 <= button <= 18:
-                    raise ValueError('Choose a key from 1 to 18')
+                grid = key_grid.load_last_grid(self.path.with_name(key_grid.LAST_GRID_FILE))  # a slot of the panel grid
+                if type(button) is not int or not 1 <= button <= grid.keys:
+                    raise ValueError(f'Choose a key from 1 to {grid.keys}')
                 if not self.status().get('device', {}).get('connected'):
                     raise ValueError('Connect the panel and start the host first. The host runs the key.')
                 sent.update(press=button, at=time.time())

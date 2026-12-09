@@ -30,7 +30,7 @@ class VersionTests(unittest.TestCase):
     def test_old_files_are_migrated_and_stamped_without_touching_the_original(self):
         original = config()
         migrated = config_store.migrate(original)
-        self.assertEqual(migrated['version'], config_store.CONFIG_VERSION)
+        self.assertEqual(migrated['version'], config_store.PLAIN_VERSION)
         self.assertNotIn('version', original)
         self.assertEqual(migrated['profiles'], original['profiles'])
 
@@ -50,7 +50,7 @@ class VersionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'profiles.json'
             path.write_text(json.dumps(config()))
-            self.assertEqual(deck.Daemon.load_profiles(path)['version'], config_store.CONFIG_VERSION)
+            self.assertEqual(deck.Daemon.load_profiles(path)['version'], config_store.PLAIN_VERSION)
 
     def test_the_bundled_default_profiles_migrate_and_validate(self):
         defaults = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
@@ -195,7 +195,7 @@ class BackupTests(unittest.TestCase):
     def test_reading_a_backup_validates_the_name_and_migrates(self):
         self.write('one')
         name = self.backup().name
-        self.assertEqual(config_store.read_backup(self.path, name)['version'], config_store.CONFIG_VERSION)
+        self.assertEqual(config_store.read_backup(self.path, name)['version'], config_store.PLAIN_VERSION)
         for bad in ('../profiles.json', 'profiles-1.json', 'x', None, 5):
             with self.assertRaises(ValueError):
                 config_store.read_backup(self.path, bad)
@@ -344,6 +344,12 @@ class EditorTests(unittest.TestCase):
             self.editor.command('run-key', {'profile': profile, 'page': page, 'button': 19})
         with self.assertRaisesRegex(ValueError, 'Connect the panel'):  # a press must not wait for a host started later
             self.editor.command('run-key', {'profile': profile, 'page': page, 'button': 1})
+        # the keys of the last panel seen: 28 on 7 x 4
+        self.path.with_name('deck-grid.local.json').write_text('{"grid": [7, 4]}')
+        with self.assertRaisesRegex(ValueError, 'Connect the panel'):
+            self.editor.command('run-key', {'profile': profile, 'page': page, 'button': 28})
+        with self.assertRaisesRegex(ValueError, 'from 1 to 28'):
+            self.editor.command('run-key', {'profile': profile, 'page': page, 'button': 29})
 
 
 if __name__ == '__main__':

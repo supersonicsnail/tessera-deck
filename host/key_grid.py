@@ -27,6 +27,8 @@ The spec is docs/GRID.md; tests/fixtures/grid_cases.json holds its worked exampl
 from __future__ import annotations
 
 import copy
+import json
+import os
 import re
 from typing import Iterable, NamedTuple
 
@@ -176,8 +178,8 @@ class Placement(NamedTuple):
         return None
 
 
-def _moved(button: dict, slot: int, span: int) -> dict:
-    out = copy.deepcopy(button)
+def _moved(button: dict, slot: int, span: int, deep: bool) -> dict:
+    out = copy.deepcopy(button) if deep else dict(button)
     out['id'] = slot
     if span > 1:
         out['span'] = span
@@ -186,10 +188,11 @@ def _moved(button: dict, slot: int, span: int) -> dict:
     return out
 
 
-def convert(buttons: list, source: Grid, target: Grid, taken: Iterable = ()) -> Placement:
+def convert(buttons: list, source: Grid, target: Grid, taken: Iterable = (), deep: bool = True) -> Placement:
     """Place a page made on `source` on a panel with the `target` grid; `taken` holds (row, col) cells in use already.
 
-    The input is not changed; the keys returned are deep copies.
+    The input is not changed; the keys returned are deep copies, or shallow ones with deep=False (the host, which builds
+    the panel's entries from them and never changes them).
     """
     used = set(taken)
     shown, hidden, slots, overflow = [], [], {}, []
@@ -199,7 +202,7 @@ def convert(buttons: list, source: Grid, target: Grid, taken: Iterable = ()) -> 
 
     def place(button, row, col, span):
         used.update((row, col + extra) for extra in range(span))
-        moved = _moved(button, slot_at(row, col, target), span)
+        moved = _moved(button, slot_at(row, col, target), span, deep)
         shown.append(moved)
         slots[button['id']] = moved['id']
 
@@ -251,8 +254,107 @@ class PagePlacement(NamedTuple):
         return None
 
 
-def place_page(page: list, grid: Grid, pinned: list, pinned_grid: Grid, panel: Grid) -> PagePlacement:
+def place_page(page: list, grid: Grid, pinned: list, pinned_grid: Grid, panel: Grid, deep: bool = True) -> PagePlacement:
     """The panel's view of a page with the profile's pinned keys on top: pinned keys first, then the page around them."""
-    on_top = convert(pinned, pinned_grid, panel)
-    below = convert(page, grid, panel, cells_of(on_top.buttons, panel))
+    on_top = convert(pinned, pinned_grid, panel, deep=deep)
+    below = convert(page, grid, panel, cells_of(on_top.buttons, panel), deep=deep)
     return PagePlacement(sorted(below.buttons + on_top.buttons, key=lambda b: b['id']), below, on_top)
+
+
+# ---- Grid stamps in profiles.json: "grids": {page: [cols, rows]} and "pinned_grid" on a profile; none is 6 x 3 ----
+DEFAULT_STAMP = [DEFAULT.cols, DEFAULT.rows]
+
+
+def grid_of_page(profile: dict, page: str) -> Grid:
+    return page_grid((profile.get('grids') or {}).get(page))
+
+
+def grid_of_pinned(profile: dict) -> Grid:
+    return page_grid(profile.get('pinned_grid'))
+
+
+def place_profile_page(profile: dict, page: str, panel: Grid, deep: bool = True) -> PagePlacement:
+    """A page of a profile and its pinned keys, each from its own grid, as the panel with grid `panel` shows them."""
+    return place_page(profile['pages'][page], grid_of_page(profile, page), profile.get('pinned', []),
+                      grid_of_pinned(profile), panel, deep)
+
+
+def uses_other_grids(config: dict) -> bool:
+    """Whether any page or pinned list is stamped with a grid other than 6 x 3 (profiles.json then needs version 3)."""
+    for profile in (config.get('profiles') or {}).values():
+        if not isinstance(profile, dict):
+            continue
+        stamps = list((profile.get('grids') or {}).values()) + [profile.get('pinned_grid')]
+        if any(stamp is not None and stamp != DEFAULT_STAMP for stamp in stamps):
+            return True
+    return False
+
+
+def drop_default_stamps(config: dict) -> None:
+    """Remove 6 x 3 stamps, which say nothing a missing stamp does not, so a 6 x 3 file stays readable by older Tessera."""
+    for profile in (config.get('profiles') or {}).values():
+        if not isinstance(profile, dict):
+            continue
+        grids = profile.get('grids')
+        if isinstance(grids, dict):
+            for page in [page for page, stamp in grids.items() if stamp == DEFAULT_STAMP]:
+                del grids[page]
+            if not grids:
+                del profile['grids']
+        if profile.get('pinned_grid') == DEFAULT_STAMP:
+            del profile['pinned_grid']
+
+
+def key_at(buttons: list, grid: Grid, row: int, col: int):
+    """The key of `buttons` (made on `grid`) whose first slot is at (row, col), or None."""
+    if not (0 <= row < grid.rows and 0 <= col < grid.cols):
+        return None
+    slot = slot_at(row, col, grid)
+    return next((button for button in buttons if button.get('id') == slot), None)
+
+
+def rename_page_stamp(profile: dict, old: str, new: str) -> None:
+    """A renamed page takes its grid along."""
+    grids = profile.get('grids')
+    if isinstance(grids, dict) and old in grids:
+        profile['grids'] = {(new if page == old else page): value for page, value in grids.items()}
+
+
+def drop_page_stamp(profile: dict, page: str) -> None:
+    """A deleted page takes its grid along."""
+    grids = profile.get('grids')
+    if isinstance(grids, dict) and page in grids:
+        del grids[page]
+        if not grids:
+            del profile['grids']
+
+
+def stamp_new_page(profile: dict, page: str, grid: Grid) -> None:
+    """A new page is made on `grid` (the panel's, or the last panel's): stamped unless that is 6 x 3."""
+    if grid != DEFAULT:
+        profile.setdefault('grids', {})[page] = stamp(grid)
+
+
+LAST_GRID_FILE = 'deck-grid.local.json'
+
+
+def load_last_grid(path) -> Grid:
+    """The grid of the last panel seen, kept beside profiles.json; 6 x 3 on a fresh install or an unreadable file."""
+    try:
+        with open(path, encoding='utf-8') as handle:
+            return parse_grid(json.load(handle)['grid'])
+    except (OSError, ValueError, TypeError, KeyError):
+        return DEFAULT
+
+
+def save_last_grid(path, grid: Grid) -> None:
+    """Remember the panel grid for the editor, the CLI and new pages while no panel is connected."""
+    if load_last_grid(path) == grid:
+        return
+    temporary = f'{path}.tmp'
+    try:
+        with open(temporary, 'w', encoding='utf-8') as handle:
+            json.dump({'grid': stamp(grid)}, handle)
+        os.replace(temporary, path)
+    except OSError:
+        pass
