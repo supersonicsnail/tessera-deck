@@ -17,9 +17,11 @@
 #include "ui/ui.h"
 #include "ui/ui_palette.h"
 #include "ui/icon_pack.h"
+extern const lv_font_t fq_font_montserrat_60;
+extern const lv_font_t fq_font_dejavu_16,fq_font_dejavu_20,fq_font_dejavu_bold_20,fq_font_dejavu_bold_24,fq_font_dejavu_bold_28,fq_font_dejavu_bold_34;
 
 static uint32_t tick=10000;static std::vector<uint8_t> pixels;static unsigned flushes=0;
-/* The screen (TESSERA_SCREEN=800x480, default 1024x600) and the panel's layout from the same formulas as ui.cpp:
+/* The screen (TESSERA_SCREEN=800x480 or 1280x800, default 1024x600) and the panel's layout from the same formulas as ui.cpp:
  * lengths drawn for 1024 x 600 and scaled by sc(). */
 static int width=1024,height=600;static float scale=1;
 static int sc(int v){return static_cast<int>(std::lround(v*scale));}
@@ -424,8 +426,9 @@ static void test_status_screen(){
  {"name":"VRAM","value":"14","unit":"%","p":14,"color":"#B388FF"},{"name":"Network","value":"244","unit":"KB/s","p":20,"color":"#A3B2BC"}]})"));
     ui_show_view(3);updates();assert(visible("CPU load")&&visible("Disk is high")&&visible("244")&&visible("KB/s"));
     capture("status.ppm");
-    /* A value that fits keeps the big font (40 px on a small screen, as ui_init picks it); a long one steps down. */
-    const lv_font_t* big=scale<.9f?&lv_font_montserrat_40:&lv_font_montserrat_48;
+    /* A value that fits keeps the big font (40 px on a small screen and 60 px on a large one, as ui_init picks it); a long
+       one steps down. */
+    const lv_font_t* big=scale<.9f?&lv_font_montserrat_40:scale>1.1f?&fq_font_montserrat_60:&lv_font_montserrat_48;
     auto font_of=[](const char* value){auto* text=find(lv_screen_active(),value);assert(text);return lv_obj_get_style_text_font(text,LV_PART_MAIN);};
     assert(font_of("244")==big);
     /* The longest values host/cockpit.py really sends fit their card with the unit beside them. */
@@ -776,11 +779,34 @@ static void test_grid_switch(){
     const deck_grid_t only_six[]={six};deck_model_offer_grids(only_six,1);assert(!deck_model_set_grid(seven));
     assert(deck_model_replace_buttons(saved,saved_count));updates();
 }
+static void test_screen_type(){
+    /* The 10.1" 1280 x 800 screen: the cockpit a quarter larger with its type one size up; 7 x 4 keys there are about the
+       size of 6 x 3 keys on 1024 x 600 (138 x 160) and are drawn like them, larger 6 x 3 keys get the larger type. */
+    deck_button_t saved[DECK_MAX_BUTTONS]{};int saved_count=0;saved_buttons(saved,&saved_count);
+    const deck_grid_t six{6,3},seven{7,4},offered[]={six,seven};deck_model_offer_grids(offered,2);
+    ui_show_view(0);updates();
+    auto font_of=[](const char* text){auto* found=find(lv_screen_active(),text);assert(found);return lv_obj_get_style_text_font(found,LV_PART_MAIN);};
+    const bool large=scale>1.1f;
+    deck_button_t keys[DECK_MAX_BUTTONS]{};int n=0;
+    assert(deck_model_buttons_from_json(R"({"buttons":[{"id":1,"label":"Plain"},{"id":2,"label":"Wide","sub":"second line","span":2}]})",keys,DECK_MAX_BUTTONS,&n)&&deck_model_replace_buttons(keys,n));
+    deck_model_set_context("main","type",false);updates();
+    assert(font_of("Type")==(large?&fq_font_dejavu_bold_34:scale<.9f?&fq_font_dejavu_bold_24:&fq_font_dejavu_bold_28));  /* the page heading */
+    assert(font_of("Plain")==(large?&fq_font_dejavu_20:&fq_font_dejavu_16));  /* 6 x 3: 172 x 217 keys on 1280 x 800 */
+    assert(deck_model_set_grid(seven));updates();
+    auto* tile=lv_obj_get_parent(find(lv_screen_active(),"Plain"));
+    if(large){
+        assert(lv_obj_get_width(tile)>=140&&lv_obj_get_width(tile)<=150&&lv_obj_get_height(tile)>=155&&lv_obj_get_height(tile)<=165);
+        capture("keys-7x4-type.ppm");
+    }
+    assert(font_of("Plain")==&fq_font_dejavu_16&&font_of("Wide")==(scale<.9f?&fq_font_dejavu_bold_20:&fq_font_dejavu_bold_24));  /* as on 1024 x 600 */
+    assert(deck_model_set_grid(six));const deck_grid_t only_six[]={six};deck_model_offer_grids(only_six,1);
+    assert(deck_model_replace_buttons(saved,saved_count));updates();
+}
 int main(int argc,char** argv){
     output=argc>1?argv[1]:".";std::filesystem::create_directories(output);
-    alignas(64)static uint32_t buffer[1024*600];
+    alignas(64)static uint32_t buffer[1280*800];
     if(const char* size=getenv("TESSERA_SCREEN"))
-        if(sscanf(size,"%dx%d",&width,&height)!=2||width<320||height<240||width*height>1024*600){fprintf(stderr,"TESSERA_SCREEN must be WxH, at most 1024x600 pixels\n");return 2;}
+        if(sscanf(size,"%dx%d",&width,&height)!=2||width<320||height<240||width*height>1280*800){fprintf(stderr,"TESSERA_SCREEN must be WxH, at most 1280x800 pixels\n");return 2;}
     set_layout();
     lv_init();lv_tick_set_cb(millis);pixels.resize(static_cast<size_t>(width)*height*3);auto* display=lv_display_create(width,height);
     lv_display_set_color_format(display,LV_COLOR_FORMAT_XRGB8888);
@@ -802,7 +828,7 @@ int main(int argc,char** argv){
      {"tap after a layout swap",test_tap_after_layout_swap},{"image fills its key",test_image_fills_its_key},
      {"ambient clock",test_ambient_clock},{"icon pack",test_icon_pack},{"boot screen",test_boot_screen},{"notice banner",test_notice_banner},
      {"touch across a screen change",test_touch_across_screen_change},
-     {"grid cases",test_grid_cases},{"layout grid",test_layout_grid},{"grid switch",test_grid_switch}};
+     {"grid cases",test_grid_cases},{"layout grid",test_layout_grid},{"grid switch",test_grid_switch},{"screen type",test_screen_type}};
     for(const auto& test:tests){printf("- %s\n",test.name);fflush(stdout);test.run();}
     capture("deck.ppm");puts("Standalone Deck model, context and render checks passed.");
 }

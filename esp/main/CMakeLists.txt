@@ -21,6 +21,13 @@ idf_component_register(
         "ui/fonts/fq_dejavu_bold_24.c"
         "ui/fonts/fq_dejavu_bold_28.c"
         "ui/fonts/fq_dejavu_bold_40.c"
+        # One size up, for CONFIG_TESSERA_LARGE_SCREEN; the linker drops them from every other board's firmware.
+        "ui/fonts/fq_dejavu_30.c"
+        "ui/fonts/fq_dejavu_34.c"
+        "ui/fonts/fq_dejavu_bold_30.c"
+        "ui/fonts/fq_dejavu_bold_34.c"
+        "ui/fonts/fq_dejavu_bold_50.c"
+        "ui/fonts/fq_montserrat_60.c"
     INCLUDE_DIRS
         "."
         "ui"

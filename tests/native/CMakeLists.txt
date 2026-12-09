@@ -5,7 +5,8 @@ set(CMAKE_C_STANDARD 11)
 get_filename_component(ROOT "../../esp" ABSOLUTE)
 set(LVGL "${ROOT}/managed_components/lvgl__lvgl")
 # The native builds play a board that offers 7 x 4 and 8 x 4 too (room for 32 keys); every grid is tested on it.
-add_compile_definitions(TESSERA_GRID_CHOICE=1 GRID_CASES="${CMAKE_CURRENT_SOURCE_DIR}/../fixtures/grid_cases.json")
+# They link the larger type too, so a 1280 x 800 run (TESSERA_SCREEN=1280x800) draws what a large screen shows.
+add_compile_definitions(TESSERA_GRID_CHOICE=1 TESSERA_LARGE_SCREEN=1 GRID_CASES="${CMAKE_CURRENT_SOURCE_DIR}/../fixtures/grid_cases.json")
 if(NOT EXISTS "${LVGL}/src")
   message(FATAL_ERROR "esp/managed_components/ is missing. Build the firmware once (cd esp, idf.py -B build/idf6 build) so ESP-IDF downloads LVGL and cJSON.")
 endif()
@@ -18,7 +19,9 @@ add_executable(test_ui test_ui.cpp "${ROOT}/main/deck_model.c" "${ROOT}/main/dec
   "${ROOT}/main/ui/fonts/deck_lucide_60.c" "${ROOT}/main/ui/fonts/fq_dejavu_16.c"
   "${ROOT}/main/ui/fonts/fq_dejavu_20.c" "${ROOT}/main/ui/fonts/fq_dejavu_24.c"
   "${ROOT}/main/ui/fonts/fq_dejavu_28.c" "${ROOT}/main/ui/fonts/fq_dejavu_bold_20.c"
-  "${ROOT}/main/ui/fonts/fq_dejavu_bold_24.c" "${ROOT}/main/ui/fonts/fq_dejavu_bold_28.c" "${ROOT}/main/ui/fonts/fq_dejavu_bold_40.c")
+  "${ROOT}/main/ui/fonts/fq_dejavu_bold_24.c" "${ROOT}/main/ui/fonts/fq_dejavu_bold_28.c" "${ROOT}/main/ui/fonts/fq_dejavu_bold_40.c"
+  "${ROOT}/main/ui/fonts/fq_dejavu_30.c" "${ROOT}/main/ui/fonts/fq_dejavu_34.c" "${ROOT}/main/ui/fonts/fq_dejavu_bold_30.c"
+  "${ROOT}/main/ui/fonts/fq_dejavu_bold_34.c" "${ROOT}/main/ui/fonts/fq_dejavu_bold_50.c" "${ROOT}/main/ui/fonts/fq_montserrat_60.c")
 target_include_directories(test_ui PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${ROOT}/main"
   "${ROOT}/managed_components/espressif__cjson/cJSON")
 target_link_libraries(test_ui PRIVATE lvgl_native)

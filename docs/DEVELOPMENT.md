@@ -152,13 +152,15 @@ cmake --build build/native
 build\native\test_ui.exe build\previews
 ```
 
-`test_ui` asserts on the model and the UI: image cache limits, key colors, the ambient screen, hold events, the rail, the agents, mixer and status screens, wide keys and text contrast. It writes 1024 x 600 frames as `.ppm` files to the folder you give. Set `TESSERA_SCREEN=800x480` to run it on the small layout of the 800 x 480 boards; CI runs both sizes.
+`test_ui` asserts on the model and the UI: image cache limits, key colors, the ambient screen, hold events, the rail, the agents, mixer and status screens, wide keys and text contrast. It writes 1024 x 600 frames as `.ppm` files to the folder you give. Set `TESSERA_SCREEN=800x480` to run it on the small layout of the 800 x 480 boards, or `TESSERA_SCREEN=1280x800` for the large layout of a 10.1" 1280 x 800 screen; CI runs all three sizes.
+
+The UI is drawn for 1024 x 600 and `ui_init` scales every length to the screen. On 800 x 480 the text is one size down. On 1280 x 800 and up, a board that sets `CONFIG_TESSERA_LARGE_SCREEN` gets text one size up (DejaVu 30 and 34, bold 30, 34 and 50, Montserrat 60 for the status values, all in `esp/main/ui/fonts`); every other board's firmware leaves those fonts out. Inside a key, lengths and type follow the key's own size: 7 x 4 keys on 1280 x 800 are about 145 x 159 px, the size of 6 x 3 keys on 1024 x 600 (138 x 160), and are drawn like them. The native build always links the large fonts.
 
 One Python tool builds on the native build:
 
 | Tool | What it does | Command |
 |---|---|---|
-| `tools/render_screens.py` | Draws every page of every profile with the real UI as PNG files, plus `all-screens.png`. It only reads the profile file and sends nothing to the panel. | `host\.venv\Scripts\python.exe tools\render_screens.py host\profiles.json build\screens build\native\render_screens.exe` |
+| `tools/render_screens.py` | Draws every page of every profile with the real UI as PNG files, plus `all-screens.png`. It only reads the profile file and sends nothing to the panel. `TESSERA_SCREEN=1280x800` draws another screen size and `TESSERA_GRID=7x4` another key grid, with the pages converted as the host converts them. | `host\.venv\Scripts\python.exe tools\render_screens.py host\profiles.json build\screens build\native\render_screens.exe` |
 
 It uses the folders in the command above when you leave the arguments out (`host/profiles.json` is the profile default).
 
@@ -178,7 +180,7 @@ host\.venv\Scripts\python.exe tests\cache_bench.py --exe build\native\cache_benc
 host\.venv\Scripts\python.exe tests\cache_bench.py --exe build\native\cache_bench.exe --old-firmware
 ```
 
-`--json` prints the numbers of every switch and live update. `--check` exits with 1 when a key is still blank after a switch, the host's record of the panel's images differs from the panel's cache, the host reports an error, or no switch was measured because every tap was dropped. CI runs it that way with and without `--old-firmware`. `--help` lists the options for pages, shared icons, live keys, frames, timing and link rate.
+`--json` prints the numbers of every switch and live update. `--check` exits with 1 when a key is still blank after a switch, the host's record of the panel's images differs from the panel's cache, the host reports an error, or no switch was measured because every tap was dropped. CI runs it that way with and without `--old-firmware`, with `--grid 7x4`, and with `--grid 7x4 --screen 1280x800` (a panel with that screen). `--help` lists the options for pages, shared icons, live keys, frames, timing and link rate.
 
 Runs on the development PC (Release build) gave:
 
@@ -207,7 +209,7 @@ GitHub Actions runs these on every pull request and every push to main:
 | `ci.yml`, host-lock | The tests in a clean venv installed from `host/requirements.lock`, on Windows with Python 3.11 and 3.14 |
 | `ci.yml`, host-lock-linux | A clean venv installed from `host/requirements.lock` on Linux (Python 3.12), then an import of every package the first start checks for, under Xvfb |
 | `ci.yml`, firmware-analysis | `cppcheck` on the firmware sources |
-| `ci.yml`, firmware | Firmware build in the ESP-IDF 6.1 container, packaging, native LVGL tests at 1024 x 600 and 800 x 480, and the image cache benchmark with `--check`, with and without `--old-firmware` |
+| `ci.yml`, firmware | Firmware build in the ESP-IDF 6.1 container, packaging, native LVGL tests at 1024 x 600, 800 x 480 and 1280 x 800, and the image cache benchmark with `--check`, with and without `--old-firmware`, on 7 x 4 and on 1280 x 800 |
 | `ci.yml`, firmware-boards | Firmware build and packaging for the CrowPanel and the four S3 boards, each with its board file |
 | `editor-smoke.yml` | The editor smoke test, when `host/**` or the smoke test changes |
 | `audit.yml` | `pip-audit` on the versions in `host/requirements.lock`, once on Windows and once on Linux, because each skips the packages marked for the other system. It runs when `host/requirements*` changes and every Monday |

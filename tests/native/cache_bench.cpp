@@ -10,8 +10,11 @@
 // the host paces image lines as it does for firmware without them.
 // TESSERA_GRID=7x4 (or 8x4, 6x3) plays a board that offers 6x3, 7x4 and 8x4 and starts on that grid: get_info reports
 // protocol 5 with cols, rows and grids, AD_GRID switches, and a layout for another grid is answered AD_CFG_END GRID.
+// TESSERA_SCREEN=1280x800 (or 800x480) plays a panel with that screen (default 1024x600).
 #include <lvgl.h>
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -27,6 +30,7 @@
 #include "ui/ui.h"
 
 static uint32_t tick = 10000;
+static int width = 1024, height = 600;
 uint32_t millis() { return tick; }
 extern "C" int64_t esp_timer_get_time() { return static_cast<int64_t>(tick) * 1000; }
 extern "C" const char* time_service_time_text() { return "14:32"; }
@@ -128,10 +132,13 @@ static void draw() {
 }
 
 static void tap(int id) {
-    // The key's slot centre, from the formulas of build_keys in ui.cpp at 1024 x 600.
+    // The key's slot centre, from the formulas of ui_init and build_keys in ui.cpp: lengths drawn for 1024 x 600, scaled.
     const deck_grid_t grid = deck_model_grid();
-    const int key_w = (888 - (grid.cols - 1) * 12) / grid.cols, key_h = (506 - (grid.rows - 1) * 12) / grid.rows;
-    touch_at = {110 + ((id - 1) % grid.cols) * (key_w + 12) + key_w / 2, 72 + ((id - 1) / grid.cols) * (key_h + 12) + key_h / 2};
+    const float scale = std::min(width / 1024.f, height / 600.f);
+    auto sc = [scale](int v) { return static_cast<int>(std::lround(v * scale)); };
+    const int left = sc(84) + sc(26), top = sc(22) + sc(50), gap = sc(12), content_w = width - sc(84) - 2 * sc(26);
+    const int key_w = (content_w - (grid.cols - 1) * gap) / grid.cols, key_h = (height - 2 * sc(22) - sc(50) - (grid.rows - 1) * gap) / grid.rows;
+    touch_at = {left + ((id - 1) % grid.cols) * (key_w + gap) + key_w / 2, top + ((id - 1) / grid.cols) * (key_h + gap) + key_h / 2};
     touching = true;
     for (int i = 0; i < 6; ++i) step();
     touching = false;
@@ -142,12 +149,18 @@ static void tap(int id) {
 
 int main(int argc, char** argv) {
     const bool old_firmware = argc > 1 && !strcmp(argv[1], "--old-firmware");
+    if (const char* size = getenv("TESSERA_SCREEN")) {
+        if (sscanf(size, "%dx%d", &width, &height) != 2 || width < 320 || height < 240 || width * height > 1280 * 800) {
+            fprintf(stderr, "TESSERA_SCREEN must be WxH, at most 1280x800 pixels\n");
+            return 2;
+        }
+    }
     lv_init();
     lv_tick_set_cb(millis);
-    auto* display = lv_display_create(1024, 600);
+    auto* display = lv_display_create(width, height);
     lv_display_set_color_format(display, LV_COLOR_FORMAT_XRGB8888);
-    alignas(64) static uint32_t buffer[1024 * 600];
-    lv_display_set_buffers(display, buffer, nullptr, sizeof(buffer), LV_DISPLAY_RENDER_MODE_FULL);
+    alignas(64) static uint32_t buffer[1280 * 800];
+    lv_display_set_buffers(display, buffer, nullptr, static_cast<uint32_t>(width * height * 4), LV_DISPLAY_RENDER_MODE_FULL);
     lv_display_set_flush_cb(display, flush);
     lv_tick_inc(tick);
     deck_model_init();
