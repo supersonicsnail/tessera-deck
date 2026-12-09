@@ -1,7 +1,8 @@
 /*
  * Tessera board support: Waveshare ESP32-P4-WIFI6-DB + Waveshare 10.1-DSI-TOUCH-A (docs/WS10.md).
  *
- * Screen: JD9365 over 2-lane MIPI DSI at 1500 Mbit/s per lane, 800 x 1280 at 60 Hz, turned to 1280 x 800 by the PPA.
+ * Screen: JD9365 over 2-lane MIPI DSI at 1500 Mbit/s per lane, 800 x 1280 at 60 Hz, turned to 1280 x 800 by the PPA
+ *         into two frame buffers that swap at the end of a scan (frame_pipe.c).
  * Touch: GT9271 (GT911 driver) at I2C 0x5D or 0x14, polled; the 22-pin DSI connector has no INT or RESET line.
  * Backlight: the screen's MCU at I2C 0x45, register 0x96, 0 to 255.
  * I2C: port 1 on GPIO7 (SDA) / GPIO8 (SCL), shared by touch, backlight and the panel driver's power sequence.
@@ -26,8 +27,7 @@ extern "C" {
 
 typedef struct {
     lvgl_port_cfg_t lvgl_port_cfg;  /* LVGL task, stack and timer */
-    uint32_t buffer_size;           /* pixels in each LVGL draw buffer */
-    bool double_buffer;             /* two draw buffers: LVGL draws the next while the last one is sent */
+    uint32_t buffer_size;           /* pixels in each of the two LVGL draw buffers: a whole number of 1280-pixel lines */
     struct {
         unsigned int buff_dma: 1;    /* draw buffers in DMA-capable memory */
         unsigned int buff_spiram: 1; /* draw buffers in PSRAM */

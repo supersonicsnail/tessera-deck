@@ -1,4 +1,5 @@
 #pragma once
+#include <stdbool.h>
 #include <stdint.h>
 #include "esp_lcd_types.h"
 #include "esp_lcd_panel_io.h"
@@ -22,9 +23,22 @@ typedef struct {
     esp_lcd_video_timing_t video_timing;
     struct { uint32_t use_dma2d: 1; uint32_t disable_lp: 1; } flags;
 } esp_lcd_dpi_panel_config_t;
+typedef struct { int unused; } esp_lcd_dpi_panel_event_data_t;
+typedef bool (*esp_lcd_dpi_panel_general_cb_t)(esp_lcd_panel_handle_t panel, esp_lcd_dpi_panel_event_data_t *edata,
+                                               void *user_ctx);
+typedef esp_lcd_dpi_panel_general_cb_t esp_lcd_dpi_panel_color_trans_done_cb_t;
+typedef esp_lcd_dpi_panel_general_cb_t esp_lcd_dpi_panel_frame_buf_complete_cb_t;
+typedef struct {
+    esp_lcd_dpi_panel_color_trans_done_cb_t on_color_trans_done;
+    esp_lcd_dpi_panel_general_cb_t on_vsync;
+    esp_lcd_dpi_panel_frame_buf_complete_cb_t on_frame_buf_complete;
+} esp_lcd_dpi_panel_event_callbacks_t;
 #ifdef __cplusplus
 extern "C" {
 #endif
+esp_err_t esp_lcd_dpi_panel_get_frame_buffer(esp_lcd_panel_handle_t dpi_panel, uint32_t fb_num, void **fb0, ...);
+esp_err_t esp_lcd_dpi_panel_register_event_callbacks(esp_lcd_panel_handle_t panel,
+                                                     const esp_lcd_dpi_panel_event_callbacks_t *cbs, void *user_ctx);
 esp_err_t esp_lcd_new_dsi_bus(const esp_lcd_dsi_bus_config_t *config, esp_lcd_dsi_bus_handle_t *ret);
 esp_err_t esp_lcd_del_dsi_bus(esp_lcd_dsi_bus_handle_t bus);
 esp_err_t esp_lcd_new_panel_io_dbi(esp_lcd_dsi_bus_handle_t bus, const esp_lcd_dbi_io_config_t *config,

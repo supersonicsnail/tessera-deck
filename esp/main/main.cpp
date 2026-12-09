@@ -847,10 +847,9 @@ extern "C" void app_main(void)
     cfg.lvgl_port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
     // The PPA and the panel's DMA share DW-GDMA's private interrupt group: keep LVGL on core 0 with them.
     cfg.lvgl_port_cfg.task_affinity = 0;
-    /* Two 240-line draw buffers of the landscape screen (600 KB each) and the PPA's output buffer, all in PSRAM: LVGL
-     * draws the next stripe while the PPA turns the last one onto the panel. */
+    /* Two 240-line draw buffers of the landscape screen (600 KB each) in PSRAM: LVGL draws the next stripe while the PPA
+     * turns the last one into the back frame buffer. */
     cfg.buffer_size = BSP_SCREEN_W * 240;
-    cfg.double_buffer = true;
     cfg.flags.buff_dma = false;
     cfg.flags.buff_spiram = true;
     cfg.lvgl_port_cfg.task_stack = 65536;

@@ -372,11 +372,41 @@ std::vector<SimTaskStack> sim_task_stacks() {
     return out;
 }
 
-// FreeRTOS mutexes. Timeouts count in panel time.
-struct sim_mutex { std::recursive_timed_mutex m; bool recursive = false; };
+// FreeRTOS mutexes and binary semaphores. Timeouts count in panel time.
+struct sim_mutex {
+    std::recursive_timed_mutex m;
+    bool recursive = false;
+    bool binary = false;  // a binary semaphore: `given` under `lock`, waited for on `changed`
+    bool given = false;
+    std::mutex lock;
+    std::condition_variable changed;
+};
 extern "C" SemaphoreHandle_t xSemaphoreCreateMutex(void) { return new sim_mutex; }
 extern "C" SemaphoreHandle_t xSemaphoreCreateRecursiveMutex(void) { auto *m = new sim_mutex; m->recursive = true; return m; }
+extern "C" SemaphoreHandle_t xSemaphoreCreateBinary(void) { auto *m = new sim_mutex; m->binary = true; return m; }
+static BaseType_t give_binary(SemaphoreHandle_t sem) {
+    std::lock_guard<std::mutex> hold(sem->lock);
+    if (sem->given) return pdFALSE;
+    sem->given = true;
+    sem->changed.notify_all();
+    return pdTRUE;
+}
+static BaseType_t take_binary(SemaphoreHandle_t sem, TickType_t ticks) {
+    const bool forever = ticks == portMAX_DELAY;
+    const int64_t until = forever ? 0 : sim_now_us() + static_cast<int64_t>(ticks) * 1000000 / CONFIG_FREERTOS_HZ;
+    std::unique_lock<std::mutex> hold(sem->lock);
+    for (;;) {
+        if (sem->given) { sem->given = false; return pdTRUE; }
+        if (!forever && sim_now_us() >= until) return pdFALSE;
+        sem->changed.wait_for(hold, std::chrono::milliseconds(1));  // panel time may run fast, slow or frozen
+    }
+}
+extern "C" BaseType_t xSemaphoreGiveFromISR(SemaphoreHandle_t sem, BaseType_t *woken) {
+    if (woken) *woken = pdFALSE;
+    return give_binary(sem);
+}
 static BaseType_t take(SemaphoreHandle_t mutex, TickType_t ticks) {
+    if (mutex->binary) return take_binary(mutex, ticks);
     if (ticks == portMAX_DELAY) { mutex->m.lock(); return pdTRUE; }
     const int64_t until = sim_now_us() + static_cast<int64_t>(ticks) * 1000000 / CONFIG_FREERTOS_HZ;
     do {
@@ -385,7 +415,11 @@ static BaseType_t take(SemaphoreHandle_t mutex, TickType_t ticks) {
     return pdFALSE;
 }
 extern "C" BaseType_t xSemaphoreTake(SemaphoreHandle_t mutex, TickType_t ticks) { return take(mutex, ticks); }
-extern "C" BaseType_t xSemaphoreGive(SemaphoreHandle_t mutex) { mutex->m.unlock(); return pdTRUE; }
+extern "C" BaseType_t xSemaphoreGive(SemaphoreHandle_t mutex) {
+    if (mutex->binary) return give_binary(mutex);
+    mutex->m.unlock();
+    return pdTRUE;
+}
 extern "C" BaseType_t xSemaphoreTakeRecursive(SemaphoreHandle_t mutex, TickType_t ticks) { return take(mutex, ticks); }
 extern "C" BaseType_t xSemaphoreGiveRecursive(SemaphoreHandle_t mutex) { mutex->m.unlock(); return pdTRUE; }
 

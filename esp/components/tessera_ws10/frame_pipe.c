@@ -1,0 +1,330 @@
+/*
+ * The way a frame gets from LVGL to the glass (docs/WS10.md, "Frame pipeline").
+ *
+ * The panel scans out 800 x 1280 portrait; the UI is 1280 x 800 landscape. LVGL draws changed areas in landscape
+ * stripes into two draw buffers. Each stripe is turned by the PPA straight into the BACK frame buffer, while LVGL draws
+ * the next stripe into the other draw buffer. After the frame's last stripe the back buffer becomes the front one at the
+ * end of the panel's current scan, so the glass only ever shows whole frames: no tearing, and no page that appears
+ * stripe by stripe.
+ *
+ * The two frame buffers take turns, so the back one holds the frame before last. Before the first stripe of a frame
+ * is written, the areas the last frame changed are copied from the front buffer, unless this frame redraws them anyway.
+ *
+ * Nothing here waits for the panel unless it must: the swap is requested at the end of a frame and only the next
+ * frame, which needs the old front buffer back, waits for the scan to finish (at most one refresh, 16.7 ms at 60 Hz).
+ */
+#include "frame_pipe.h"
+
+#include <string.h>
+#include "esp_attr.h"
+#include "esp_heap_caps.h"
+#include "esp_timer.h"
+#include "esp_check.h"
+#include "esp_log.h"
+#include "esp_lcd_mipi_dsi.h"
+#include "esp_lcd_panel_ops.h"
+#include "driver/ppa.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "lvgl_private.h"  /* the display's list of invalidated areas, read at the start of each frame */
+
+static const char *TAG = "frame";
+
+#define MAX_AREAS LV_INV_BUF_SIZE
+/* A turned stripe should take well under a millisecond, a scan 16.7 ms. These only stop a stuck PPA or panel from
+ * freezing the UI for good. */
+#define PPA_TIMEOUT_MS   100
+#define SCAN_TIMEOUT_MS  100
+
+typedef struct {
+    lv_display_t *display;
+    esp_lcd_panel_handle_t panel;
+    ppa_client_handle_t ppa;
+    uint16_t *fb[2];
+    size_t fb_bytes;
+    int32_t fb_w, fb_h;         /* the panel's own (portrait) size */
+    int back;                   /* index of the frame buffer being drawn */
+    SemaphoreHandle_t stripe_done;   /* given by the PPA when a stripe is in the back buffer */
+    SemaphoreHandle_t scan_done;     /* given at the end of the scan that follows a swap */
+    volatile bool swap_pending;      /* a swap was requested and the old front buffer may still be on the glass */
+    bool in_frame;                   /* a stripe of the current frame has already been flushed */
+    lv_area_t changed[MAX_AREAS];    /* panel areas the frame on the glass changed; the back buffer lacks them */
+    int changed_n;                   /* -1: the whole screen */
+    lv_area_t drawing[MAX_AREAS];    /* panel areas the frame being drawn covers */
+    int drawing_n;
+    frame_pipe_stats_t stats;
+} pipe_t;
+
+static pipe_t s_pipe;
+
+/* ------------------------------------------------------------------------------------------------- interrupts */
+
+static IRAM_ATTR bool on_stripe_done(ppa_client_handle_t client, ppa_event_data_t *event, void *user)
+{
+    (void)client;
+    (void)event;
+    pipe_t *pipe = (pipe_t *)user;
+    if (!pipe) {
+        return false;  /* a blocking operation: its caller already knows it is done */
+    }
+    BaseType_t woken = pdFALSE;
+    xSemaphoreGiveFromISR(pipe->stripe_done, &woken);
+    return woken == pdTRUE;
+}
+
+/* Called at the end of every scan, after the DMA has been pointed at the frame buffer to show next. */
+static IRAM_ATTR bool on_scan_done(esp_lcd_panel_handle_t panel, esp_lcd_dpi_panel_event_data_t *event, void *user)
+{
+    (void)panel;
+    (void)event;
+    pipe_t *pipe = (pipe_t *)user;
+    if (!pipe->swap_pending) {
+        return false;
+    }
+    pipe->swap_pending = false;
+    BaseType_t woken = pdFALSE;
+    xSemaphoreGiveFromISR(pipe->scan_done, &woken);
+    return woken == pdTRUE;
+}
+
+/* --------------------------------------------------------------------------------------------------- helpers */
+
+static bool covers(const lv_area_t *outer, const lv_area_t *inner)
+{
+    return inner->x1 >= outer->x1 && inner->y1 >= outer->y1 && inner->x2 <= outer->x2 && inner->y2 <= outer->y2;
+}
+
+/* Copy one panel area from the front buffer into the back buffer with the PPA (no turn). */
+static void copy_from_front(pipe_t *pipe, const lv_area_t *area)
+{
+    const ppa_srm_oper_config_t op = {
+        .in = {
+            .buffer = pipe->fb[!pipe->back],
+            .pic_w = (uint32_t)pipe->fb_w,
+            .pic_h = (uint32_t)pipe->fb_h,
+            .block_w = (uint32_t)lv_area_get_width(area),
+            .block_h = (uint32_t)lv_area_get_height(area),
+            .block_offset_x = (uint32_t)area->x1,
+            .block_offset_y = (uint32_t)area->y1,
+            .srm_cm = PPA_SRM_COLOR_MODE_RGB565,
+        },
+        .out = {
+            .buffer = pipe->fb[pipe->back],
+            .buffer_size = (uint32_t)pipe->fb_bytes,
+            .pic_w = (uint32_t)pipe->fb_w,
+            .pic_h = (uint32_t)pipe->fb_h,
+            .block_offset_x = (uint32_t)area->x1,
+            .block_offset_y = (uint32_t)area->y1,
+            .srm_cm = PPA_SRM_COLOR_MODE_RGB565,
+        },
+        .rotation_angle = PPA_SRM_ROTATION_ANGLE_0,
+        .scale_x = 1.0f,
+        .scale_y = 1.0f,
+        .mode = PPA_TRANS_MODE_BLOCKING,
+        .user_data = NULL,
+    };
+    if (ppa_do_scale_rotate_mirror(pipe->ppa, &op) != ESP_OK) {
+        ESP_LOGW(TAG, "copy of %d,%d %dx%d failed", (int)area->x1, (int)area->y1, (int)lv_area_get_width(area),
+                 (int)lv_area_get_height(area));
+        return;
+    }
+    pipe->stats.synced_px += (uint64_t)lv_area_get_size(area);
+}
+
+/* The first stripe of a frame: wait until the back buffer is off the glass, then bring it up to date. */
+static void begin_frame(pipe_t *pipe, lv_display_t *display)
+{
+    if (!pipe->swap_pending) {
+        xSemaphoreTake(pipe->scan_done, 0);  /* the end of scan came before this check: nothing to wait for */
+    } else {
+        const int64_t started = esp_timer_get_time();
+        if (xSemaphoreTake(pipe->scan_done, pdMS_TO_TICKS(SCAN_TIMEOUT_MS)) != pdTRUE) {
+            pipe->swap_pending = false;  /* the panel stopped: draw on rather than freeze */
+            ++pipe->stats.scan_timeouts;
+        }
+        pipe->stats.scan_wait_us += (uint64_t)(esp_timer_get_time() - started);
+    }
+
+    /* The areas this frame draws, turned to the panel's orientation. */
+    pipe->drawing_n = 0;
+    for (uint32_t i = 0; i < display->inv_p && pipe->drawing_n < MAX_AREAS; ++i) {
+        if (display->inv_area_joined[i]) {
+            continue;
+        }
+        lv_area_t area = display->inv_areas[i];
+        lv_display_rotate_area(display, &area);
+        pipe->drawing[pipe->drawing_n++] = area;
+    }
+
+    if (pipe->changed_n < 0) {
+        const lv_area_t whole = {0, 0, pipe->fb_w - 1, pipe->fb_h - 1};
+        pipe->changed[0] = whole;
+        pipe->changed_n = 1;
+    }
+    for (int i = 0; i < pipe->changed_n; ++i) {
+        bool redrawn = false;
+        for (int j = 0; j < pipe->drawing_n && !redrawn; ++j) {
+            redrawn = covers(&pipe->drawing[j], &pipe->changed[i]);
+        }
+        if (!redrawn) {
+            copy_from_front(pipe, &pipe->changed[i]);
+        }
+    }
+    pipe->changed_n = 0;
+}
+
+/* After the last stripe: show the back buffer from the next scan on. */
+static void end_frame(pipe_t *pipe)
+{
+    /* Only the rows this frame touched need a cache write-back (the PPA wrote them by DMA, so it is cheap). */
+    int32_t top = pipe->fb_h, bottom = 0;
+    for (int i = 0; i < pipe->drawing_n; ++i) {
+        top = LV_MIN(top, pipe->drawing[i].y1);
+        bottom = LV_MAX(bottom, pipe->drawing[i].y2 + 1);
+    }
+    if (bottom <= top) {
+        top = 0;
+        bottom = pipe->fb_h;
+    }
+    esp_lcd_panel_draw_bitmap(pipe->panel, 0, top, pipe->fb_w, bottom, pipe->fb[pipe->back]);
+    /* Set after the call: an end of scan between the two then costs one extra refresh of waiting, never a torn frame. */
+    pipe->swap_pending = true;
+
+    memcpy(pipe->changed, pipe->drawing, sizeof(lv_area_t) * (size_t)pipe->drawing_n);
+    pipe->changed_n = pipe->drawing_n < MAX_AREAS ? pipe->drawing_n : -1;
+    pipe->back = !pipe->back;
+    pipe->in_frame = false;
+    ++pipe->stats.frames;
+}
+
+/* ------------------------------------------------------------------------------------------------- LVGL hooks */
+
+static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
+{
+    pipe_t *pipe = &s_pipe;
+    if (!pipe->in_frame) {
+        pipe->in_frame = true;
+        begin_frame(pipe, display);
+    }
+
+    const int32_t w = lv_area_get_width(area), h = lv_area_get_height(area);
+    lv_area_t target = *area;
+    lv_display_rotate_area(display, &target);
+    const bool last = lv_display_flush_is_last(display);
+    const ppa_srm_oper_config_t op = {
+        .in = {
+            .buffer = pixels,
+            .pic_w = (uint32_t)w,
+            .pic_h = (uint32_t)h,
+            .block_w = (uint32_t)w,
+            .block_h = (uint32_t)h,
+            .srm_cm = PPA_SRM_COLOR_MODE_RGB565,
+        },
+        .out = {
+            .buffer = pipe->fb[pipe->back],
+            .buffer_size = (uint32_t)pipe->fb_bytes,
+            .pic_w = (uint32_t)pipe->fb_w,
+            .pic_h = (uint32_t)pipe->fb_h,
+            .block_offset_x = (uint32_t)target.x1,
+            .block_offset_y = (uint32_t)target.y1,
+            .srm_cm = PPA_SRM_COLOR_MODE_RGB565,
+        },
+        /* LVGL's rotation steps and the PPA's angles have the same values (esp_lvgl_port relies on this too). */
+        .rotation_angle = (ppa_srm_rotation_angle_t)lv_display_get_rotation(display),
+        .scale_x = 1.0f,
+        .scale_y = 1.0f,
+        /* The last stripe must be in place before the swap; the others finish while LVGL draws on. */
+        .mode = last ? PPA_TRANS_MODE_BLOCKING : PPA_TRANS_MODE_NON_BLOCKING,
+        .user_data = last ? NULL : pipe,
+    };
+    pipe->stats.flushed_px += (uint64_t)w * (uint64_t)h;
+    ++pipe->stats.stripes;
+    const esp_err_t err = ppa_do_scale_rotate_mirror(pipe->ppa, &op);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "stripe %dx%d at %d,%d not turned: %s", (int)w, (int)h, (int)area->x1, (int)area->y1,
+                 esp_err_to_name(err));
+        ++pipe->stats.ppa_errors;
+    }
+    if (last || err != ESP_OK) {
+        if (last) {
+            end_frame(pipe);
+        }
+        lv_display_flush_ready(display);  /* LVGL then does not call wait() for this one */
+    }
+}
+
+/* LVGL needs a draw buffer back: sleep until the PPA is done with it instead of spinning on core 0. */
+static void wait(lv_display_t *display)
+{
+    (void)display;
+    if (xSemaphoreTake(s_pipe.stripe_done, pdMS_TO_TICKS(PPA_TIMEOUT_MS)) != pdTRUE) {
+        ++s_pipe.stats.ppa_timeouts;
+    }
+}
+
+/* ----------------------------------------------------------------------------------------------------- start */
+
+esp_err_t frame_pipe_start(esp_lcd_panel_handle_t panel, int32_t panel_w, int32_t panel_h, lv_display_rotation_t rotation,
+                           uint32_t stripe_lines, uint32_t buffer_caps, lv_display_t **out)
+{
+    pipe_t *pipe = &s_pipe;
+    memset(pipe, 0, sizeof(*pipe));
+    pipe->panel = panel;
+    pipe->fb_w = panel_w;
+    pipe->fb_h = panel_h;
+    pipe->fb_bytes = (size_t)panel_w * (size_t)panel_h * sizeof(uint16_t);
+    pipe->changed_n = -1;  /* the back buffer starts out blank: the first frame brings all of it up to date */
+    pipe->back = 1;        /* the DPI driver shows the first frame buffer from the start */
+
+    void *fb0 = NULL, *fb1 = NULL;
+    ESP_RETURN_ON_ERROR(esp_lcd_dpi_panel_get_frame_buffer(panel, 2, &fb0, &fb1), TAG, "no frame buffers");
+    pipe->fb[0] = fb0;
+    pipe->fb[1] = fb1;
+
+    pipe->stripe_done = xSemaphoreCreateBinary();
+    pipe->scan_done = xSemaphoreCreateBinary();
+    ESP_RETURN_ON_FALSE(pipe->stripe_done && pipe->scan_done, ESP_ERR_NO_MEM, TAG, "no semaphores");
+
+    const ppa_client_config_t ppa_config = {
+        .oper_type = PPA_OPERATION_SRM,
+        .max_pending_trans_num = 2,  /* one stripe in flight; the spare covers its recycling */
+    };
+    ESP_RETURN_ON_ERROR(ppa_register_client(&ppa_config, &pipe->ppa), TAG, "PPA not available");
+    const ppa_event_callbacks_t ppa_callbacks = {.on_trans_done = on_stripe_done};
+    ESP_RETURN_ON_ERROR(ppa_client_register_event_callbacks(pipe->ppa, &ppa_callbacks), TAG, "PPA callback not set");
+
+    const esp_lcd_dpi_panel_event_callbacks_t panel_callbacks = {.on_frame_buf_complete = on_scan_done};
+    ESP_RETURN_ON_ERROR(esp_lcd_dpi_panel_register_event_callbacks(panel, &panel_callbacks, pipe), TAG,
+                        "panel callback not set");
+
+    /* Landscape stripes, full width. RGB565: two bytes a pixel. */
+    const int32_t screen_w = (rotation == LV_DISPLAY_ROTATION_90 || rotation == LV_DISPLAY_ROTATION_270) ? panel_h : panel_w;
+    const size_t buffer_bytes = (size_t)screen_w * stripe_lines * sizeof(uint16_t);
+    void *first = heap_caps_aligned_calloc(64, 1, buffer_bytes, buffer_caps);
+    void *second = heap_caps_aligned_calloc(64, 1, buffer_bytes, buffer_caps);
+    if (!first || !second) {
+        heap_caps_free(first);
+        heap_caps_free(second);
+        ESP_LOGW(TAG, "draw buffers not in the asked memory (caps 0x%x); using PSRAM", (unsigned)buffer_caps);
+        first = heap_caps_aligned_calloc(64, 1, buffer_bytes, MALLOC_CAP_SPIRAM);
+        second = heap_caps_aligned_calloc(64, 1, buffer_bytes, MALLOC_CAP_SPIRAM);
+        ESP_RETURN_ON_FALSE(first && second, ESP_ERR_NO_MEM, TAG, "no memory for draw buffers");
+    }
+
+    lv_display_t *display = lv_display_create(panel_w, panel_h);
+    ESP_RETURN_ON_FALSE(display, ESP_ERR_NO_MEM, TAG, "LVGL display not created");
+    lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
+    lv_display_set_buffers(display, first, second, (uint32_t)buffer_bytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_flush_cb(display, flush);
+    lv_display_set_flush_wait_cb(display, wait);
+    lv_display_set_rotation(display, rotation);
+    pipe->display = display;
+    ESP_LOGI(TAG, "two frame buffers, %u-line stripes turned by the PPA", (unsigned)stripe_lines);
+    *out = display;
+    return ESP_OK;
+}
+
+frame_pipe_stats_t frame_pipe_stats(void)
+{
+    return s_pipe.stats;
+}

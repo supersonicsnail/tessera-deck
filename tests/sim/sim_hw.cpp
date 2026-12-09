@@ -4,14 +4,18 @@
 //   0x5D (or 0x14 with SIM_TOUCH_ADDR=0x14, or none with SIM_TOUCH_ADDR=none).
 // - LDO3 for the DSI PHY, the DSI bus, its DBI command channel and the JD9365 panel. The driver's power writes to
 //   0x45 are made here, as waveshare/esp_lcd_jd9365 does them, and they need the I2C bus to be open already.
-// - esp_lvgl_port: the LVGL task (a thread with a painted stack), its recursive lock, the display with draw buffers of
-//   the size main.cpp asks for, and sw_rotate: each flushed landscape area is turned into the 800 x 1280 portrait frame
-//   buffer, as the PPA does on the board. That frame buffer is what the panel shows and what screenshots read.
+// - The DPI panel's frame buffers (800 x 1280 portrait) and its end of scan at the refresh rate: a buffer handed over
+//   with esp_lcd_panel_draw_bitmap goes on the glass at the next end of scan, which then calls on_frame_buf_complete.
+//   Screenshots read the newest buffer handed over. A write into the buffer still on the glass counts as "tear_writes".
+// - The PPA's scale-rotate-mirror: frame_pipe.c turns LVGL's landscape stripes into the back frame buffer with it, and
+//   copies areas between the frame buffers. Done at once here, with the done callback as the board's interrupt calls it.
+// - esp_lvgl_port: the LVGL task (a thread with a painted stack) and its recursive lock.
 // - The touch input reads the GT9271 model's first point in raw panel coordinates; LVGL turns it with the display.
 //
 // Every step goes into trace.jsonl, so tests can check the bring-up order and values against docs/WS10.md.
 #include <algorithm>
 #include <atomic>
+#include <cstdarg>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -23,6 +27,9 @@
 
 #include "sim.h"
 #include "sim_internal.h"
+#include "driver/ppa.h"
+#include "esp_lcd_mipi_dsi.h"
+#include "lvgl_private.h"  // the display's draw buffers, for the state answer
 #include "sdkconfig.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
@@ -106,9 +113,25 @@ struct sim_ldo { int channel, mv; };
 struct sim_dsi_bus { int lanes, mbps; };
 struct sim_lcd_io { int kind; int address; };  // kind 0: DBI over DSI, 1: I2C
 // The driver's config structs live on the caller's stack, so the panel keeps copies of what it needs.
-struct sim_lcd_panel { int32_t w, h; std::vector<uint16_t> fb; bool initialised; };
+struct sim_lcd_panel {
+    int32_t w, h;
+    int num_fbs;
+    std::vector<uint16_t> fbs[3];
+    bool initialised;
+    int shown = 0;   // the frame buffer on the glass
+    int next = -1;   // handed over, on the glass from the next end of scan
+    esp_lcd_dpi_panel_event_callbacks_t callbacks{};
+    void *callback_ctx = nullptr;
+    int fb_index(const void *p) const {  // which frame buffer `p` points into, -1 for none
+        for (int i = 0; i < num_fbs; ++i) {
+            const auto *base = reinterpret_cast<const uint8_t *>(fbs[i].data());
+            if (p >= base && p < base + fbs[i].size() * 2) return i;
+        }
+        return -1;
+    }
+};
 static sim_lcd_panel *the_panel = nullptr;
-static std::mutex fb_lock;
+static std::mutex fb_lock;  // the frame buffers and the panel's scan state
 
 extern "C" esp_err_t esp_ldo_acquire_channel(const esp_ldo_channel_config_t *config, esp_ldo_channel_handle_t *out) {
     sim_trace("ldo", "\"channel\":%d,\"mv\":%d", config->chan_id, config->voltage_mv);
@@ -186,10 +209,72 @@ extern "C" esp_err_t esp_lcd_new_panel_jd9365(esp_lcd_panel_io_handle_t io, cons
     if (!the_bus) { sim_trace("jd9365_error", "\"why\":\"I2C bus not open\""); return ESP_ERR_INVALID_STATE; }
     const uint8_t writes[][2] = {{0x95, 0x11}, {0x95, 0x17}, {0x96, 0x00}, {0x96, 0xFF}};
     for (const auto &w : writes) if (screen_mcu_write(w, 2) != ESP_OK) return ESP_FAIL;
-    auto *panel = new sim_lcd_panel{static_cast<int32_t>(t.h_size), static_cast<int32_t>(t.v_size), {}, false};
-    panel->fb.assign(static_cast<size_t>(t.h_size) * t.v_size, 0);
+    if (dpi->num_fbs < 1 || dpi->num_fbs > 3) return ESP_ERR_INVALID_ARG;
+    auto *panel = new sim_lcd_panel{static_cast<int32_t>(t.h_size), static_cast<int32_t>(t.v_size), dpi->num_fbs, {}, false};
+    for (int i = 0; i < panel->num_fbs; ++i) panel->fbs[i].assign(static_cast<size_t>(t.h_size) * t.v_size, 0);
+    const double hz = dpi->dpi_clock_freq_mhz * 1e6 / total;
     the_panel = panel;
     *ret_panel = panel;
+    // The end of each scan, in panel time.
+    std::thread([panel, hz] {
+        const int64_t period = static_cast<int64_t>(1e6 / hz);
+        for (;;) {
+            sim_sleep_us(period);
+            esp_lcd_dpi_panel_frame_buf_complete_cb_t done;
+            void *ctx;
+            {
+                std::lock_guard<std::mutex> hold(fb_lock);
+                if (the_panel != panel) return;
+                if (panel->next >= 0) { panel->shown = panel->next; panel->next = -1; }
+                done = panel->callbacks.on_frame_buf_complete;
+                ctx = panel->callback_ctx;
+            }
+            if (done) done(panel, nullptr, ctx);
+        }
+    }).detach();
+    return ESP_OK;
+}
+
+extern "C" esp_err_t esp_lcd_dpi_panel_get_frame_buffer(esp_lcd_panel_handle_t panel, uint32_t fb_num, void **fb0, ...) {
+    if (!panel || fb_num < 1 || static_cast<int>(fb_num) > panel->num_fbs) return ESP_ERR_INVALID_ARG;
+    *fb0 = panel->fbs[0].data();
+    va_list more;
+    va_start(more, fb0);
+    for (uint32_t i = 1; i < fb_num; ++i) *va_arg(more, void **) = panel->fbs[i].data();
+    va_end(more);
+    return ESP_OK;
+}
+
+extern "C" esp_err_t esp_lcd_dpi_panel_register_event_callbacks(esp_lcd_panel_handle_t panel,
+                                                                const esp_lcd_dpi_panel_event_callbacks_t *cbs, void *ctx) {
+    if (!panel || !cbs) return ESP_ERR_INVALID_ARG;
+    {
+        std::lock_guard<std::mutex> hold(fb_lock);
+        panel->callbacks = *cbs;
+        panel->callback_ctx = ctx;
+    }
+    sim_trace("dpi_callbacks", "\"frame_buf_complete\":%s,\"fbs\":%d", cbs->on_frame_buf_complete ? "true" : "false",
+              panel->num_fbs);
+    std::lock_guard<std::mutex> hold(hw_lock);
+    hw.avoid_tearing = cbs->on_frame_buf_complete && panel->num_fbs >= 2;
+    return ESP_OK;
+}
+
+// A frame buffer handed over goes on the glass at the next end of scan; any other buffer is copied into the one shown.
+extern "C" esp_err_t esp_lcd_panel_draw_bitmap(esp_lcd_panel_handle_t panel, int x1, int y1, int x2, int y2, const void *data) {
+    if (!panel || !data || x1 >= x2 || y1 >= y2 || x1 < 0 || y1 < 0 || x2 > panel->w || y2 > panel->h) return ESP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> hold(fb_lock);
+    const int index = panel->fb_index(data);
+    if (index >= 0) {
+        panel->next = index;
+        sim_count("fb_swaps", 1);
+        return ESP_OK;
+    }
+    const auto *src = static_cast<const uint16_t *>(data);
+    for (int y = y1; y < y2; ++y)
+        memcpy(&panel->fbs[panel->shown][static_cast<size_t>(y) * panel->w + x1], src + static_cast<size_t>(y - y1) * (x2 - x1),
+               static_cast<size_t>(x2 - x1) * 2);
+    sim_count("fb_copied_pixels", static_cast<int64_t>(x2 - x1) * (y2 - y1));
     return ESP_OK;
 }
 extern "C" esp_err_t esp_lcd_panel_reset(esp_lcd_panel_handle_t panel) { sim_trace("panel_reset", ""); return panel ? ESP_OK : ESP_ERR_INVALID_ARG; }
@@ -268,7 +353,6 @@ namespace {
 std::recursive_timed_mutex lvgl_mutex;
 lvgl_port_cfg_t port_cfg;
 std::atomic<bool> port_started{false};
-std::vector<uint8_t> rotate_buffer;
 
 // Frame statistics: one entry per LVGL refresh that drew something. cpu_us is the LVGL task's own CPU time; LVGL's
 // draw units run in threads of their own, so work_us (the whole process, everything else is idle while a frame
@@ -300,10 +384,31 @@ int64_t steady_us() {
 
 uint32_t tick_cb() { return static_cast<uint32_t>(sim_now_us() / 1000); }
 
+void refr_event(lv_event_t *event);
+
+// The frame statistics follow the first display the firmware creates (frame_pipe.c makes it).
+void attach_stats() {
+    static lv_display_t *attached = nullptr;
+    lv_display_t *display = lv_display_get_default();
+    if (!display || display == attached) return;
+    attached = display;
+    lv_display_add_event_cb(display, refr_event, LV_EVENT_REFR_START, nullptr);
+    lv_display_add_event_cb(display, refr_event, LV_EVENT_REFR_READY, nullptr);
+    const uint32_t px = display->buf_1 ? display->buf_1->data_size / 2 : 0;
+    sim_trace("lvgl_display", "\"hres\":%d,\"vres\":%d,\"rotation\":%d,\"buffer_px\":%u,\"double\":%d,\"partial\":%d",
+              static_cast<int>(display->hor_res), static_cast<int>(display->ver_res),
+              static_cast<int>(lv_display_get_rotation(display)) * 90, px, display->buf_2 != nullptr,
+              display->render_mode == LV_DISPLAY_RENDER_MODE_PARTIAL);
+    std::lock_guard<std::mutex> hold(hw_lock);
+    hw.double_buffer = display->buf_2 != nullptr;
+    hw.draw_buffer_px = px;
+}
+
 void lvgl_task(void *) {
     for (;;) {
         uint32_t wait_ms = 5;
         if (lvgl_mutex.try_lock_for(std::chrono::milliseconds(10))) {
+            attach_stats();
             wait_ms = lv_timer_handler();
             lvgl_mutex.unlock();
         }
@@ -335,38 +440,79 @@ void refr_event(lv_event_t *event) {
     if (changed >= 0) touch_to_frame.push_back(now - changed);
 }
 
-void flush(lv_display_t *display, const lv_area_t *area, uint8_t *px_map) {
-    const int32_t w = lv_area_get_width(area), h = lv_area_get_height(area);
-    frame_pixels += static_cast<int64_t>(w) * h;
-    ++frame_flushes;
-    sim_count("flush_pixels", static_cast<int64_t>(w) * h);
-    if (the_panel) {
-        lv_area_t target = *area;
-        const lv_display_rotation_t rotation = lv_display_get_rotation(display);
-        const uint8_t *source = px_map;
-        int32_t stride = w * 2;
-        if (rotation != LV_DISPLAY_ROTATION_0) {  // the PPA's job on the board
-            lv_display_rotate_area(display, &target);
-            const int32_t tw = lv_area_get_width(&target);
-            if (rotate_buffer.size() < static_cast<size_t>(w) * h * 2) rotate_buffer.resize(static_cast<size_t>(w) * h * 2);
-            lv_draw_sw_rotate(px_map, rotate_buffer.data(), w, h, w * 2, tw * 2, rotation, LV_COLOR_FORMAT_RGB565);
-            source = rotate_buffer.data();
-            stride = tw * 2;
-        }
-        const int32_t fb_w = the_panel->w;
-        const int32_t fb_h = the_panel->h;
+}  // namespace
+
+// ------------------------------------------------------------------------------------------------------------- PPA
+struct sim_ppa_client { ppa_client_config_t config; ppa_event_callbacks_t callbacks; };
+
+extern "C" esp_err_t ppa_register_client(const ppa_client_config_t *config, ppa_client_handle_t *ret) {
+    if (!config || !ret || config->oper_type != PPA_OPERATION_SRM) return ESP_ERR_INVALID_ARG;
+    *ret = new sim_ppa_client{*config, {}};
+    sim_trace("ppa_client", "\"pending\":%u", config->max_pending_trans_num);
+    std::lock_guard<std::mutex> hold(hw_lock);
+    hw.sw_rotate = true;  // turned by the PPA, outside LVGL
+    return ESP_OK;
+}
+
+extern "C" esp_err_t ppa_client_register_event_callbacks(ppa_client_handle_t client, const ppa_event_callbacks_t *cbs) {
+    if (!client || !cbs) return ESP_ERR_INVALID_ARG;
+    client->callbacks = *cbs;
+    return ESP_OK;
+}
+
+// Checks as ESP-IDF's ppa_do_scale_rotate_mirror does (for RGB565 at scale 1), then turns or copies the block.
+extern "C" esp_err_t ppa_do_scale_rotate_mirror(ppa_client_handle_t client, const ppa_srm_oper_config_t *op) {
+    if (!client || !op || !op->in.buffer || !op->out.buffer) return ESP_ERR_INVALID_ARG;
+    if (op->in.srm_cm != PPA_SRM_COLOR_MODE_RGB565 || op->out.srm_cm != PPA_SRM_COLOR_MODE_RGB565 || op->scale_x != 1.0f ||
+        op->scale_y != 1.0f || op->mirror_x || op->mirror_y || op->rotation_angle > PPA_SRM_ROTATION_ANGLE_270) {
+        sim_count("ppa_rejected", 1);
+        return ESP_ERR_INVALID_ARG;
+    }
+    const uint32_t w = op->in.block_w, h = op->in.block_h;
+    const bool turned = op->rotation_angle == PPA_SRM_ROTATION_ANGLE_90 || op->rotation_angle == PPA_SRM_ROTATION_ANGLE_270;
+    const uint32_t out_w = turned ? h : w, out_h = turned ? w : h;
+    if (!w || !h || op->in.block_offset_x + w > op->in.pic_w || op->in.block_offset_y + h > op->in.pic_h ||
+        op->out.block_offset_x + out_w > op->out.pic_w || op->out.block_offset_y + out_h > op->out.pic_h ||
+        static_cast<uint64_t>(op->out.pic_w) * op->out.pic_h * 2 > op->out.buffer_size) {
+        sim_count("ppa_rejected", 1);
+        sim_trace("ppa_rejected", "\"in\":[%u,%u,%u,%u,%u,%u],\"out\":[%u,%u,%u,%u]", op->in.pic_w, op->in.pic_h,
+                  op->in.block_offset_x, op->in.block_offset_y, w, h, op->out.pic_w, op->out.pic_h,
+                  op->out.block_offset_x, op->out.block_offset_y);
+        return ESP_ERR_INVALID_ARG;
+    }
+    const auto *src = static_cast<const uint8_t *>(op->in.buffer) +
+                      (static_cast<size_t>(op->in.block_offset_y) * op->in.pic_w + op->in.block_offset_x) * 2;
+    auto *dst = static_cast<uint8_t *>(op->out.buffer) +
+                (static_cast<size_t>(op->out.block_offset_y) * op->out.pic_w + op->out.block_offset_x) * 2;
+    bool stripe;
+    {
         std::lock_guard<std::mutex> hold(fb_lock);
-        for (int32_t y = target.y1; y <= target.y2; ++y) {
-            if (y < 0 || y >= fb_h) continue;
-            const int32_t x1 = std::max<int32_t>(0, target.x1), x2 = std::min<int32_t>(fb_w - 1, target.x2);
-            if (x2 < x1) continue;
-            memcpy(&the_panel->fb[static_cast<size_t>(y) * fb_w + x1], source + static_cast<size_t>(y - target.y1) * stride + (x1 - target.x1) * 2,
-                   static_cast<size_t>(x2 - x1 + 1) * 2);
+        stripe = !the_panel || the_panel->fb_index(op->in.buffer) < 0;
+        const int target = the_panel ? the_panel->fb_index(op->out.buffer) : -1;
+        // With more than one frame buffer, the one being scanned must not change (the board would show it torn).
+        if (target >= 0 && the_panel->num_fbs > 1 && target == the_panel->shown) sim_count("tear_writes", 1);
+        if (op->rotation_angle == PPA_SRM_ROTATION_ANGLE_0) {
+            for (uint32_t y = 0; y < h; ++y)
+                memcpy(dst + static_cast<size_t>(y) * op->out.pic_w * 2, src + static_cast<size_t>(y) * op->in.pic_w * 2, w * 2);
+        } else {
+            // The PPA's angles have LVGL's rotation values (esp_lvgl_port and frame_pipe.c rely on it).
+            lv_draw_sw_rotate(src, dst, static_cast<int32_t>(w), static_cast<int32_t>(h), static_cast<int32_t>(op->in.pic_w * 2),
+                              static_cast<int32_t>(op->out.pic_w * 2), static_cast<lv_display_rotation_t>(op->rotation_angle),
+                              LV_COLOR_FORMAT_RGB565);
         }
     }
-    lv_display_flush_ready(display);
+    const int64_t pixels = static_cast<int64_t>(w) * h;
+    if (stripe) {
+        frame_pixels += pixels;
+        ++frame_flushes;
+        sim_count("flush_pixels", pixels);
+    } else {
+        sim_count("fb_sync_pixels", pixels);
+    }
+    sim_count("ppa_ops", 1);
+    if (client->callbacks.on_trans_done) client->callbacks.on_trans_done(client, nullptr, op->user_data);
+    return ESP_OK;
 }
-}  // namespace
 
 extern "C" esp_err_t lvgl_port_init(const lvgl_port_cfg_t *cfg) {
     if (port_started.exchange(true)) return ESP_ERR_INVALID_STATE;
@@ -386,32 +532,6 @@ extern "C" bool lvgl_port_lock(uint32_t timeout_ms) {
 }
 extern "C" void lvgl_port_unlock(void) { lvgl_mutex.unlock(); }
 
-extern "C" lv_display_t *lvgl_port_add_disp_dsi(const lvgl_port_display_cfg_t *cfg, const lvgl_port_display_dsi_cfg_t *dsi) {
-    if (!port_started || !cfg->panel_handle || !cfg->io_handle) return nullptr;
-    sim_trace("lvgl_display", "\"hres\":%u,\"vres\":%u,\"buffer_px\":%u,\"double\":%d,\"spiram\":%d,\"dma\":%d,"
-              "\"sw_rotate\":%d,\"avoid_tearing\":%d,\"full_refresh\":%d,\"direct\":%d", cfg->hres, cfg->vres,
-              cfg->buffer_size, cfg->double_buffer, cfg->flags.buff_spiram, cfg->flags.buff_dma, cfg->flags.sw_rotate,
-              dsi ? dsi->flags.avoid_tearing : 0, cfg->flags.full_refresh, cfg->flags.direct_mode);
-    {
-        std::lock_guard<std::mutex> hold(hw_lock);
-        hw.sw_rotate = cfg->flags.sw_rotate;
-        hw.avoid_tearing = dsi && dsi->flags.avoid_tearing;
-        hw.double_buffer = cfg->double_buffer;
-        hw.draw_buffer_px = cfg->buffer_size;
-    }
-    std::lock_guard<std::recursive_timed_mutex> hold(lvgl_mutex);
-    lv_display_t *display = lv_display_create(static_cast<int32_t>(cfg->hres), static_cast<int32_t>(cfg->vres));
-    const size_t bytes = static_cast<size_t>(cfg->buffer_size) * 2;
-    void *first = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
-    void *second = cfg->double_buffer ? heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM) : nullptr;
-    lv_display_set_color_format(display, cfg->color_format ? cfg->color_format : LV_COLOR_FORMAT_RGB565);
-    lv_display_set_buffers(display, first, second, static_cast<uint32_t>(bytes), LV_DISPLAY_RENDER_MODE_PARTIAL);
-    lv_display_set_flush_cb(display, flush);
-    lv_display_add_event_cb(display, refr_event, LV_EVENT_REFR_START, nullptr);
-    lv_display_add_event_cb(display, refr_event, LV_EVENT_REFR_READY, nullptr);
-    return display;
-}
-
 extern "C" lv_indev_t *lvgl_port_add_touch(const lvgl_port_touch_cfg_t *cfg) {
     if (!cfg->handle) return nullptr;
     std::lock_guard<std::recursive_timed_mutex> hold(lvgl_mutex);
@@ -430,7 +550,8 @@ bool sim_screenshot(const std::string &path) {
     std::lock_guard<std::mutex> hold(fb_lock);
     FILE *file = fopen(path.c_str(), "wb");
     if (!file) return false;
-    const bool ok = fwrite(the_panel->fb.data(), 2, the_panel->fb.size(), file) == the_panel->fb.size();
+    const auto &fb = the_panel->fbs[the_panel->next >= 0 ? the_panel->next : the_panel->shown];
+    const bool ok = fwrite(fb.data(), 2, fb.size(), file) == fb.size();
     return fclose(file) == 0 && ok;
 }
 

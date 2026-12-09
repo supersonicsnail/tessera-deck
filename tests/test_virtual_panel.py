@@ -128,7 +128,7 @@ class BringUp(PanelCase):
     def test_power_on_order_matches_the_board(self):
         events = [item['ev'] for item in self.panel.trace(boot=-1)]
         order = ['i2c_bus', 'ldo', 'dsi_bus', 'dbi_io', 'jd9365', 'panel_reset', 'panel_init', 'panel_on',
-                 'lvgl_display', 'gt911_probe', 'lvgl_touch']
+                 'ppa_client', 'dpi_callbacks', 'gt911_probe', 'lvgl_touch']
         positions = [events.index(name) for name in order]
         self.assertEqual(positions, sorted(positions), f'bring-up order: {events}')
         self.assertNotIn('jd9365_error', events)
@@ -465,6 +465,19 @@ class UiQuality(PanelCase):
     def test_the_screen_settles(self):
         """Nothing redraws forever on an idle deck (a stuck animation costs power and frame time)."""
         self.panel.wait_idle(quiet_ms=500, timeout=10)
+
+    def test_page_flips_never_draw_on_the_buffer_being_shown(self):
+        """The frame pipeline draws into the hidden frame buffer and swaps: no tearing, no refused PPA jobs."""
+        self.panel.reset_counters()
+        for command in ['AD_VIEW agents', 'AD_VIEW mixer', 'AD_VIEW status', 'AD_VIEW keys', 'AD_SCREEN ambient',
+                        'AD_SCREEN deck']:
+            self.link.send(command)
+            self.panel.sleep(250)
+        self.panel.sleep(500)
+        counters = self.panel.state()['counters']
+        self.assertGreater(counters.get('fb_swaps', 0), 5, counters)
+        self.assertEqual(counters.get('tear_writes', 0), 0, counters)
+        self.assertEqual(counters.get('ppa_rejected', 0), 0, counters)
 
 
 if __name__ == '__main__':
