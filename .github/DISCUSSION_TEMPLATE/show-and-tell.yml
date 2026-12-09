@@ -10,4 +10,4 @@ body:
     id: board
     attributes:
       label: Board
-      placeholder: GUITION JC1060P470C
+      placeholder: Waveshare ESP32-P4-WIFI6-DB + 10.1-DSI-TOUCH-A

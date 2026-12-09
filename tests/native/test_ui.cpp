@@ -21,9 +21,9 @@ extern const lv_font_t fq_font_montserrat_60;
 extern const lv_font_t fq_font_dejavu_16,fq_font_dejavu_20,fq_font_dejavu_bold_20,fq_font_dejavu_bold_24,fq_font_dejavu_bold_28,fq_font_dejavu_bold_34;
 
 static uint32_t tick=10000;static std::vector<uint8_t> pixels;static unsigned flushes=0;
-/* The screen (TESSERA_SCREEN=800x480 or 1280x800, default 1024x600) and the panel's layout from the same formulas as ui.cpp:
- * lengths drawn for 1024 x 600 and scaled by sc(). */
-static int width=1024,height=600;static float scale=1;
+/* The screen (1280 x 800, the Waveshare 10.1" turned to landscape) and the panel's layout from the same formulas as
+ * ui.cpp: lengths in units of the 1024 x 600 design, scaled by sc(). */
+static int width=1280,height=800;static float scale=1;
 static int sc(int v){return static_cast<int>(std::lround(v*scale));}
 static int rail_w,pad,top,head_h,content_w,gap,key_w,key_h,fader_w,track_h;
 static void set_layout(){
@@ -68,7 +68,7 @@ static bool view_is(const char* name){char want[32];snprintf(want,sizeof(want),"
 static lv_obj_t* arc_in(lv_obj_t* parent){for(uint32_t i=0;i<lv_obj_get_child_count(parent);++i)if(lv_obj_check_type(lv_obj_get_child(parent,i),&lv_arc_class))return lv_obj_get_child(parent,i);return nullptr;}
 static bool bg_is(lv_obj_t* object,uint32_t rgb){return lv_color_eq(lv_obj_get_style_bg_color(object,LV_PART_MAIN),lv_color_hex(rgb));}
 static int arcs_in(lv_obj_t* parent){int n=0;for(uint32_t i=0;i<lv_obj_get_child_count(parent);++i)n+=lv_obj_check_type(lv_obj_get_child(parent,i),&lv_arc_class);return n;}
-/* Key slot centres: on 1024 x 600 the keys start at (110, 72), 150 px apart across and 172 down. */
+/* Key slot centres on the 6 x 3 grid the tests start on. */
 static int key_x(int id){return rail_w+pad+((id-1)%6)*(key_w+gap)+key_w/2;}
 static int key_y(int id){return top+head_h+((id-1)/6)*(key_h+gap)+key_h/2;}
 /* Rail button n (42, 111 + 60 n), the logo and lock badge (42, 41), an agent lane's right button (912, 145 + 160 lane),
@@ -437,7 +437,7 @@ static void test_status_screen(){
     capture("status.ppm");
     /* A value that fits keeps the big font (40 px on a small screen and 60 px on a large one, as ui_init picks it); a long
        one steps down. */
-    const lv_font_t* big=scale<.9f?&lv_font_montserrat_40:scale>1.1f?&fq_font_montserrat_60:&lv_font_montserrat_48;
+    const lv_font_t* big=&fq_font_montserrat_60;
     auto font_of=[](const char* value){auto* text=find(lv_screen_active(),value);assert(text);return lv_obj_get_style_text_font(text,LV_PART_MAIN);};
     assert(font_of("244")==big);
     /* The longest values host/cockpit.py really sends fit their card with the unit beside them. */
@@ -447,7 +447,6 @@ static void test_status_screen(){
  {"name":"Uptime","value":"3d 23h","unit":"","p":40}]})";
     assert(deck_model_stats_from_json(longest.c_str()));
     ui_show_view(3);updates();capture("status_long.ppm");
-    /* Without the smaller fonts 4800, 2450 and 3d 23h overflow only on 800 x 480, so CI runs this test at that size too. */
     int clipped=0;
     for(const char* value:{"123.4M","12d 23h","4800","2450","23h 59m","3d 23h"}){
         auto* row=lv_obj_get_parent(find(lv_screen_active(),value));
@@ -456,8 +455,7 @@ static void test_status_screen(){
             if(part.x2>room.x2){fprintf(stderr,"%s: ends at %d, the card's room at %d\n",value,(int)part.x2,(int)room.x2);++clipped;}}}
     assert(!clipped);
     assert(font_of("123.4M")!=big&&font_of("12d 23h")!=big&&font_of("23h 59m")!=big);
-    /* 4800 MHz and 2450 RPM fit in 48 px on 1024 x 600 but not in 40 px on the narrower 800 x 480 cards. */
-    assert((font_of("4800")==big)==(scale>=.9f)&&(font_of("2450")==big)==(scale>=.9f));
+    assert(font_of("4800")==big&&font_of("2450")==big);
     /* The same card with a short value again gets the big font back. */
     longest.replace(longest.find("123.4M"),6,"9");assert(deck_model_stats_from_json(longest.c_str()));updates();assert(font_of("9")==big);
     /* Twelve readings make three rows of four, and every card is whole on the screen. A thirteenth is refused. */
@@ -795,27 +793,24 @@ static void test_screen_type(){
     const deck_grid_t six{6,3},seven{7,4},offered[]={six,seven};deck_model_offer_grids(offered,2);
     ui_show_view(0);updates();
     auto font_of=[](const char* text){auto* found=find(lv_screen_active(),text);assert(found);return lv_obj_get_style_text_font(found,LV_PART_MAIN);};
-    const bool large=scale>1.1f;
     deck_button_t keys[DECK_MAX_BUTTONS]{};int n=0;
     assert(deck_model_buttons_from_json(R"({"buttons":[{"id":1,"label":"Plain"},{"id":2,"label":"Wide","sub":"second line","span":2}]})",keys,DECK_MAX_BUTTONS,&n)&&deck_model_replace_buttons(keys,n));
     deck_model_set_context("main","type",false);updates();
-    assert(font_of("Type")==(large?&fq_font_dejavu_bold_34:scale<.9f?&fq_font_dejavu_bold_24:&fq_font_dejavu_bold_28));  /* the page heading */
-    assert(font_of("Plain")==(large?&fq_font_dejavu_20:&fq_font_dejavu_16));  /* 6 x 3: 172 x 217 keys on 1280 x 800 */
+    assert(font_of("Type")==&fq_font_dejavu_bold_34);  /* the page heading */
+    assert(font_of("Plain")==&fq_font_dejavu_20);  /* 6 x 3: 172 x 217 keys on 1280 x 800 */
     assert(deck_model_set_grid(seven));updates();
     auto* tile=lv_obj_get_parent(find(lv_screen_active(),"Plain"));
-    if(large){
+    {
         assert(lv_obj_get_width(tile)>=140&&lv_obj_get_width(tile)<=150&&lv_obj_get_height(tile)>=155&&lv_obj_get_height(tile)<=165);
         capture("keys-7x4-type.ppm");
     }
-    assert(font_of("Plain")==&fq_font_dejavu_16&&font_of("Wide")==(scale<.9f?&fq_font_dejavu_bold_20:&fq_font_dejavu_bold_24));  /* as on 1024 x 600 */
+    assert(font_of("Plain")==&fq_font_dejavu_16&&font_of("Wide")==&fq_font_dejavu_bold_24);  /* 7 x 4 keys: drawn like the design's keys */
     assert(deck_model_set_grid(six));const deck_grid_t only_six[]={six};deck_model_offer_grids(only_six,1);
     assert(deck_model_replace_buttons(saved,saved_count));updates();
 }
 int main(int argc,char** argv){
     output=argc>1?argv[1]:".";std::filesystem::create_directories(output);
     alignas(64)static uint32_t buffer[1280*800];
-    if(const char* size=getenv("TESSERA_SCREEN"))
-        if(sscanf(size,"%dx%d",&width,&height)!=2||width<320||height<240||width*height>1280*800){fprintf(stderr,"TESSERA_SCREEN must be WxH, at most 1280x800 pixels\n");return 2;}
     if(const char* turn=getenv("TESSERA_ROTATION")){rotation=atoi(turn);if(rotation!=0&&rotation!=90&&rotation!=270){fprintf(stderr,"TESSERA_ROTATION must be 0, 90 or 270\n");return 2;}}
     set_layout();
     lv_init();lv_tick_set_cb(millis);pixels.resize(static_cast<size_t>(width)*height*3);

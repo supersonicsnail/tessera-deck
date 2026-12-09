@@ -17,18 +17,8 @@
 extern "C" {
 #endif
 
-/* Key grid (docs/GRID.md). A board that offers a grid larger than 6 x 3 (CONFIG_TESSERA_GRID_CHOICE, or
- * TESSERA_GRID_CHOICE in the native tests) keeps room for 8 x 4 keys; every other board keeps 18. */
-#if __has_include("sdkconfig.h")
-#include "sdkconfig.h"
-#endif
-#if defined(CONFIG_TESSERA_GRID_CHOICE) || defined(TESSERA_GRID_CHOICE)
-#define DECK_GRID_CHOICE 1
+/* Key grid (docs/GRID.md): 6 x 3, 7 x 4 or 8 x 4, chosen by the user; room for 8 x 4 keys. */
 #define DECK_MAX_BUTTONS 32
-#else
-#define DECK_GRID_CHOICE 0
-#define DECK_MAX_BUTTONS 18
-#endif
 #define DECK_GRID_MAX_COLS 8
 #define DECK_GRID_MAX_ROWS 4
 #define DECK_GRIDS_MAX 4

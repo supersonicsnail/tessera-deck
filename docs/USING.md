@@ -35,7 +35,7 @@ Nothing runs in the editor: keys run only when you press them on the panel, or w
 
 **Program settings** in the top bar holds only what the PC does: starting the host at sign-in, Windows notifications, switching profiles by program, and the calendar for the Next meeting widget.
 
-A profile holds pages. A page holds up to 18 keys, and slot 18 is the pinned **Home** key. Changes save by themselves as you make them; the line under the deck says when the panel has them. Undo (Ctrl+Z) takes back the last change, including a deleted page or profile.
+A profile holds pages. A page holds as many keys as the panel's grid has: 28 on 7 × 4, 18 on 6 × 3, 32 on 8 × 4. The default profile pins **Home** in the last slot of its 6 × 3 layout, which is row 3, column 6 on 7 × 4. Changes save by themselves as you make them; the line under the deck says when the panel has them. Undo (Ctrl+Z) takes back the last change, including a deleted page or profile.
 
 ## Tasks
 

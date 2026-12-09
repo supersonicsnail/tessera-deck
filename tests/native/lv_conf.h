@@ -1,5 +1,5 @@
 // LVGL 9.6 configuration for Tessera native rendering
-// ESP32-P4 4.3" Touch Display (800x480, 16-bit color, PSRAM)
+// Native LVGL build of the panel UI (Waveshare 10.1", 1280 x 800 landscape)
 
 #ifndef LV_CONF_H
 #define LV_CONF_H

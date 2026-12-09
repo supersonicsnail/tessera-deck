@@ -18,12 +18,12 @@ import urllib.parse
 import urllib.request
 from pathlib import Path, PurePosixPath
 
-REPOSITORY = 'catorendal-a11y/tessera-deck'
+REPOSITORY = 'supersonicsnail/tessera-deck'  # this fork: its releases carry the Waveshare 10.1" firmware
 RELEASE_API = f'https://api.github.com/repos/{REPOSITORY}/releases/latest'
 DOWNLOAD_HOSTS = ('github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com')
 TIMEOUT_SECONDS = 10
 MAX_DOWNLOAD = 16 * 1024 * 1024
-MAX_HOST_DOWNLOAD = 64 * 1024 * 1024  # the program zip holds the firmware of every board
+MAX_HOST_DOWNLOAD = 64 * 1024 * 1024  # the program zip holds the firmware too
 MAX_UNPACKED = 256 * 1024 * 1024
 # What the user made, as in setup_tool.USER_DATA. A release never holds these; a zip that does is not written over them.
 USER_FILES = re.compile(r'host/(profiles\.json|assets/.*|backups/.*|plugins/[^/]+\.log.*|[^/]*\.local\.[^/]*)')
@@ -31,15 +31,12 @@ NOTES_LINES = 10
 VERSION = re.compile(r'v?(\d+)\.(\d+)\.(\d+)')
 FIRMWARE_ASSET = re.compile(r'tessera-firmware-[0-9A-Za-z.\-]+\.zip')
 HOST_ASSET = re.compile(r'tessera-host-v\d+\.\d+\.\d+\.zip')
-P4_ASSET = re.compile(r'tessera-firmware-v?\d[0-9A-Za-z.\-]*\.zip')  # the P4 package has no board in its name
+FIRMWARE_PACKAGE = re.compile(r'tessera-firmware-v?\d[0-9A-Za-z.\-]*\.zip')
 
 
-def firmware_asset(assets: list, board: str | None) -> dict | None:
-    """The release package for `board`; the P4 (and a panel whose board is not known) gets the one without a board."""
-    if board and board != 'tessera-p4':
-        wanted = re.compile(rf'tessera-firmware-{re.escape(board)}-v?\d[0-9A-Za-z.\-]*\.zip')
-        return next((item for item in assets if wanted.fullmatch(item['name'])), None)
-    return next((item for item in assets if P4_ASSET.fullmatch(item['name'])), None)
+def firmware_asset(assets: list, board: str | None = None) -> dict | None:
+    """The release's firmware package (there is one board, so one package)."""
+    return next((item for item in assets if FIRMWARE_PACKAGE.fullmatch(item['name'])), None)
 
 
 def parse_version(text: str) -> tuple[int, int, int]:

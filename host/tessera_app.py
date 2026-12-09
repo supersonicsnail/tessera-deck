@@ -526,10 +526,9 @@ class Editor:
                 found = {'port': port, 'board': board, 'firmware': info.get('firmwareVersion'), 'boards': [board]}
             else:
                 device = self.usb_device(port)
-                uart = device is not None and device.vid != ESPRESSIF_VID
-                if uart and not restart:
+                if device is not None and device.vid != ESPRESSIF_VID and not restart:
                     return {'port': port, 'ask': device.description or port}
-                found = dict(firmware_update.detect_chip(port, uart=uart), port=port)
+                found = dict(firmware_update.detect_chip(port), port=port)
             self.found_boards = found['boards']
             return found
         finally:

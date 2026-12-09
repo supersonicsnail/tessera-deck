@@ -57,16 +57,6 @@ def layout_of(panel):
 
 
 class LinkTests(unittest.TestCase):
-    def test_protocol_4_is_6x3_and_sends_no_grid(self):
-        panel = link({'protocol': 4})
-        self.assertEqual(panel.grid, key_grid.DEFAULT)
-        self.assertEqual(panel.grids, [key_grid.DEFAULT])
-        self.assertIsNone(panel.layout_grid())
-        panel.answer = lambda line: 'AD_CFG_END OK' if line == 'AD_CFG_END' else None
-        panel.push_buttons([{'id': 1, 'label': 'A'}])
-        self.assertEqual(layout_of(panel), {'buttons': [{'id': 1, 'label': 'A'}]})
-        self.assertEqual(panel.layout_max, panel_serial.OFFLINE_LAYOUT_BYTES)
-
     def test_protocol_5_names_the_grid_and_takes_its_layout_size(self):
         panel = link(dict(INFO_74, layoutMax=16384))
         self.assertEqual((panel.grid, panel.grids), (G74, [key_grid.DEFAULT, G74, G84]))
@@ -75,8 +65,8 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(layout_of(panel)['grid'], [7, 4])
         self.assertEqual(panel.layout_max, 16384)
         big = [{'id': i, 'label': 'x' * 40, 'title': {'t': 'y' * 300}} for i in range(1, 29)]
-        self.assertGreater(panel_serial.layout_bytes(big, G74), panel_serial.OFFLINE_LAYOUT_BYTES)
-        panel.push_buttons(big)  # over 8 KB, under the 16 KB this board takes
+        self.assertGreater(panel_serial.layout_bytes(big, G74), 8192)
+        panel.push_buttons(big)  # over 8 KB, under the 16 KB the panel takes
 
     def test_a_grid_switched_elsewhere_raises_grid_changed(self):
         panel = link()
@@ -101,7 +91,6 @@ class LinkTests(unittest.TestCase):
 
     def test_an_unusable_grid_is_refused_at_the_handshake(self):
         self.assertRaises(ValueError, key_grid.grids_from_info, {'protocol': 5, 'cols': 9, 'rows': 4, 'grids': [[9, 4]]})
-        self.assertEqual(panel_serial.panel_grid({'protocol': 4, 'cols': 9, 'rows': 9}), key_grid.DEFAULT)
 
 
 class DaemonCase(host_support.HostCase):

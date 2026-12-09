@@ -41,9 +41,9 @@ The configuration file has its own `version` (currently 2). Opening an older fil
 |---|---|
 | `ci` | Runs the whole CI workflow (`ci.yml`) on the tagged commit: host tests, lint, dependency audit, firmware static analysis, firmware build, native tests and the image cache benchmark. |
 | `tag` | Checks that the tag equals `v` plus `VERSION`, and that `CHANGELOG.md` has a `## <version>` heading. |
-| `release` | Starts when `ci` and `tag` have passed. Takes the eight firmware packages the `ci` jobs built and packaged (one job per board, side by side) and stops if one is missing. Makes `tessera-host-<tag>.zip` from `git archive` with the firmware packages inside, and a copy named `tessera-host.zip` for the fixed address `releases/latest/download/tessera-host.zip`. Writes `SHA256SUMS`. |
+| `release` | Starts when `ci` and `tag` have passed. Takes the firmware package the `ci` firmware job built and packaged and stops if it is missing. Makes `tessera-host-<tag>.zip` from `git archive` with the firmware package inside, and a copy named `tessera-host.zip` for the fixed address `releases/latest/download/tessera-host.zip`. Writes `SHA256SUMS`. |
 | `host-tests` (Windows) | Installs `host/requirements.lock` with `--require-hashes` and runs the host tests. |
-| `publish` | Starts only when `ci`, `release` and `host-tests` all pass. Takes the release notes from the `CHANGELOG.md` section, word for word, and stops if the section is empty. Signs a build attestation for the zips. Creates the GitHub release with `tessera-firmware-<version>.zip` (GUITION with a v1.x chip), `tessera-firmware-<board>-<version>.zip` for the other boards (`tessera-p4-v3` is the GUITION board with a v3.x chip, `tessera-p4-ws10` the Waveshare ESP32-P4-WIFI6-DB with the 10.1" screen), `tessera-host-<tag>.zip` and `SHA256SUMS`. |
+| `publish` | Starts only when `ci`, `release` and `host-tests` all pass. Takes the release notes from the `CHANGELOG.md` section, word for word, and stops if the section is empty. Signs a build attestation for the zips. Creates the GitHub release with `tessera-firmware-<version>.zip` (the Waveshare ESP32-P4-WIFI6-DB with the 10.1" screen), `tessera-host-<tag>.zip` and `SHA256SUMS`. |
 
 The workflow stops early when the tag does not match `VERSION` or the changelog heading is missing, so a wrong tag does not publish anything.
 
@@ -52,7 +52,7 @@ To try the workflow without a release, start it by hand: **Actions â†’ Release â
 Anyone can check that a download came from this workflow:
 
 ```powershell
-gh attestation verify tessera-host-v1.2.13.zip --repo catorendal-a11y/tessera-deck
+gh attestation verify tessera-host-v1.2.13.zip --repo supersonicsnail/tessera-deck
 ```
 
 [INSTALL.md](INSTALL.md) also explains how to compare a download with `SHA256SUMS`.

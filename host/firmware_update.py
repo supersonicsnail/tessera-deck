@@ -28,19 +28,11 @@ from pathlib import Path
 from typing import Callable
 
 FORMAT = 1
-BOARD_ID = 'tessera-p4'  # the default board of build_package
+BOARD_ID = 'tessera-p4-ws10'  # the one board: Waveshare ESP32-P4-WIFI6-DB + 10.1" screen (docs/WS10.md)
 CHIP = 'esp32p4'
-BOARD_CHIPS = {'tessera-p4': 'esp32p4', 'tessera-p4-v3': 'esp32p4', 'tessera-p4-crowpanel7': 'esp32p4', 'tessera-p4-ws10': 'esp32p4', 'tessera-s3-ws7': 'esp32s3', 'tessera-s3-ws7b': 'esp32s3', 'tessera-s3-8048s070': 'esp32s3', 'tessera-s3-crowpanel7': 'esp32s3'}
-V3_BOARDS = frozenset({'tessera-p4-v3', 'tessera-p4-ws10'})  # ESP32-P4 builds for chip revision v3.x; the other P4 builds are for v1.x
-P4_UART_BOARDS = frozenset({'tessera-p4-crowpanel7', 'tessera-p4-ws10'})  # P4 boards whose host link is a USB-UART bridge (CH340, CH343P)
-UART_ONLY_BOARDS = frozenset({'tessera-p4-ws10'})  # no USB port on the chip's own USB: never found on one
-BOARD_NAMES = {'tessera-p4': 'GUITION JC1060P470C', 'tessera-p4-v3': 'GUITION JC1060P470C (v3.x chip)',
-               'tessera-p4-crowpanel7': 'Elecrow CrowPanel Advance 7.0 (ESP32-P4)',
-               'tessera-p4-ws10': 'Waveshare ESP32-P4-WIFI6-DB + 10.1" screen (not tested on hardware)',
-               'tessera-s3-ws7': 'Waveshare ESP32-S3-Touch-LCD-7 (800 x 480)',
-               'tessera-s3-ws7b': 'Waveshare ESP32-S3-Touch-LCD-7B (1024 x 600)',
-               'tessera-s3-8048s070': 'Sunton ESP32-8048S070',
-               'tessera-s3-crowpanel7': 'Elecrow CrowPanel Advance 7.0 (ESP32-S3)'}
+CHIP_MAJOR = 3  # its ESP32-P4 is of revision v3.x; a build for it does not start on v1.x
+BOARD_CHIPS = {BOARD_ID: CHIP}
+BOARD_NAMES = {BOARD_ID: 'Waveshare ESP32-P4-WIFI6-DB + 10.1" screen'}
 # "Chip is" before esptool 5; "Unknown ESP32-P4" for a package version esptool has no name for
 CHIP_LINE = re.compile(r'Chip (?:type:|is)\s+(?:Unknown )?(ESP32-[A-Z]\d+).*?\(revision v(\d+)\.(\d+)\)')
 MANIFEST = 'manifest.json'
@@ -92,8 +84,9 @@ def sha256(data: bytes) -> str:
 
 
 def package_name(board: str, version: str) -> str:
-    """tessera-firmware-<version>.zip for the P4 (as always), tessera-firmware-<board>-<version>.zip for the others."""
-    return f'tessera-firmware-{version}.zip' if board == BOARD_ID else f'tessera-firmware-{board}-{version}.zip'
+    """tessera-firmware-<version>.zip: there is one board."""
+    return f'tessera-firmware-{version}.zip'
+
 
 
 def app_slot_size(table: bytes) -> int | None:
@@ -155,8 +148,8 @@ def load_package(path: Path, supported_protocols: tuple[int, ...]) -> Package:
             raise PackageError(f'The package is for {board!r}, not for a Tessera panel')
         protocol = manifest.get('protocol')
         if type(protocol) is not int or protocol not in supported_protocols:
-            raise PackageError(f'The firmware speaks protocol {protocol!r}, this host supports '
-                               f'{supported_protocols[0]}-{supported_protocols[-1]}. Update Tessera first.')
+            raise PackageError(f'The firmware speaks protocol {protocol!r}, this host speaks '
+                               f'{supported_protocols[-1]}. Update Tessera first.')
         version = manifest.get('version')
         flash = manifest.get('flash')
         if (not isinstance(version, str) or not version or not isinstance(flash, dict)
@@ -236,18 +229,11 @@ def run_esptool(arguments: list[str], progress: Callable[[float], None], keep: i
     return code, tail.strip()
 
 
-def boards_for(chip: str, major: int) -> list[str]:
-    """The boards a chip can be. The two P4 revisions take different builds, so the revision narrows it down."""
-    return [board for board, its in BOARD_CHIPS.items()
-            if its == chip and (chip != 'esp32p4' or (board in V3_BOARDS) == (major >= 3))]
-
-
-def detect_chip(port: str, runner: Callable | None = None, uart: bool = False) -> dict:
-    """Ask the ROM bootloader on `port` which chip it is: the way to tell boards apart when no firmware answers.
+def detect_chip(port: str, runner: Callable | None = None) -> dict:
+    """Ask the ROM bootloader on `port` which chip it is, when no Tessera firmware answers there.
 
     Reads only (esptool read-mac) and restarts the chip afterwards. Returns the chip, its revision and the boards
-    it can be; raises InstallError when nothing answers or the chip is not one Tessera has firmware for.
-    `uart` is True when `port` is a USB-UART bridge (CH340) rather than the chip's own USB.
+    it can be; raises InstallError when nothing answers or the chip is not the board's ESP32-P4 v3.x.
     """
     code, output = (runner or run_esptool)([sys.executable, '-m', 'esptool', '-p', port, '--before', 'default-reset',
                                             '--after', 'hard-reset', 'read-mac'], lambda percent: None, 4000)
@@ -257,16 +243,10 @@ def detect_chip(port: str, runner: Callable | None = None, uart: bool = False) -
                            f"board's BOOT button while you plug it in, and look again. {output[-OUTPUT_TAIL:].strip()}")
     name, major, minor = found.group(1), int(found.group(2)), found.group(3)
     chip = name.lower().replace('-', '')
-    boards = boards_for(chip, major)
-    if chip == 'esp32p4' and uart:
-        # The GUITION P4 has only the chip's own USB; a P4 behind a UART bridge is the CrowPanel (v1.x chip) or the
-        # Waveshare ESP32-P4-WIFI6-DB (v3.x chip). Offering the GUITION v3 package there would write the wrong pins.
-        boards = [board for board in boards if board in P4_UART_BOARDS]
-    elif not uart:
-        boards = [board for board in boards if board not in UART_ONLY_BOARDS]
-    if not boards:
-        raise InstallError(f'{port} has an {name}, and there is no Tessera firmware for that chip.')
-    return {'chip': chip, 'revision': f'{major}.{minor}', 'boards': boards}
+    if chip != CHIP or major < CHIP_MAJOR:
+        raise InstallError(f'{port} has an {name} revision v{major}.{minor}. Tessera runs only on the Waveshare '
+                           'ESP32-P4-WIFI6-DB (ESP32-P4 v3.x), so nothing was written.')
+    return {'chip': chip, 'revision': f'{major}.{minor}', 'boards': [BOARD_ID]}
 
 
 NEW_FIRMWARE_SECONDS = 30  # the new image checks itself and boots in a few seconds
@@ -292,8 +272,7 @@ def await_new_firmware(panel, boot, version: str | None) -> None:
                 raise
             continue  # still booting
         except OSError:
-            # The chip's own USB (USB Serial/JTAG, as on the GUITION board) goes away while it restarts, and the open
-            # port with it. Close it at once, or Linux gives the returning device another name. Opening the port
+            # The USB port can go away while the chip restarts, and the open port with it. Close it at once, or Linux gives the returning device another name. Opening the port
             # again resets the panel, so that waits until the new image has run long enough to keep itself.
             panel.close()
             time.sleep(KEPT_SECONDS)
@@ -409,9 +388,8 @@ def install(package: Package, port: str, identify: Callable[[str], dict | None],
         code, tail = (runner or run_esptool)(command_line(package, port, Path(folder), mode),
                             lambda percent: progress('writing', percent))
     if code and 'requires chip revision' in tail:
-        raise InstallError('This package does not fit the chip revision of the panel, and nothing was written. '
-                           'GUITION boards with an ESP32-P4 v3.x chip take the tessera-p4-v3 package; older ones take '
-                           f'tessera-firmware-<version>.zip. {tail}')
+        raise InstallError('This package does not fit the chip revision of the board, and nothing was written. '
+                           f'Tessera needs the ESP32-P4 v3.x of the Waveshare ESP32-P4-WIFI6-DB. {tail}')
     if code:
         raise InstallError('Flashing failed and the panel may be in download mode. Unplug the cable, plug it in '
                            f'again and retry; the ROM bootloader always allows another attempt. {tail}')

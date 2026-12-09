@@ -1246,8 +1246,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
                             if self.panel_locked:  # a restarted panel boots unlocked
                                 self.panel.send_line('AD_PANEL_LOCK 1')
                             self.push_first_page()
-                            if (self.device_info.get('protocol') or 1) >= 3:
-                                self.panel.send_line('AD_SCREEN deck')  # a restarted host may find the ambient clock showing
+                            self.panel.send_line('AD_SCREEN deck')  # a restarted host may find the ambient clock showing
                         self.publish_runtime(True, force=True)
                         missed = self.reconnect.recovered()
                         self.log(f'USB ready on {self.port}' + (f' after {missed} failed attempts' if missed > 1 else ''))

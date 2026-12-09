@@ -44,14 +44,14 @@ class ProfileRuleTests(unittest.TestCase):
 
 class DiagnosticsTests(unittest.TestCase):
     def test_the_bundle_names_the_board_the_last_reset_and_the_plugins(self):
-        status = {'running': True, 'device': {'connected': True, 'firmware': '1.2.2', 'protocol': 4, 'board': 'tessera-p4',
+        status = {'running': True, 'device': {'connected': True, 'firmware': '1.2.2', 'protocol': 4, 'board': 'tessera-p4-ws10',
                                               'reset': 'task_wdt'},
                   'plugins': [{'id': 'obs', 'state': 'failed', 'error': 'stopped with code 1', 'crashes': 5, 'values': {'password': 'x'}}]}
         with tempfile.TemporaryDirectory() as folder:
             target = diagnostics.build(Path(folder), None, status, '1.2.2', Path(folder) / 'none.log')
             with zipfile.ZipFile(target) as archive:
                 report = json.loads(archive.read('report.json'))
-        self.assertEqual((report['host']['device']['board'], report['host']['device']['reset']), ('tessera-p4', 'task_wdt'))
+        self.assertEqual((report['host']['device']['board'], report['host']['device']['reset']), ('tessera-p4-ws10', 'task_wdt'))
         self.assertEqual(report['host']['plugins'], [{'id': 'obs', 'state': 'failed', 'error': 'stopped with code 1', 'crashes': 5}])
 
 

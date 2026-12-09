@@ -193,11 +193,11 @@ class DaemonAmbientTests(unittest.TestCase):
         self.assertFalse(daemon.ambient_active)
         daemon.panel.send_line.assert_not_called()
 
-    def test_old_firmware_disabled_or_locked_states_never_show_the_screen(self):
-        for daemon in (self.daemon(protocol=2), self.daemon(enabled=False)):
-            daemon.last_activity = 0.0
-            daemon.ambient_tick(1000.0)
-            daemon.panel.send_line.assert_not_called()
+    def test_disabled_or_locked_states_never_show_the_screen(self):
+        daemon = self.daemon(enabled=False)
+        daemon.last_activity = 0.0
+        daemon.ambient_tick(1000.0)
+        daemon.panel.send_line.assert_not_called()
         locked = self.daemon()
         locked.locked, locked.last_activity = True, 0.0
         locked.ambient_tick(1000.0)

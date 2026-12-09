@@ -69,12 +69,6 @@ class ScreenActionTests(unittest.TestCase):
         daemon.ambient_tick(10_000.0)
         self.assertFalse(daemon.ambient_active)
 
-    def test_old_firmware_gets_a_clear_answer(self):
-        daemon = make_daemon(protocol=2)
-        with self.assertRaisesRegex(ValueError, 'firmware'):
-            daemon.run_action({'type': 'screen', 'show': 'clock'})
-        self.assertFalse(daemon.ambient_active)
-
     def test_the_dry_run_explains_it(self):
         result = preview([{'type': 'screen', 'show': 'clock'}, {'type': 'screen', 'show': 'toggle'}], {})
         self.assertTrue(result['ok'])

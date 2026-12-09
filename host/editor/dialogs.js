@@ -58,7 +58,7 @@ function firmwareNote(chosen, device, host, newest = chosen) {
    preselected only when that leaves one board: two boards with the same chip cannot be told apart before a firmware
    runs, and nothing refuses the other board's package on a panel that does not answer. */
 function firmwareChoices(packages, boards, all) {
-  const good = packages.filter(p => !p.error), fits = p => !boards || boards.includes(p.board || 'tessera-p4');
+  const good = packages.filter(p => !p.error), fits = p => !boards || boards.includes(p.board || 'tessera-p4-ws10');
   const shown = all ? good : good.filter(fits);
   return {shown, newest: boards?.length === 1 ? good.find(fits) : undefined, hidden: good.length - shown.length};
 }
@@ -108,7 +108,7 @@ async function refreshFirmware() {
   firmwareBlank = !panel.connected;
   const select = $('#firmware-package'), {shown, newest, hidden} = firmwareChoices(info.packages, boards, $('#firmware-all').checked);
   select.replaceChildren();
-  for (const p of shown) select.append(element('option', {value: p.path, text: `${info.names?.[p.board || 'tessera-p4'] || p.board} · version ${p.version}`}));
+  for (const p of shown) select.append(element('option', {value: p.path, text: `${info.names?.[p.board || 'tessera-p4-ws10'] || p.board} · version ${p.version}`}));
   for (const p of info.packages.filter(item => item.error)) select.append(element('option', {value: '', disabled: 'true', text: `${p.path.split(/[\\/]/).pop()} · ${p.error}`}));
   if (!info.packages.length) select.append(element('option', {value: '', text: 'No package found in dist/ or firmware/'}));
   else if (!shown.length) select.append(element('option', {value: '', text: 'No package for this board here. Check for updates downloads it.'}));

@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md)
 
-Tessera turns the 1024 × 600 touchscreen of the **GUITION 7-inch ESP32-P4 display board** into a Stream Deck-style panel with pages of 18 keys, screens for AI agents, a mixer and the PC's status, and an idle clock. A small host on the PC, for Windows or Linux, owns the USB connection and runs the actions. It also serves the editor, which shows the same keys as the panel. The [README](../README.md#supported-boards) lists the other boards with firmware.
+Tessera turns the **Waveshare ESP32-P4-WIFI6-DB** with the **Waveshare 10.1-inch** touchscreen, in landscape at 1280 × 800, into a Stream Deck-style panel with pages of 28 keys (7 × 4; 6 × 3 or 8 × 4 if you choose), screens for AI agents, a mixer and the PC's status, and an idle clock. A small host on the PC, for Windows or Linux, owns the USB connection and runs the actions. It also serves the editor, which shows the same keys as the panel.
 
 This page lists what the latest release does, as it works on Windows. [Tessera on Linux](LINUX.md) says what differs there, and the [changelog](../CHANGELOG.md) lists what changed. For how to use each part, see [Using Tessera](USING.md).
 
@@ -10,9 +10,9 @@ This page lists what the latest release does, as it works on Windows. [Tessera o
 |---|---|
 | <img src="images/editor-widgets.png" alt="A page of widgets in the editor, with the key settings in tabs"> | <img src="images/editor-status.png" alt="Status page with live gauges in the editor"> |
 
-| Panel: main page | Panel: widgets on wide keys |
+| Panel: main page | Panel: status page |
 |---|---|
-| <img src="images/panel-main.png" alt="Main page drawn by the panel firmware UI"> | <img src="images/panel-widgets.png" alt="Clock, date, volume, processor, graphics card, memory, network and AI agents widgets"> |
+| <img src="images/panel-main.png" alt="Main page on 7 by 4 keys, drawn by the panel firmware UI"> | <img src="images/panel-status.png" alt="Status page with live gauges, drawn by the panel firmware UI"> |
 
 | Panel: agents screen | Panel: mixer screen |
 |---|---|
@@ -28,7 +28,7 @@ This page lists what the latest release does, as it works on Windows. [Tessera o
 
 | Part | What it does |
 |---|---|
-| Keys | A fixed 6 × 3 grid drawn by LVGL. Values and labels update in place, so a key is not rebuilt under your finger. The grid is rebuilt only when the page changes. |
+| Keys | A 7 × 4 grid drawn by LVGL; the editor can switch the panel to 6 × 3 or 8 × 4. Values and labels update in place, so a key is not rebuilt under your finger. The grid is rebuilt only when the page changes. |
 | Rail | The buttons down the left edge: the Keys, Agents, Mixer and Status screens, then up to three shortcuts to your own pages. You choose the screens, their order and the shortcuts under **Panel → Rail …**. |
 | Agents screen | Shows what Claude Code, Codex and ZCode are doing: each tool's icon, since when it has worked or waited, what it does and its project folder. A permission question from Claude Code shows here and is never covered by the clock or a dark screen. Touch *Allow* or *Deny* to answer, *Open* to bring the tool's window forward, or *Stop* while it works. |
 | Mixer screen | Faders for the speakers, up to three programs and the microphone, and the volume of devices paired with KDE Connect. |
@@ -67,8 +67,8 @@ This page lists what the latest release does, as it works on Windows. [Tessera o
 - The panel dims after inactivity or when the PC locks. Quiet hours lower the brightness at night.
 - A watchdog restarts the panel when the screen or the USB loop hangs. The host logs the restart and why, and shows a notice after a crash, hang or power dip.
 - Firmware updates go over USB. The flash has two 6 MB app slots, and the bootloader returns to the previous firmware if a new one crashes or hangs before it confirms itself (at the first handshake with the host, or after 60 s).
-- The watchdog, the rollback and the offline layout were tried on a panel with firmware 0.10.1, the first two with builds made to hang or never confirm. Hold to confirm, the panel lock, the about sheet, the widgets, the faders and the ambient screen are in daily use on a panel. Swipe back has run only in the native tests. [VERIFICATION.md](../VERIFICATION.md) has the results and what has not been tried or measured.
-- The screen is drawn by one thread. A full screen takes about 55 ms and a page change 49 to 52 ms ([measured numbers](../VERIFICATION.md#screen-speed)). A page change draws the screen once, a picture that arrives late redraws only its key, and a change in an agent's text redraws only that text.
+- None of this has run on the Waveshare board yet. [VERIFICATION.md](../VERIFICATION.md) says what is tested and what has not been tried or measured.
+- The screen is drawn by one thread, and the PPA turns it to landscape in hardware. A page change draws the screen once, a picture that arrives late redraws only its key, and a change in an agent's text redraws only that text.
 
 ## In the editor
 

@@ -2,14 +2,13 @@
 
 The real Daemon and PanelSerial drive tests/native/cache_bench, which plays the panel with the firmware's image
 cache, model and UI. USB time is virtual: the bytes the host writes over --link-rate, a round trip of --ack-ms for
-every answer the host waits for, and the host's own pauses between image lines. cache_bench reports "imgAck":1, so
-the host waits for image acknowledgements; --old-firmware makes it answer as firmware without them, and the host
-paces image lines instead. Build cache_bench first (docs/DEVELOPMENT.md), then run
+every answer the host waits for. cache_bench reports "imgAck":1, as the firmware does, so the host waits for image
+acknowledgements. Build cache_bench first (docs/DEVELOPMENT.md), then run
 
     host\\.venv\\Scripts\\python.exe tests\\cache_bench.py --exe build\\native\\cache_bench.exe
 
---grid 7x4 plays a panel on protocol 5 that shows 7 x 4 keys: the 6 x 3 pages go to it converted (docs/GRID.md), and
-the bench taps the key where the panel shows it. --screen 1280x800 plays a panel with that screen (default 1024x600).
+The panel shows 7 x 4 keys, as the firmware does at first; --grid 6x3 or 8x4 picks another of its grids. The 6 x 3
+pages go to it converted (docs/GRID.md), and the bench taps the key where the panel shows it.
 """
 import argparse
 import base64
@@ -320,8 +319,7 @@ def print_table(results, args):
     print(f'{args.pages} pages, {args.shared} shared icons, {args.live} live keys, a tap {args.tap_ms} ms after each switch, '
           f'a live change every {args.live_ms} ms, link {args.link_rate:g} kB/s, {args.ack_ms:g} ms per answer the host '
           f'waits for; a first, untimed lap fills the cache.')
-    print('Old firmware: the host pauses 10 ms after every 4 image lines of 160 bytes.' if args.old_firmware else
-          'The panel acknowledges image data every 2 KB ("imgAck":1) and the host sends lines of 512 bytes.')
+    print('The panel acknowledges image data every 2 KB ("imgAck":1) and the host sends lines of 512 bytes.')
     print(f'{"":32}' + ''.join(f'{result["scenario"]:>12}' for result in results))
     for label, key, form in ROWS:
         print(f'{label:32}' + ''.join(f'{form.format(result[key]):>12}' for result in results))
@@ -342,14 +340,11 @@ def main():
     parser.add_argument('--rounds', type=int, default=4, help='laps through the pages; the first fills the cache and is not timed')
     parser.add_argument('--tap-ms', type=int, default=1500, help='time from one switch to the next tap (default 1500)')
     parser.add_argument('--live-ms', type=int, default=500)
-    # Full-speed USB carries about 1 MB/s at best; 500 kB/s is a guess for the panel's USB Serial/JTAG link until it
-    # is measured. With --old-firmware the host's 10 ms pause after every 4 image lines limits images to 64 kB/s anyway.
-    parser.add_argument('--link-rate', type=float, default=500, help='USB link rate in kB/s (default 500)')
+    # The CH343P bridge runs the UART at 921600 baud: about 92 kB/s.
+    parser.add_argument('--link-rate', type=float, default=92, help='USB link rate in kB/s (default 92)')
     # Also a guess: one 1 ms full-speed USB frame for the last line to reach the panel and one for its answer.
     parser.add_argument('--ack-ms', type=float, default=2, help='round trip for each answer the host waits for (default 2)')
-    parser.add_argument('--old-firmware', action='store_true', help='cache_bench answers without "imgAck":1, as older firmware does')
-    parser.add_argument('--grid', type=key_grid.parse_grid, help='play a panel on protocol 5 with this grid, such as 7x4')
-    parser.add_argument('--screen', help="the panel's screen, such as 1280x800 (default 1024x600)")
+    parser.add_argument('--grid', type=key_grid.parse_grid, help='the grid the panel starts on: 6x3, 7x4 (default) or 8x4')
     parser.add_argument('--json', action='store_true', help='print the raw numbers as JSON')
     parser.add_argument('--check', action='store_true', help='exit 1 when a key stays blank, host and panel disagree, the host reports an error or every tap was dropped')
     parser.add_argument('--verbose', action='store_true', help="print the host's log")
@@ -365,9 +360,7 @@ def main():
             env = dict(os.environ)
             if args.grid:
                 env['TESSERA_GRID'] = str(args.grid)
-            if args.screen:
-                env['TESSERA_SCREEN'] = args.screen
-            process = subprocess.Popen([str(args.exe)] + ['--old-firmware'] * args.old_firmware,
+            process = subprocess.Popen([str(args.exe)],
                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
             try:
                 bench = Bench(Path(folder), process, args, pages)

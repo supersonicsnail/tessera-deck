@@ -6,11 +6,9 @@
 // paint_us is PC time, "missing" the layout's images the cache lacks (one per blank key), "evicted" the stored
 // images the cache has dropped since the last report. "BENCH_TAP <id>" taps that key through the LVGL touch path
 // and prints the press as the panel sends it, then BENCH {"tap":<id>}.
-// Its get_info answer has "imgAck":1, so the host waits for image acknowledgements; --old-firmware leaves it out and
-// the host paces image lines as it does for firmware without them.
-// TESSERA_GRID=7x4 (or 8x4, 6x3) plays a board that offers 6x3, 7x4 and 8x4 and starts on that grid: get_info reports
-// protocol 5 with cols, rows and grids, AD_GRID switches, and a layout for another grid is answered AD_CFG_END GRID.
-// TESSERA_SCREEN=1280x800 (or 800x480) plays a panel with that screen (default 1024x600).
+// Its get_info answer has "imgAck":1, so the host waits for image acknowledgements.
+// It offers 6x3, 7x4 and 8x4 as the firmware does and starts on 7x4, or on TESSERA_GRID (6x3, 7x4 or 8x4): get_info
+// reports protocol 5 with cols, rows and grids, AD_GRID switches, and a layout for another grid is answered AD_CFG_END GRID.
 #include <lvgl.h>
 #include <algorithm>
 #include <chrono>
@@ -30,7 +28,7 @@
 #include "ui/ui.h"
 
 static uint32_t tick = 10000;
-static int width = 1024, height = 600;
+static int width = 1280, height = 800;  // the Waveshare 10.1", turned to landscape
 uint32_t millis() { return tick; }
 extern "C" int64_t esp_timer_get_time() { return static_cast<int64_t>(tick) * 1000; }
 extern "C" const char* time_service_time_text() { return "14:32"; }
@@ -132,7 +130,7 @@ static void draw() {
 }
 
 static void tap(int id) {
-    // The key's slot centre, from the formulas of ui_init and build_keys in ui.cpp: lengths drawn for 1024 x 600, scaled.
+    // The key's slot centre, from the formulas of ui_init and build_keys in ui.cpp: lengths in units of the 1024 x 600 design, scaled.
     const deck_grid_t grid = deck_model_grid();
     const float scale = std::min(width / 1024.f, height / 600.f);
     auto sc = [scale](int v) { return static_cast<int>(std::lround(v * scale)); };
@@ -147,14 +145,7 @@ static void tap(int id) {
     say("BENCH {\"tap\":" + std::to_string(id) + "}");
 }
 
-int main(int argc, char** argv) {
-    const bool old_firmware = argc > 1 && !strcmp(argv[1], "--old-firmware");
-    if (const char* size = getenv("TESSERA_SCREEN")) {
-        if (sscanf(size, "%dx%d", &width, &height) != 2 || width < 320 || height < 240 || width * height > 1280 * 800) {
-            fprintf(stderr, "TESSERA_SCREEN must be WxH, at most 1280x800 pixels\n");
-            return 2;
-        }
-    }
+int main() {
     lv_init();
     lv_tick_set_cb(millis);
     auto* display = lv_display_create(width, height);
@@ -164,16 +155,15 @@ int main(int argc, char** argv) {
     lv_display_set_flush_cb(display, flush);
     lv_tick_inc(tick);
     deck_model_init();
-    bool grid_choice = false;
-    if (const char* chosen = getenv("TESSERA_GRID")) {
+    {
         static const deck_grid_t offered[] = {{6, 3}, {7, 4}, {8, 4}};
+        const char* chosen = getenv("TESSERA_GRID");
         deck_grid_t grid{};
         deck_model_offer_grids(offered, 3);
-        if (!deck_grid_parse(chosen, &grid) || !deck_model_set_grid(grid)) {
+        if (!deck_grid_parse(chosen ? chosen : "7x4", &grid) || !deck_model_set_grid(grid)) {
             fprintf(stderr, "TESSERA_GRID must be 6x3, 7x4 or 8x4\n");
             return 2;
         }
-        grid_choice = true;
     }
     auto* touch = lv_indev_create();
     lv_indev_set_type(touch, LV_INDEV_TYPE_POINTER);
@@ -194,11 +184,9 @@ int main(int argc, char** argv) {
             if (!reply.empty()) say(reply);
         } else if (line == "{\"cmd\":\"get_info\"}") {
             const deck_grid_t grid = deck_model_grid();
-            const std::string grids = grid_choice ? ",\"cols\":" + std::to_string(grid.cols) + ",\"rows\":" +
-                std::to_string(grid.rows) + ",\"grids\":[[6,3],[7,4],[8,4]]" : "";
-            say("{\"type\":\"info\",\"boardId\":\"tessera-p4\",\"firmwareVersion\":\"cache-bench\",\"protocol\":" +
-                std::to_string(grid_choice ? TESSERA_PROTOCOL_GRID : TESSERA_PROTOCOL) + ",\"bootId\":1" + grids +
-                (old_firmware ? "}" : ",\"imgAck\":1}"));
+            say("{\"type\":\"info\",\"boardId\":\"tessera-p4-ws10\",\"firmwareVersion\":\"cache-bench\",\"protocol\":" +
+                std::to_string(TESSERA_PROTOCOL) + ",\"bootId\":1,\"cols\":" + std::to_string(grid.cols) + ",\"rows\":" +
+                std::to_string(grid.rows) + ",\"grids\":[[6,3],[7,4],[8,4]],\"imgAck\":1}");
         } else if (!line.compare(0, 8, "AD_GRID ")) {
             deck_grid_t grid{};
             if (deck_grid_parse(line.c_str() + 8, &grid) && deck_model_set_grid(grid))

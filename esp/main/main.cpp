@@ -19,13 +19,8 @@
 #include "deck_images.h"
 #include "protocol_version.h"
 #include "sdkconfig.h"
-#ifdef CONFIG_ESP_CONSOLE_UART
 #include "driver/uart.h"
 #include "driver/uart_vfs.h"
-#else
-#include "driver/usb_serial_jtag.h"
-#include "driver/usb_serial_jtag_vfs.h"
-#endif
 #include "esp_system.h"
 #include "esp_random.h"
 #include "esp_rom_sys.h"
@@ -48,82 +43,24 @@ extern "C" {
 }
 
 static const char *TAG = "tessera";
-/* The screen as the UI sees it. A portrait panel run as landscape (the Waveshare 10.1") swaps the panel's sides. */
-#ifdef CONFIG_TESSERA_DISPLAY_ROTATION
-#define DISPLAY_ROTATION CONFIG_TESSERA_DISPLAY_ROTATION
-#else
-#define DISPLAY_ROTATION 0
-#endif
-#if DISPLAY_ROTATION == 90 || DISPLAY_ROTATION == 270
-#define SCREEN_W BSP_LCD_V_RES
-#define SCREEN_H BSP_LCD_H_RES
-#else
-#define SCREEN_W BSP_LCD_H_RES
-#define SCREEN_H BSP_LCD_V_RES
-#endif
-#ifdef CONFIG_TESSERA_BOARD_ID
-static const char *const BOARD_ID = CONFIG_TESSERA_BOARD_ID;  /* see main/Kconfig.projbuild */
-#else
-static const char *const BOARD_ID = "tessera-p4";
-#endif
+static const char *const BOARD_ID = "tessera-p4-ws10";  /* Waveshare ESP32-P4-WIFI6-DB + 10.1-DSI-TOUCH-A */
 
-/* The host link is USB Serial/JTAG, or UART0 through the CH340 on boards without native USB (921600 baud, set in
- * boards/tessera-s3-8048s070.defaults). Replies and logs share it through stdout either way. */
-#ifdef CONFIG_ESP_CONSOLE_UART
+/* The host link: UART0 through the board's CH343P USB-UART bridge, 921600 baud (sdkconfig.defaults). Replies and logs
+ * share it through stdout. */
 static constexpr uart_port_t HOST_UART = static_cast<uart_port_t>(CONFIG_ESP_CONSOLE_UART_NUM);
-#else
-/* ESP-IDF throws a console write away while its USB monitor says no host is connected. The monitor looks once per tick
- * for the frame marker the PC sends every millisecond. Our tick is a millisecond too, so now and then a look falls
- * between two markers, and after a few of those the monitor says "not connected" until its next look. A line printed
- * in that millisecond never left the panel: measured as 1 answer in 12216 during a firmware update, most often right
- * after a flash write, and the host then gave the update up. So a "not connected" is only believed once it has lasted
- * a few looks. main/CMakeLists.txt routes the driver's question here (--wrap). */
-extern "C" bool __real_usb_serial_jtag_is_connected(void);
-static std::atomic<uint32_t> s_usb_gaps{0};  /* times a false "not connected" was caught, for get_info */
-extern "C" bool __wrap_usb_serial_jtag_is_connected(void)
-{
-    static std::atomic<bool> gone{false};
-    if (__real_usb_serial_jtag_is_connected()) {
-        gone = false;
-        return true;
-    }
-    if (gone) return false;  /* really unplugged: do not wait again at every line */
-    for (int i = 0; i < 16; ++i) {  /* 4 ms: four looks of the monitor */
-        esp_rom_delay_us(250);
-        if (__real_usb_serial_jtag_is_connected()) {
-            s_usb_gaps++;
-            return true;
-        }
-    }
-    gone = true;
-    return false;
-}
-#endif
 
 static void host_link_start(void)
 {
-#ifdef CONFIG_ESP_CONSOLE_UART
     ESP_ERROR_CHECK(uart_driver_install(HOST_UART, 8192, 8192, 0, nullptr, 0));
     uart_vfs_dev_use_driver(HOST_UART);
-#else
-    usb_serial_jtag_driver_config_t usb = {};
-    usb.rx_buffer_size = 8192;
-    usb.tx_buffer_size = 8192;
-    ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb));
-    usb_serial_jtag_vfs_use_driver();
-#endif
 }
 
 /* Waits up to 20 ms for input. uart_read_bytes waits for the whole count, so it asks only for what has arrived. */
 static int host_link_read(uint8_t *buffer, size_t size)
 {
-#ifdef CONFIG_ESP_CONSOLE_UART
     size_t ready = 0;
     uart_get_buffered_data_len(HOST_UART, &ready);
     return uart_read_bytes(HOST_UART, buffer, static_cast<uint32_t>(ready ? std::min(ready, size) : 1), pdMS_TO_TICKS(20));
-#else
-    return usb_serial_jtag_read_bytes(buffer, size, pdMS_TO_TICKS(20));
-#endif
 }
 
 /* Backlight level restored by AD_DISPLAY_WAKE; set by the host with AD_BRIGHTNESS
@@ -182,13 +119,8 @@ static void brightness_flush_if_due(void)
 static const char *STORE_PATH = "/store", *STORE_LABEL = "storage";
 static const char *LAYOUT_FILE = "/store/layout.json", *LAYOUT_BACKUP = "/store/layout.bak",
                   *LAYOUT_TEMP = "/store/layout.tmp";
-/* All one AD_CFG push can carry (cfg_buf), so every layout is kept; reported as layoutMax. The P4 boards have the RAM
- * for twice what the S3 boards take. */
-#if CONFIG_IDF_TARGET_ESP32P4
+/* All one AD_CFG push can carry (cfg_buf), so every layout is kept; reported as layoutMax. */
 static constexpr size_t LAYOUT_MAX = 16384;
-#else
-static constexpr size_t LAYOUT_MAX = 8192;
-#endif
 static constexpr int64_t LAYOUT_SAVE_INTERVAL_US = 10LL * 60 * 1000000;
 static std::string s_layout_pending;
 static uint32_t s_layout_version_seen = 0, s_layout_version_saved = 0;
@@ -289,13 +221,12 @@ static bool layout_load(const char *path)
     return true;
 }
 
-/* The key grid (docs/GRID.md). A board that offers a larger grid than 6 x 3 starts on 7 x 4 and keeps the user's
- * choice (AD_GRID) in NVS; every other board stays on 6 x 3 and reports protocol 4. */
+/* The key grid (docs/GRID.md): 6 x 3, 7 x 4 or 8 x 4. The panel starts on 7 x 4 and keeps the user's choice (AD_GRID)
+ * in NVS. */
 static const char *GRID_KEY = "grid";
 
 static void grid_setup(void)
 {
-#if DECK_GRID_CHOICE
     static const deck_grid_t offered[] = {{6, 3}, {7, 4}, {8, 4}};
     deck_model_offer_grids(offered, sizeof(offered) / sizeof(offered[0]));
     deck_grid_t grid = {7, 4};
@@ -309,7 +240,6 @@ static void grid_setup(void)
         nvs_close(handle);
     }
     deck_model_set_grid(grid);
-#endif
 }
 
 static void grid_save(deck_grid_t grid)
@@ -523,7 +453,7 @@ static bool parse_percent(const char *text, long low, long high, int *out)
     return true;
 }
 /* USB console: line protocol with the Windows host. The panel has no network
- * stack; the host link (USB, or UART on the Sunton board) is the only transport. */
+ * stack; the host link (UART0 through the board's CH343 bridge) is the only transport. */
 static void usb_console_task(void *)
 {
     static uint8_t received[2048];
@@ -635,20 +565,16 @@ static void usb_console_task(void *)
                 cJSON *reply=cJSON_CreateObject();const esp_app_desc_t *app=esp_app_get_description();
                 cJSON_AddStringToObject(reply,"type","info");cJSON_AddStringToObject(reply,"boardId",BOARD_ID);
                 cJSON_AddStringToObject(reply,"firmwareVersion",app->version);cJSON_AddNumberToObject(reply,"bootId",boot_id);
-                /* Protocol 5 only on a board that offers another grid than 6 x 3, so an older host refuses it instead
-                 * of sending it 6-wide slot numbers (docs/GRID.md). */
-                cJSON_AddNumberToObject(reply,"protocol",DECK_GRID_CHOICE?TESSERA_PROTOCOL_GRID:TESSERA_PROTOCOL);
-#if DECK_GRID_CHOICE
+                cJSON_AddNumberToObject(reply,"protocol",TESSERA_PROTOCOL);
                 {const deck_grid_t grid=deck_model_grid();cJSON_AddNumberToObject(reply,"cols",grid.cols);cJSON_AddNumberToObject(reply,"rows",grid.rows);
                  deck_grid_t offered[DECK_GRIDS_MAX];const int offered_count=deck_model_grids(offered,DECK_GRIDS_MAX);
                  cJSON *grids=cJSON_AddArrayToObject(reply,"grids");
                  for(int i=0;i<offered_count;++i){cJSON *pair=cJSON_CreateArray();cJSON_AddItemToArray(pair,cJSON_CreateNumber(offered[i].cols));
                      cJSON_AddItemToArray(pair,cJSON_CreateNumber(offered[i].rows));cJSON_AddItemToArray(grids,pair);}}
-#endif
                 cJSON_AddNumberToObject(reply,"uptime",esp_timer_get_time()/1000000);cJSON_AddNumberToObject(reply,"heap",heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
                 cJSON_AddNumberToObject(reply,"psramFree",heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
-                /* Screen and image cache size; a host that finds none assumes 1024 x 600 and 8 MiB. */
-                cJSON_AddNumberToObject(reply,"w",SCREEN_W);cJSON_AddNumberToObject(reply,"h",SCREEN_H);
+                /* The screen as the UI sees it (landscape) and the image cache size. */
+                cJSON_AddNumberToObject(reply,"w",BSP_SCREEN_W);cJSON_AddNumberToObject(reply,"h",BSP_SCREEN_H);
                 cJSON_AddNumberToObject(reply,"imgCache",static_cast<double>(deck_image_cache_limit()));
                 cJSON_AddStringToObject(reply,"reset",reset_reason);cJSON_AddNumberToObject(reply,"ota",1);
                 cJSON_AddNumberToObject(reply,"imgAck",1);  /* "AD_IMG_BEGIN <id> <bytes> <crc> ack", see deck_images.cpp */
@@ -660,9 +586,6 @@ static void usb_console_task(void *)
                 cJSON_AddNumberToObject(reply,"agentsMax",DECK_AGENTS_MAX);
                 cJSON_AddNumberToObject(reply,"layoutSaved",static_cast<double>(s_layout_saved_unix));
                 cJSON_AddNumberToObject(reply,"draws",s_draws.exchange(0));
-#ifndef CONFIG_ESP_CONSOLE_UART
-                cJSON_AddNumberToObject(reply,"usbGaps",s_usb_gaps.load());
-#endif
                 cJSON_AddNumberToObject(reply,"drawMaxMs",s_draw_max_us.exchange(0)/1000.0);
                 app_confirm();  /* the host can talk to this firmware: keep it */
                 char *text=cJSON_PrintUnformatted(reply);
@@ -922,19 +845,14 @@ extern "C" void app_main(void)
 
     bsp_display_cfg_t cfg = {};
     cfg.lvgl_port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
-#if CONFIG_IDF_TARGET_ESP32P4
-    // CSI and PPA share DW-GDMA's private interrupt group. Allocate/start
-    // their channels on the same core in UI, capture and USB maintenance.
+    // The PPA and the panel's DMA share DW-GDMA's private interrupt group: keep LVGL on core 0 with them.
     cfg.lvgl_port_cfg.task_affinity = 0;
-#endif
-    cfg.buffer_size = SCREEN_W * 240;  /* 240 lines of the screen as the UI sees it */
-    /* The vendor BSP's BSP_LCD_DRAW_BUFF_DOUBLE is misleadingly defined as
-     * (0), so asking for it explicitly still selects single buffering; the
-     * double_buffer flag below is what actually enables the second buffer. */
+    /* Two 240-line draw buffers of the landscape screen (600 KB each) and the PPA's output buffer, all in PSRAM: LVGL
+     * draws the next stripe while the PPA turns the last one onto the panel. */
+    cfg.buffer_size = BSP_SCREEN_W * 240;
     cfg.double_buffer = true;
     cfg.flags.buff_dma = false;
     cfg.flags.buff_spiram = true;
-    cfg.flags.sw_rotate = true;
     cfg.lvgl_port_cfg.task_stack = 65536;
     cfg.lvgl_port_cfg.task_stack_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
 
@@ -946,15 +864,6 @@ extern "C" void app_main(void)
         vTaskDelay(pdMS_TO_TICKS(2000));
         esp_restart();
     }
-#if DISPLAY_ROTATION
-    /* A portrait panel run as landscape: LVGL draws 1280 x 800, the PPA turns each flushed area onto the panel in
-     * hardware (sw_rotate with CONFIG_LVGL_PORT_ENABLE_PPA) and LVGL turns the touch points back. Before ui_init,
-     * which lays the screens out for the size LVGL reports. */
-    if (bsp_display_lock(0)) {
-        lv_display_set_rotation(display, DISPLAY_ROTATION == 90 ? LV_DISPLAY_ROTATION_90 : LV_DISPLAY_ROTATION_270);
-        bsp_display_unlock();
-    }
-#endif
 
 
     bool ui_loaded = false;

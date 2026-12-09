@@ -1,91 +1,19 @@
-menu "Tessera board"
+menu "Tessera"
 
-    choice TESSERA_P4_BOARD
-        prompt "ESP32-P4 board"
-        depends on IDF_TARGET_ESP32P4
-        default TESSERA_BOARD_P4_GUITION
-        help
-            Picks the screen controller, pins and host link of the ESP32-P4 build.
-
-        config TESSERA_BOARD_P4_GUITION
-            bool "GUITION JC1060P470C (1024 x 600, JD9165, native USB)"
-        config TESSERA_BOARD_P4_CROWPANEL7
-            bool "Elecrow CrowPanel Advance 7.0 (1024 x 600, EK79007, USB-UART bridge)"
-        config TESSERA_BOARD_P4_WS10
-            bool "Waveshare ESP32-P4-WIFI6-DB + 10.1-DSI-TOUCH-A (1280 x 800, JD9365, USB-UART bridge)"
-    endchoice
-
-    # The 10.1" Waveshare panel is 800 x 1280 portrait; Tessera runs it as 1280 x 800 landscape. The PPA turns each
-    # flushed area in hardware and LVGL turns the touch points to match. Which way round depends on how the panel is
-    # mounted (cable at the left or at the right), which is to be checked on the hardware (docs/WS10.md).
-    choice TESSERA_WS10_ROTATION
+    # The 10.1" panel is 800 x 1280 portrait; Tessera runs it as 1280 x 800 landscape. The PPA turns each flushed
+    # area in hardware and LVGL turns the touch points to match. Which way round depends on how the screen is mounted
+    # (cable at the left or at the right), which is to be checked on the hardware (docs/WS10.md).
+    choice TESSERA_ROTATION
         prompt "Landscape rotation"
-        depends on TESSERA_BOARD_P4_WS10
-        default TESSERA_WS10_ROTATION_90
-        config TESSERA_WS10_ROTATION_90
+        default TESSERA_ROTATION_90
+        config TESSERA_ROTATION_90
             bool "90 degrees"
-        config TESSERA_WS10_ROTATION_270
-            bool "270 degrees"
+        config TESSERA_ROTATION_270
+            bool "270 degrees (if the picture is upside down at 90)"
     endchoice
 
-    # LVGL display rotation in degrees: 0 on the landscape panels, 90 or 270 on a portrait panel run as landscape.
     config TESSERA_DISPLAY_ROTATION
         int
-        default 90 if TESSERA_WS10_ROTATION_90
-        default 270 if TESSERA_WS10_ROTATION_270
-        default 0
-
-    choice TESSERA_BOARD
-        prompt "Board"
-        depends on IDF_TARGET_ESP32S3
-        default TESSERA_BOARD_S3_WS7
-        help
-            Picks the pins and host link of the ESP32-S3 build.
-
-        config TESSERA_BOARD_S3_WS7
-            bool "Waveshare ESP32-S3-Touch-LCD-7 (800 x 480, native USB)"
-        config TESSERA_BOARD_S3_WS7B
-            bool "Waveshare ESP32-S3-Touch-LCD-7B (1024 x 600, native USB)"
-        config TESSERA_BOARD_S3_8048S070
-            bool "Sunton/Guition ESP32-8048S070 (800 x 480, CH340 on UART0)"
-        config TESSERA_BOARD_S3_CROWPANEL7
-            bool "Elecrow CrowPanel Advance 7.0 ESP32-S3 (800 x 480, CH340K on UART0)"
-    endchoice
-
-    # The id the panel reports in get_info. The Guition P4 keeps "tessera-p4", the id of every release so far.
-    # Newer Guition boards have a v3.x chip, which needs its own build (boards/tessera-p4-v3.defaults).
-    config TESSERA_BOARD_ID
-        string
-        default "tessera-p4-v3" if TESSERA_BOARD_P4_GUITION && !ESP32P4_SELECTS_REV_LESS_V3
-        default "tessera-p4" if TESSERA_BOARD_P4_GUITION
-        default "tessera-p4-crowpanel7" if TESSERA_BOARD_P4_CROWPANEL7
-        default "tessera-p4-ws10" if TESSERA_BOARD_P4_WS10
-        default "tessera-s3-ws7" if TESSERA_BOARD_S3_WS7
-        default "tessera-s3-ws7b" if TESSERA_BOARD_S3_WS7B
-        default "tessera-s3-8048s070" if TESSERA_BOARD_S3_8048S070
-        default "tessera-s3-crowpanel7" if TESSERA_BOARD_S3_CROWPANEL7
-
-    # A board whose screen has room for more keys than 6 x 3 selects this: the user can switch between 6 x 3, 7 x 4
-    # and 8 x 4 (AD_GRID), the panel reports protocol 5 and keeps room for 32 keys (docs/GRID.md).
-    config TESSERA_GRID_CHOICE
-        bool "Offer 7 x 4 and 8 x 4 keys"
-        default n
-        help
-            For a screen with room for more keys than 6 x 3. Set in the board's boards/*.defaults file.
-
-    # A screen of 1280 x 800 and up selects this: the cockpit is drawn a quarter larger, and its text one size up
-    # (DejaVu 30 and 34, bold 30, 34 and 50, Montserrat 60), which adds about 400 KB of fonts to the firmware.
-    config TESSERA_LARGE_SCREEN
-        bool "Large type for a 1280 x 800 screen"
-        default n
-        help
-            For a screen of 1280 x 800 or larger. Set in the board's boards/*.defaults file.
-
-    config TESSERA_IMAGE_CACHE_KB
-        int "Key image cache (KiB)"
-        depends on IDF_TARGET_ESP32S3
-        range 512 8192
-        default 2048
-        help
-            Decoded key images kept in PSRAM. The P4 keeps 8 MiB; the S3 boards have 8 MB of PSRAM in all.
+        default 270 if TESSERA_ROTATION_270
+        default 90
 endmenu

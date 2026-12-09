@@ -90,7 +90,7 @@ def main():
     try:
         panel.send_line('{"cmd":"get_info","heartbeat":true}')
         first = panel.wait_for('info')
-        assert first['boardId'] == 'tessera-p4'
+        assert first['boardId'] == 'tessera-p4-ws10'
         panel.config([
             {'id': 1, 'label': 'USB "test"', 'icon': 'ok', 'color': '#35D07F'},
             {'id': 18, 'label': 'Slot 18 / é', 'icon': 'lc:e038', 'color': '#FFA868',

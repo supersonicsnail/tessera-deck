@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+This fork now runs on one hardware setup only: the Waveshare ESP32-P4-WIFI6-DB with the Waveshare 10.1-DSI-TOUCH-A screen, in landscape at 1280 x 800. Not run on the board yet.
+
+- Panel: 7 x 4 keys at first, and the editor can switch it to 6 x 3 or 8 x 4. Protocol 5 reports the key grid, and the host, the editor, the terminal, the CLI and the control API take the grid from the panel. Pages made on another grid are converted by row and column, and keys that do not fit are hidden, never deleted ([docs/GRID.md](docs/GRID.md)).
+- A native 1280 x 800 layout with larger type for every screen.
+- Firmware: the board support for the other boards is gone. The board code is `esp/components/tessera_ws10` (JD9365 panel over two DSI lanes, GT9271 touch, backlight over I2C, landscape through the PPA); the host link is UART0 at 921600 baud through the board's CH343 bridge. One package, `tessera-firmware-<version>.zip`.
+- Host: only the board id `tessera-p4-ws10` and protocol 5 are accepted, and the firmware dialog accepts only an ESP32-P4 of revision v3.x. *Check for updates* looks at this fork's releases.
+- Removed: the firmware, docs and photos for the GUITION, CrowPanel, Sunton and Waveshare 7-inch boards, the printable consoles, and the project website page.
+
 ## 1.2.13
 
 The panel firmware changes for the 12 readings, so give the panel an *Update* after you update Tessera. A panel on 1.2.12 works with this host and shows 8 readings until then.
@@ -186,7 +196,7 @@ Fixes in the host, the editor and the OBS plugin. The panel firmware is the same
 A panel with 0.7.0 or later takes this version with *Update*. An older panel, or one with the Wi-Fi beta firmware, needs *Full install* once, and so does a CrowPanel the first time. *Update* from 1.1.0 has not been tried on the S3 boards.
 
 - Firmware, Waveshare ESP32-S3-Touch-LCD-7: the pixel clock is 12 MHz instead of 16, so the screen refreshes 29 times a second instead of 39. The first test on a real board ran at 12 MHz and was stable; on this board 16 MHz has made the picture jump in other projects while PSRAM was busy. The same test found the display, touch, keys, PC actions and the native USB link working.
-- Firmware: a build for the Elecrow CrowPanel Advance 7.0 (ESP32-P4), contributed by joern-h. The panel reports the board id `tessera-p4-crowpanel7`, which the host now accepts. CI builds it, and the release has its package, `tessera-firmware-tessera-p4-crowpanel7-<version>.zip`. It works on the contributor's board, colors and touch included; [CROWPANEL.md](docs/CROWPANEL.md) has the details.
+- Firmware: a build for the Elecrow CrowPanel Advance 7.0 (ESP32-P4), contributed by joern-h. The panel reports the board id `tessera-p4-crowpanel7`, which the host now accepts. CI builds it, and the release has its package, `tessera-firmware-tessera-p4-crowpanel7-<version>.zip`. It works on the contributor's board, colors and touch included; [CROWPANEL.md](https://github.com/catorendal-a11y/tessera-deck/blob/main/docs/CROWPANEL.md) has the details.
 - The update check offers the firmware package for the connected board. The board id never reached it before, so an S3 or CrowPanel panel was offered the GUITION P4 package. The editor's firmware dialog names the board of each package and preselects the one for the connected board. When the panel does not say which board it is, you choose, since nothing refuses the GUITION package on a CrowPanel. `tools/package_firmware.py` refuses a `--board` that does not match the build.
 - Firmware: the panel opens with a boot screen. The logo builds itself tile by tile and the wordmark switches on column by column, then the logo fades out and the keys appear, 1.4 s in all. The backlight now comes on with the first boot frame, so the panel no longer flashes grey at power-on.
 - Ready-made keys for Shut down, Restart, Sleep and Sign out, which ask you to hold to confirm, and for Game Bar, New folder, Rename, System info and new or private browser windows.
@@ -205,7 +215,7 @@ A panel with 0.7.0 or later takes this version with *Update*. An older panel, or
 
 A panel with 0.7.0 or later takes this version with *Update*. An older panel, or one with the Wi-Fi beta firmware, needs *Full install* once. The two ESP32-S3 boards need *Full install* the first time, and their firmware has not been tested on S3 hardware.
 
-- Experimental firmware for two ESP32-S3 boards with an 800 x 480 screen, the Waveshare ESP32-S3-Touch-LCD-7 and the Sunton ESP32-8048S070. It has not run on real S3 hardware. [S3.md](docs/S3.md) has the build commands and the open points. The P4 firmware and its screen are unchanged.
+- Experimental firmware for two ESP32-S3 boards with an 800 x 480 screen, the Waveshare ESP32-S3-Touch-LCD-7 and the Sunton ESP32-8048S070. It has not run on real S3 hardware. [S3.md](https://github.com/catorendal-a11y/tessera-deck/blob/main/docs/S3.md) has the build commands and the open points. The P4 firmware and its screen are unchanged.
 - Firmware: the screen layout is scaled to the display size at start. 1024 x 600 draws as before.
 - Firmware: `get_info` reports the screen size and the image cache size (`w`, `h`, `imgCache`). The host assumes 1024 x 600 and 8 MiB when firmware does not send them.
 - Host: the firmware dialog and the update check pick the package for the connected board. S3 packages are named `tessera-firmware-<board>-<version>.zip`, and a package for another board is refused.

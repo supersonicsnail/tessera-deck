@@ -162,7 +162,7 @@ class FirmwareInstallTests(unittest.TestCase):
         import firmware_update
         from test_firmware_update import fake_build
         folder = Path(self.temp.name)
-        package = firmware_update.build_package(fake_build(folder), folder / 'dist', '1.2.3', 2)
+        package = firmware_update.build_package(fake_build(folder), folder / 'dist', '1.2.3', 5)
         editor = tessera_app.Editor(self.profiles, Mock(**{'processes.return_value': []}),
                                     dashboard=lambda: {'running': False, 'device': {}})
         editor.last_release = {'newer': True, 'latest': '9.9.9'}

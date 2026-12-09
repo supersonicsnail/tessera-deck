@@ -10,7 +10,7 @@ struct DeckImage {
     std::vector<uint16_t> durations;
 };
 std::shared_ptr<const DeckImage> deck_image_get(const char* id);
-// Decoded bytes kept between pages: 8 MiB on the P4, CONFIG_TESSERA_IMAGE_CACHE_KB on the S3 boards.
+// Decoded bytes kept between pages: 8 MiB.
 size_t deck_image_cache_limit();
 // Decoded bytes and number of cached images (diagnostics and tests); the limit between pages, one page more while its images upload.
 void deck_image_cache_stats(size_t* bytes, size_t* count);

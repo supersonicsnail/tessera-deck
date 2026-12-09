@@ -649,8 +649,8 @@ function panelProblem(error) {
   const pinned=/is set to use only (.+)$/.exec(error),port=['Program settings …',()=>appSettings().catch(showError)];
   // A device that opened but stayed silent may be the panel without firmware, so that stays the first thing offered.
   if(pinned)return [`Tessera is set to use only ${pinned[1]}, and no panel answered there. `+(silent?'A new panel needs its firmware first; if':'If')+' the panel has another port now, choose it in Program settings.',silent?firmware:port,error,silent?port:log];
-  if(/different device/i.test(error))return ['The USB device found is not a Tessera panel. Plug in the panel with its USB Serial/JTAG port.',log,error];
-  return ["No panel found. Check the USB cable and use the board's USB Serial/JTAG port; a new panel needs its firmware first.",firmware,error,log];
+  if(/different device/i.test(error))return ['The USB device found is not a Tessera panel. Plug the cable into the board\'s USB-C port.',log,error];
+  return ["No panel found. Use a cable that carries data in the board's USB-C port; a new panel needs its firmware first.",firmware,error,log];
 }
 /* Blocking states sit in a fixed bar until they clear; toasts stay for passing news. The first state that applies wins.
    Each state: [applies, text, main action or null, raw error for a second line, second action]. */

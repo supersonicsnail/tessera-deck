@@ -32,8 +32,8 @@ body:
     id: board
     attributes:
       label: Board
-      description: Tessera is made for the GUITION 7-inch ESP32-P4 board (JC1060P470C). Say so if yours is different.
-      placeholder: GUITION JC1060P470C
+      description: This fork runs on the Waveshare ESP32-P4-WIFI6-DB with the 10.1-DSI-TOUCH-A screen. Say so if yours is different.
+      placeholder: Waveshare ESP32-P4-WIFI6-DB + 10.1-DSI-TOUCH-A
   - type: input
     id: os
     attributes:

@@ -22,39 +22,22 @@ extern const lv_font_t fq_font_dejavu_bold_20;
 extern const lv_font_t fq_font_dejavu_bold_24;
 extern const lv_font_t fq_font_dejavu_bold_28;
 extern const lv_font_t fq_font_dejavu_bold_40;
-/* A screen of 1280 x 800 and up (CONFIG_TESSERA_LARGE_SCREEN, or TESSERA_LARGE_SCREEN in the native tests) also links
- * the type one size up; every other board leaves these fonts out of its firmware. */
-#if defined(CONFIG_TESSERA_LARGE_SCREEN) || defined(TESSERA_LARGE_SCREEN)
-#define UI_LARGE_FONTS 1
+/* The type one size up, for the 1280 x 800 screen. */
 extern const lv_font_t fq_font_dejavu_30;
 extern const lv_font_t fq_font_dejavu_34;
 extern const lv_font_t fq_font_dejavu_bold_30;
 extern const lv_font_t fq_font_dejavu_bold_34;
 extern const lv_font_t fq_font_dejavu_bold_50;
 extern const lv_font_t fq_font_montserrat_60;
-#else
-#define UI_LARGE_FONTS 0
-#endif
 
 namespace {
-/* Drawn for 1024 x 600. ui_init reads the screen's size and scales every length by sc(), so a 7" 800 x 480 screen
- * gets the same layout at about the same physical size, with text one size down (fit), and a 10.1" 1280 x 800 screen
- * gets it a quarter larger, with text one size up (large). */
-int W=1024,H=600,Rail=84,Pad=26,Top=22,ContentW=W-Rail-2*Pad,HeadH=50,RailTop=84,RailPitch=60;
-float scale=1;bool small=false,large=false;
+/* The screen is 1280 x 800 (the Waveshare 10.1", turned to landscape). The layout is written in units of a 1024 x 600
+ * design and every length goes through sc(), a quarter larger; the text is one size up from the design (fit). */
+int W=1280,H=800,Rail=84,Pad=26,Top=22,ContentW=W-Rail-2*Pad,HeadH=50,RailTop=84,RailPitch=60;
+float scale=1.25f;
 int sc(int v) {return static_cast<int>(std::lround(v*scale));}
-/* The type for text drawn at `font` on 1024 x 600, one size down on a small screen and one size up on a large one. */
-const lv_font_t *fit_to(const lv_font_t *font,bool down,bool up) {
-    if(down){
-        if(font==&fq_font_dejavu_20)return &fq_font_dejavu_16;
-        if(font==&fq_font_dejavu_24)return &fq_font_dejavu_20;
-        if(font==&fq_font_dejavu_28)return &fq_font_dejavu_24;
-        if(font==&fq_font_dejavu_bold_24)return &fq_font_dejavu_bold_20;
-        if(font==&fq_font_dejavu_bold_28)return &fq_font_dejavu_bold_24;
-        if(font==&fq_font_dejavu_bold_40)return &fq_font_dejavu_bold_28;
-        return font;  /* 16 and bold 20 are the smallest DejaVu sizes */
-    }
-#if UI_LARGE_FONTS
+/* The type for text drawn at `font` in the 1024 x 600 design: one size up when `up`. */
+const lv_font_t *fit_to(const lv_font_t *font,bool up) {
     if(up){
         if(font==&fq_font_dejavu_16)return &fq_font_dejavu_20;
         if(font==&fq_font_dejavu_20)return &fq_font_dejavu_24;
@@ -69,18 +52,14 @@ const lv_font_t *fit_to(const lv_font_t *font,bool down,bool up) {
         if(font==&lv_font_montserrat_32)return &lv_font_montserrat_40;
         if(font==&lv_font_montserrat_24)return &lv_font_montserrat_32;
     }
-#else
-    (void)up;
-#endif
     return font;
 }
-const lv_font_t *fit(const lv_font_t *font) {return fit_to(font,small,large);}
-/* Inside a key, lengths and type follow the key's own size: 7 x 4 keys on 1280 x 800 are about the size of 6 x 3 keys
- * on 1024 x 600 and are drawn like them; 6 x 3 keys there are a quarter larger and get the larger type. On every
- * other screen key_scale is the screen's scale, so ks() is sc() and kfit() is fit(). */
+const lv_font_t *fit(const lv_font_t *font) {return fit_to(font,true);}
+/* Inside a key, lengths and type follow the key's own size: 7 x 4 keys (145 x 159) are about the size of the design's
+ * keys and are drawn like them; 6 x 3 keys are a quarter larger and get the larger type, 8 x 4 keys a little smaller. */
 float key_scale=1;bool key_large=false;
 int ks(int v) {return static_cast<int>(std::lround(v*key_scale));}
-const lv_font_t *kfit(const lv_font_t *font) {return fit_to(font,small,key_large);}
+const lv_font_t *kfit(const lv_font_t *font) {return fit_to(font,key_large);}
 /* From a label's top to its baseline. */
 int ascent(lv_obj_t *shown) {const auto *font=lv_obj_get_style_text_font(shown,LV_PART_MAIN);return lv_font_get_line_height(font)-font->base_line;}
 using namespace ui_palette;
@@ -325,7 +304,6 @@ const lv_font_t *title_font(const deck_button_t& value) {
 /* The ring's inside is about 88 px wide: longer values ("3.8GHz", "302rpm") step down a size instead of spilling over. */
 const lv_font_t *gauge_font(const char *text) {
     size_t n=strlen(text);
-    if(small)return n<=4?&fq_font_dejavu_bold_20:&fq_font_dejavu_16;  /* a 69 px inside */
     return kfit(n<=4?&fq_font_dejavu_bold_28:n==5?&fq_font_dejavu_bold_24:&fq_font_dejavu_bold_20);
 }
 /* Sets a ring's value and its size, keeping the line centred where it was. */
@@ -348,7 +326,7 @@ void build_keys() {
     memset(keys,0,sizeof(keys));memset(ids,0,sizeof(ids));memset(flash_until,0,sizeof(flash_until));
     const deck_grid_t grid=deck_model_grid();const int Cols=grid.cols,Rows=grid.rows,Slots=Cols*Rows;
     const int Gap=sc(12),KeyW=(ContentW-(Cols-1)*Gap)/Cols,KeyH=(H-2*Top-HeadH-(Rows-1)*Gap)/Rows;  /* 138 x 160 at 6 x 3 on 1024 x 600 */
-    key_scale=large?LV_MIN(KeyW/138.f,KeyH/160.f):scale;key_large=key_scale>1.1f;  /* 7 x 4 on 1280 x 800: 145 x 159, about 1 */
+    key_scale=LV_MIN(KeyW/138.f,KeyH/160.f);key_large=key_scale>1.1f;  /* 7 x 4 on 1280 x 800: 145 x 159, about 1 */
     const int count=deck_model_button_count();
     bool covered[DECK_MAX_BUTTONS]{};
     for(int n=0;n<count;++n){deck_button_t wide{};
@@ -383,7 +361,7 @@ void build_keys() {
             const int ring=ks(104);
             ring_arc[slot]=make_ring(tile,ring,ks(8),0x0A0E10,value.color,value.gauge_percent);lv_obj_set_pos(ring_arc[slot],cx-ring/2,cy-ring/2);
             gauge[slot]=true;
-            auto *shown=value_label[slot]=label(tile,value.gauge_text,cx-KeyW/2,cy-18,KeyW,fit_to(&fq_font_dejavu_bold_28,false,key_large),value.color);
+            auto *shown=value_label[slot]=label(tile,value.gauge_text,cx-KeyW/2,cy-18,KeyW,fit_to(&fq_font_dejavu_bold_28,key_large),value.color);
             gauge_value(shown,value.gauge_text);
             lv_obj_set_style_text_align(shown,LV_TEXT_ALIGN_CENTER,0);
             if(value.gauge_badge[0])glyph(tile,value.gauge_badge,ks(18),ks(18),ks(20),Muted);
@@ -391,7 +369,7 @@ void build_keys() {
             auto& target=images[slot];target.image=image;target.widget=lv_image_create(tile);
             lv_obj_set_pos(target.widget,cx-image->width/2,cy-image->height/2);lv_obj_set_clickable(target.widget,false);
             image_frame(target);
-        } else if(!(glyph_label[slot]=glyph(tile,value.icon,cx,cy,large?ks(60):60,value.color))){
+        } else if(!(glyph_label[slot]=glyph(tile,value.icon,cx,cy,ks(60),value.color))){
             auto *symbol=glyph_label[slot]=label(tile,fallback_icon(value.icon),0,cy-26,KeyW,&lv_font_montserrat_48,value.color);  /* icon size, not scaled */
             lv_obj_set_style_text_align(symbol,LV_TEXT_ALIGN_CENTER,0);
         }
@@ -569,7 +547,7 @@ void build_agents() {
                smaller type; a question that still does not fit gets Deny only, and Claude asks in its own dialog. */
             auto *asked=label(lane,agent.text,sc(26),sc(62),text_w,fit(&fq_font_dejavu_20),Soft);
             lv_label_set_long_mode(asked,LV_LABEL_LONG_WRAP);lv_obj_set_height(asked,LV_SIZE_CONTENT);lv_obj_update_layout(asked);
-            if(lv_obj_get_height(asked)>sc(76)){lv_obj_set_style_text_font(asked,small?&lv_font_montserrat_14:fit(&fq_font_dejavu_16),0);lv_obj_update_layout(asked);}
+            if(lv_obj_get_height(asked)>sc(76)){lv_obj_set_style_text_font(asked,fit(&fq_font_dejavu_16),0);lv_obj_update_layout(asked);}
             fits=lv_obj_get_height(asked)<=sc(80);lv_obj_set_height(asked,sc(80));
         } else {
             lane_text[i]=label(lane,agent_words(agent),sc(26),sc(68),text_w,fit(&fq_font_dejavu_20),agent.state==DECK_AGENT_IDLE?Dim:Soft);
@@ -686,7 +664,7 @@ void draw_stat(int i,const deck_stat_t& stat) {
     if(strcmp(lv_label_get_text(stat_value[i]),stat.value)){lv_label_set_text(stat_value[i],stat.value);resized=true;}
     if(strcmp(lv_label_get_text(stat_unit[i]),stat.unit)){lv_label_set_text(stat_unit[i],stat.unit);resized=true;}
     /* "123.4M /s" or "12d 23h" is wider than the card in the big font: step down until value, gap and unit fit. */
-    if(resized)for(const lv_font_t *font:{small?&lv_font_montserrat_40:fit(&lv_font_montserrat_48),fit(&lv_font_montserrat_32),fit(&lv_font_montserrat_24)}) {
+    if(resized)for(const lv_font_t *font:{fit(&lv_font_montserrat_48),fit(&lv_font_montserrat_32),fit(&lv_font_montserrat_24)}) {
         lv_obj_set_style_text_font(stat_value[i],font,0);lv_obj_update_layout(stat_value[i]);
         if(lv_obj_get_width(stat_value[i])+sc(6)+lv_obj_get_width(stat_unit[i])<=StatW-2*sc(20))break;
     }
@@ -709,7 +687,7 @@ void sync_stats() {
             auto *row=clear_box(card,inset,sc(44),inner,sc(62));
             lv_obj_set_flex_flow(row,LV_FLEX_FLOW_ROW);lv_obj_set_flex_align(row,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_END,LV_FLEX_ALIGN_CENTER);
             lv_obj_set_style_pad_column(row,sc(6),0);
-            stat_value[i]=lv_label_create(row);lv_label_set_text(stat_value[i],"");lv_obj_set_style_text_font(stat_value[i],small?&lv_font_montserrat_40:fit(&lv_font_montserrat_48),0);
+            stat_value[i]=lv_label_create(row);lv_label_set_text(stat_value[i],"");lv_obj_set_style_text_font(stat_value[i],fit(&lv_font_montserrat_48),0);
             stat_unit[i]=lv_label_create(row);lv_label_set_text(stat_unit[i],"");lv_obj_set_style_text_font(stat_unit[i],fit(&fq_font_dejavu_16),0);
             lv_obj_set_style_pad_bottom(stat_unit[i],sc(9),0);
             auto *track=box(card,inset,StatH-sc(28),inner,sc(6),3,Bg);
@@ -971,7 +949,7 @@ void ambient_touched(lv_event_t *) {
 }
 void build_ambient() {
     ambient=lv_obj_create(nullptr);flat(ambient,Bg);
-    const int Down=large?(H-sc(600))/2:0;  /* 1280 x 800 is taller than 1024 x 600 scaled: the clock stays centred */
+    const int Down=(H-sc(600))/2;  /* 1280 x 800 is taller than 1024 x 600 scaled: the clock stays centred */
     ambient_clock=box(ambient,0,Down+sc(80),W,7*sc(42),0,Bg);
     ambient_meridiem=label(ambient,"",0,0,LV_SIZE_CONTENT,fit(&fq_font_dejavu_bold_40),Soft);
     ambient_date=label(ambient,"",0,Down+sc(404),W,fit(&fq_font_dejavu_bold_40),Text);lv_obj_set_style_text_align(ambient_date,LV_TEXT_ALIGN_CENTER,0);
@@ -980,7 +958,7 @@ void build_ambient() {
     lv_obj_set_flex_flow(row,LV_FLEX_FLOW_ROW);lv_obj_set_flex_align(row,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(row,sc(16),0);
     ambient_icon=label(row,"",0,0,60,&deck_lucide_60,Soft);lv_obj_set_style_text_align(ambient_icon,LV_TEXT_ALIGN_CENTER,0);lv_obj_set_hidden(ambient_icon,true);
-    if(large){  /* the icon font has one size: drawn larger, with room kept beside it */
+    {  /* the icon font has one size: drawn larger, with room kept beside it */
         const int grown=sc(60);lv_obj_set_style_transform_pivot_x(ambient_icon,30,0);lv_obj_set_style_transform_pivot_y(ambient_icon,deck_lucide_60.line_height/2,0);
         lv_obj_set_style_transform_scale(ambient_icon,grown*256/60,0);lv_obj_set_style_margin_left(ambient_icon,(grown-60)/2,0);lv_obj_set_style_margin_right(ambient_icon,(grown-60)/2,0);
     }
@@ -1139,7 +1117,6 @@ void update(lv_timer_t*) {
 
 extern "C" void ui_init(void) {
     W=lv_display_get_horizontal_resolution(nullptr);H=lv_display_get_vertical_resolution(nullptr);
-    scale=LV_MIN(W/1024.f,H/600.f);small=scale<.9f;large=UI_LARGE_FONTS&&scale>1.1f;key_scale=scale;
     Rail=sc(84);Pad=sc(26);Top=sc(22);HeadH=sc(50);RailTop=sc(84);RailPitch=sc(60);ContentW=W-Rail-2*Pad;
     FaderGap=sc(18);FaderW=(ContentW-4*FaderGap)/5;TrackW=sc(110);TrackH=H-2*Top-sc(216);
     StatGap=sc(14);StatW=(ContentW-3*StatGap)/4;StatH=sc(156);
@@ -1178,7 +1155,7 @@ extern "C" void ui_init(void) {
     lv_obj_bind_int(lock_badge,lock_subject,[](lv_obj_t *badge,int32_t locked){lv_obj_set_hidden(badge,locked!=1);});
     rail_items=clear_box(rail,0,0,Rail,H);
     /* Bold 20 is too wide for a narrower rail. */
-    link_label=label(rail,"NO PC",0,H-sc(74),Rail,small?&fq_font_dejavu_16:fit(&fq_font_dejavu_bold_20),Amber);lv_obj_set_style_text_align(link_label,LV_TEXT_ALIGN_CENTER,0);
+    link_label=label(rail,"NO PC",0,H-sc(74),Rail,fit(&fq_font_dejavu_bold_20),Amber);lv_obj_set_style_text_align(link_label,LV_TEXT_ALIGN_CENTER,0);
     lv_obj_bind_int(link_label,link_subject,hide_when_linked);
     clock_label=label(rail,"--:--",0,H-sc(44),Rail,fit(&fq_font_dejavu_20),Soft);lv_obj_set_style_text_align(clock_label,LV_TEXT_ALIGN_CENTER,0);
     for(lv_indev_t *indev=lv_indev_get_next(nullptr);indev;indev=lv_indev_get_next(indev))lv_indev_add_event_cb(indev,wake_touch,LV_EVENT_PRESSED,nullptr);

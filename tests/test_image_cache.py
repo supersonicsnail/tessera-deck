@@ -69,15 +69,6 @@ class ImageCacheTests(unittest.TestCase):
             panel.push_assets([{'icon': 'im:a'}], Mock(read=lambda name: raw))
         return sleep
 
-    def test_old_firmware_gets_160_byte_lines_and_a_pause_after_every_four(self):
-        panel, raw = self.panel(), image(12, 1300)
-        self.push(panel, raw)
-        data = [f'AD_IMG_DATA {offset} ' + raw[offset:offset + 160].hex() for offset in range(0, 1300, 160)]
-        self.assertEqual(panel.wire, [f'AD_IMG_BEGIN im:a 1300 {zlib.crc32(raw)}', *data[:4], ('sleep', .01),
-                                      *data[4:8], ('sleep', .01), data[8], 'AD_IMG_END', 'wait'])
-        self.assertEqual(panel.ser.flush.call_count, 2)
-        self.assertEqual(panel.assets_sent, {'im:a': 72 * 72 * 4 * 12})
-
     def test_a_panel_with_img_ack_gets_512_byte_lines_and_is_waited_for_every_2048_bytes(self):
         panel, raw = self.panel({'imgAck': 1}), image(12, 5000)
         sleep = self.push(panel, raw)

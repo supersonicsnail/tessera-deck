@@ -19,7 +19,7 @@ from host_runtime import candidate_ports
 
 
 def info(**fields):
-    base = {'type': 'info', 'boardId': 'tessera-p4', 'firmwareVersion': '1.2.3', 'bootId': 7}
+    base = {'type': 'info', 'boardId': 'tessera-p4-ws10', 'firmwareVersion': '1.2.3', 'bootId': 7}
     return (json.dumps(dict(base, **fields)) + '\n').encode()
 
 
@@ -74,16 +74,17 @@ class HandshakeTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def test_a_tessera_panel_is_accepted_and_its_protocol_recorded(self):
-        connected = panel('COM4', info(protocol=2))
-        self.assertEqual((connected.info['firmwareVersion'], connected.info['protocol']), ('1.2.3', 2))
+        connected = panel('COM4', info(protocol=5))
+        self.assertEqual((connected.info['firmwareVersion'], connected.info['protocol']), ('1.2.3', 5))
         self.assertFalse(FakeSerial.opened[0].closed)
 
-    def test_firmware_without_a_protocol_field_counts_as_protocol_one(self):
-        self.assertEqual(panel('COM4', info()).info['protocol'], 1)
+    def test_firmware_without_a_protocol_field_is_refused(self):
+        with self.assertRaisesRegex(deck.DeviceRejected, 'protocol 1 is not supported'):
+            panel('COM4', info())
 
     def test_early_key_events_from_an_older_session_are_ignored(self):
         early = b'{"type":"deck_event","id":3,"button":1,"label":"Build"}\n'
-        self.assertEqual(panel('COM4', early + info(protocol=2)).info['bootId'], 7)
+        self.assertEqual(panel('COM4', early + info(protocol=5)).info['bootId'], 7)
 
     def test_another_board_is_rejected_and_its_port_is_closed(self):
         with self.assertRaises(deck.DeviceRejected) as raised:
@@ -92,7 +93,7 @@ class HandshakeTests(unittest.TestCase):
         self.assertTrue(FakeSerial.opened[0].closed)
 
     def test_an_unsupported_protocol_asks_for_an_update(self):
-        for protocol in (99, 0, '2', None):
+        for protocol in (99, 0, 4, '5', None):
             with self.assertRaises(deck.DeviceRejected, msg=repr(protocol)) as raised:
                 panel('COM4', info(protocol=protocol))
             self.assertIn('not supported', str(raised.exception))
@@ -106,7 +107,7 @@ class HandshakeTests(unittest.TestCase):
             def open(self):
                 self.locked = self.exclusive
 
-        FakeSerial.script = info(protocol=2)
+        FakeSerial.script = info(protocol=5)
         with patch.object(panel_serial, 'serial', types.SimpleNamespace(Serial=Locking)):
             deck.PanelSerial('COM4', Mock())
         self.assertIs(FakeSerial.opened[0].locked, True)
@@ -149,11 +150,11 @@ class RestartOnTheSameLinkTests(unittest.TestCase):
 
     def connected(self, boot_after):
         FakeSerial.opened = []
-        link = panel('COM9', info(bootId=7, protocol=4))
+        link = panel('COM9', info(bootId=7, protocol=5))
         daemon = host_support.test_daemon(port='COM9', no_focus=True)
         daemon.log, daemon.publish_runtime = Mock(), Mock()
         daemon.panel, daemon.device_info = link, link.info
-        FakeSerial.script = info(bootId=boot_after, protocol=4)  # what the panel answers from now on
+        FakeSerial.script = info(bootId=boot_after, protocol=5)  # what the panel answers from now on
         reader = threading.Thread(target=daemon.reader_loop, args=(link,), daemon=True)
         reader.start()
         self.addCleanup(reader.join, 2)
@@ -299,7 +300,7 @@ class OtaUploadTests(unittest.TestCase):
         self.assertIn('FAIL checksum', str(raised.exception))
 
     def test_an_answer_the_panel_lost_does_not_stop_the_upload(self):
-        # measured on a GUITION panel with firmware 1.2.9: 1 answer in 12216 never left it, and it had all the data
+        # measured on a 7-inch panel of the original project with firmware 1.2.9: 1 answer in 12216 never left it, and it had all the data
         data = bytes(range(256)) * 40  # five windows
         for lost in ((2,), (2, 3), (5,)):  # one, two in a row, and the last one before AD_OTA_END
             with self.subTest(lost=lost):
@@ -499,7 +500,7 @@ class ReconnectProbeTests(unittest.TestCase):
     def test_a_panel_with_firmware_this_host_does_not_speak_is_opened_once_and_the_reason_stays(self):
         self.state.write_text(json.dumps({'port': 'COM6'}), encoding='utf-8')  # the CH340 panel, used before
         self.listed = [types.SimpleNamespace(device='COM6', vid=0x1A86, serial_number=None)]
-        FakeSerial.script = info(boardId='tessera-s3-crowpanel7', protocol=99)  # a newer firmware zip, an older host
+        FakeSerial.script = info(boardId='tessera-p4-ws10', protocol=99)  # a newer firmware zip, an older host
         daemon = self.daemon(port='')
         for _ in range(4):
             with self.assertRaises(OSError) as raised:

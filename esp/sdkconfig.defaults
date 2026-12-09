@@ -1,9 +1,10 @@
 CONFIG_IDF_TARGET="esp32p4"
 CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
-CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+# The board has 32 MB of NOR flash (Waveshare ESP32-P4-WIFI6-DB).
+CONFIG_ESPTOOLPY_FLASHSIZE_32MB=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_COMPILER_OPTIMIZATION_SIZE=y
-# The P4 sdkconfig has always had this. A fresh S3 sdkconfig needs it too, or GCC 15 warnings stop the build.
+# Without this GCC 15 warnings in the managed components stop the build.
 CONFIG_COMPILER_DISABLE_DEFAULT_ERRORS=y
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_XIP_FROM_PSRAM=y
@@ -52,10 +53,20 @@ CONFIG_IDF_EXPERIMENTAL_FEATURES=y
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 # CONFIG_LOG_DEFAULT_LEVEL_ERROR is not set
 CONFIG_LOG_DEFAULT_LEVEL=3
+# The host link: the board's only USB-C port ("Type-C UART") is a CH343P USB-UART bridge on UART0 (GPIO37 TX,
+# GPIO38 RX), with DTR/RTS wired to EN and BOOT for automatic download. The native USB pins only reach the header.
 # CONFIG_ESP_CONSOLE_UART_DEFAULT is not set
-CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
-# CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG is not set
+# CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG is not set
+CONFIG_ESP_CONSOLE_UART_CUSTOM=y
+CONFIG_ESP_CONSOLE_UART_CUSTOM_NUM_0=y
+CONFIG_ESP_CONSOLE_UART_TX_GPIO=37
+CONFIG_ESP_CONSOLE_UART_RX_GPIO=38
+CONFIG_ESP_CONSOLE_UART_BAUDRATE=921600
 CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+# Without this the UART interrupt waits out every flash write and received bytes are lost.
+CONFIG_UART_ISR_IN_IRAM=y
+# The panel is 800 x 1280 portrait; the PPA turns each flushed area to landscape in hardware, no CPU copy per frame.
+CONFIG_LVGL_PORT_ENABLE_PPA=y
 
 # Meant to keep panel->client segments small: the phone's return path drops
 # anything much above ~500 B (white-page signature: headers pass, body dies).

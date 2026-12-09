@@ -23,11 +23,9 @@ Panels with a 6 × 3 grid don't change: they keep protocol 4 and every message t
 ## Limits
 
 - 1 to 8 columns, 1 to 4 rows, at most 32 keys. A panel that reports anything else is refused with a message.
-- The grids a board offers: every board before the 10.1-inch one offers 6 × 3 only. The 10.1-inch board
-  (`tessera-p4-ws10`) offers 6 × 3, 7 × 4 and 8 × 4.
+- The panel (`tessera-p4-ws10`) offers 6 × 3, 7 × 4 and 8 × 4, and starts on 7 × 4.
 - A wide key covers 1 to 3 slots on one row, on every grid. Keys two rows tall are not part of this spec.
-- Firmware keeps room for as many keys as its largest grid has (`DECK_MAX_BUTTONS`: 18, or 32 on a board that
-  offers a larger grid).
+- Firmware keeps room for as many keys as its largest grid has (`DECK_MAX_BUTTONS`, 32).
 
 ## Protocol 5
 
@@ -49,7 +47,7 @@ field as the value in brackets:
 
 | Field | Meaning |
 |---|---|
-| `layoutMax` | The largest layout `AD_CFG` takes, in bytes: 16,384 on the P4 boards, 8,192 on the S3 boards (8,192). |
+| `layoutMax` | The largest layout `AD_CFG` takes, in bytes: 16,384 (16,384). |
 | `imgSize` | The size of a key image in pixels (72). |
 | `railMax` | Buttons on the rail (7). |
 | `fadersMax` | Faders on the mixer screen (5). |

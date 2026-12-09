@@ -1,10 +1,3 @@
-idf_build_get_property(target IDF_TARGET)
-if(target STREQUAL "esp32s3")
-    set(board tessera_s3_board)
-else()
-    set(board espressif__esp32_p4_function_ev_board)
-endif()
-
 idf_component_register(
     SRCS
         "main.cpp"
@@ -21,7 +14,6 @@ idf_component_register(
         "ui/fonts/fq_dejavu_bold_24.c"
         "ui/fonts/fq_dejavu_bold_28.c"
         "ui/fonts/fq_dejavu_bold_40.c"
-        # One size up, for CONFIG_TESSERA_LARGE_SCREEN; the linker drops them from every other board's firmware.
         "ui/fonts/fq_dejavu_30.c"
         "ui/fonts/fq_dejavu_34.c"
         "ui/fonts/fq_dejavu_bold_30.c"
@@ -34,7 +26,7 @@ idf_component_register(
         "compat"
         "../managed_components/lvgl__lvgl"
     REQUIRES
-        ${board}
+        tessera_ws10
         lvgl__lvgl
         espressif__cjson
         esp_timer
@@ -44,12 +36,5 @@ idf_component_register(
         bootloader_support
         app_update
         spiffs
-        esp_driver_usb_serial_jtag
         esp_driver_uart
 )
-
-# The USB console's "is a host connected?" goes through main.cpp, which does not believe a millisecond of "no".
-if(NOT CONFIG_ESP_CONSOLE_UART)
-    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=usb_serial_jtag_is_connected")
-endif()
-
