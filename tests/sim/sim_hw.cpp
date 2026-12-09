@@ -368,6 +368,7 @@ std::vector<Frame> frames;
 std::vector<int64_t> touch_to_frame;
 int64_t refr_cpu_start = 0, refr_start_us = 0, refr_work_start = 0, refr_wall_start = 0, refr_after_scan_us = -1;
 uint64_t scans_at_reset = 0;
+std::atomic<bool> in_refresh{false};  // between LVGL's REFR_START and REFR_READY
 int64_t frame_pixels = 0;
 int frame_flushes = 0;
 uint64_t frames_total = 0;
@@ -425,6 +426,7 @@ void lvgl_task(void *) {
 
 void refr_event(lv_event_t *event) {
     const lv_event_code_t code = lv_event_get_code(event);
+    in_refresh = code == LV_EVENT_REFR_START;
     if (code == LV_EVENT_REFR_START) {
         refr_cpu_start = thread_cpu_us();
         refr_work_start = process_cpu_us();
@@ -515,6 +517,8 @@ extern "C" esp_err_t ppa_do_scale_rotate_mirror(ppa_client_handle_t client, cons
         sim_count("flush_pixels", pixels);
     } else {
         sim_count("fb_sync_pixels", pixels);
+        // Copied while a frame is being drawn: that frame waited for it (frame_pipe.c copies ahead when it can).
+        if (in_refresh) sim_count("fb_sync_pixels_in_frame", pixels);
     }
     sim_count("ppa_ops", 1);
     if (client->callbacks.on_trans_done) client->callbacks.on_trans_done(client, nullptr, op->user_data);
