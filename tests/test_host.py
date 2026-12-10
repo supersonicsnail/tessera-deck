@@ -333,7 +333,7 @@ class HostTests(HostCase):
             assets = Assets(Path(directory) / 'profiles.json')
             with patch.object(assets, 'import_program_icon') as lookup:
                 button = {'icon': 'app', 'actions': [{'type': 'open', 'target': remote[0]}]}
-                self.assertEqual(assets.icon_for(button), 'ok')
+                self.assertEqual(assets.icon_for(button), deck_assets.FALLBACK_APP_ICON)
                 lookup.assert_not_called()
 
     @unittest.skipUnless(sys.platform == 'win32', 'shell icons need Windows')
