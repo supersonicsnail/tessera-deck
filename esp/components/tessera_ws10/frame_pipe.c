@@ -78,7 +78,8 @@ typedef struct {
 
     /* Pacing (see the top of this file). */
     volatile uint32_t scans;         /* ends of scan so far, counted by the interrupt */
-    volatile int64_t scan_at_us;     /* when the last one happened */
+    volatile uint32_t scan_at_us;    /* when the last one happened, low 32 bits of the µs clock: one store, so
+                                      * pace() never reads half of an update (a 64-bit value takes two) */
     uint32_t paced_scan;             /* the end of scan the pacer last acted on */
     int64_t paced_at_us;
     lv_timer_t *pacer;
@@ -110,7 +111,7 @@ static IRAM_ATTR bool on_scan_done(esp_lcd_panel_handle_t panel, esp_lcd_dpi_pan
     (void)panel;
     (void)event;
     pipe_t *pipe = (pipe_t *)user;
-    pipe->scan_at_us = esp_timer_get_time();
+    pipe->scan_at_us = (uint32_t)esp_timer_get_time();
     pipe->scans = pipe->scans + 1;
     if (!pipe->swap_pending) {
         return false;
@@ -378,7 +379,8 @@ static void pace(lv_timer_t *timer)
     }
 
     /* 2. Animations, moved to the time of this end of scan. */
-    pipe->frame_ms = (uint32_t)((new_scan ? pipe->scan_at_us : now) / 1000);
+    const int64_t scan_at = now - (uint32_t)((uint32_t)now - pipe->scan_at_us);  /* the last scan, in the past */
+    pipe->frame_ms = (uint32_t)((new_scan ? scan_at : now) / 1000);
     pipe->frame_clock = true;
     lv_display_send_vsync_event(pipe->display, NULL);
     pipe->frame_clock = false;
@@ -446,7 +448,7 @@ esp_err_t frame_pipe_start(esp_lcd_panel_handle_t panel, int32_t panel_w, int32_
     /* Landscape stripes, full width. RGB565: two bytes a pixel. Taller stripes mean fewer passes over the widgets per
      * frame (LVGL walks the whole tree for each stripe) and, drawn turned, longer rows in the frame buffer: a 64-line
      * stripe lands as rows of 128 bytes, one PSRAM cache line, where a 32-line one writes half lines. They are tried
-     * in internal RAM from `stripe_lines` down to 32 lines, keeping INTERNAL_RESERVE free; else PSRAM at 32 lines. */
+     * in internal RAM from `stripe_lines` down to 32 lines, keeping INTERNAL_RESERVE free above 32; else PSRAM at 32 lines. */
     const int32_t screen_w = (rotation == LV_DISPLAY_ROTATION_90 || rotation == LV_DISPLAY_ROTATION_270) ? panel_h : panel_w;
     const bool want_internal = (buffer_caps & MALLOC_CAP_SPIRAM) == 0;
     void *first = NULL, *second = NULL;
@@ -457,7 +459,9 @@ esp_err_t frame_pipe_start(esp_lcd_panel_handle_t panel, int32_t panel_w, int32_
         buffer_bytes = (size_t)screen_w * lines * sizeof(uint16_t);
         first = heap_caps_aligned_calloc(64, 1, buffer_bytes, buffer_caps);
         second = first ? heap_caps_aligned_calloc(64, 1, buffer_bytes, buffer_caps) : NULL;
-        if (first && second && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >= INTERNAL_RESERVE) {
+        /* The reserve guards the taller stripes only: 32 lines in internal RAM are taken whenever they fit, as
+         * before taller stripes, since PSRAM stripes are much slower to draw. */
+        if (first && second && (lines <= MIN_STRIPE_LINES || heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >= INTERNAL_RESERVE)) {
             stripe_lines = (uint32_t)lines;
             internal = true;
             break;

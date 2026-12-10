@@ -172,6 +172,19 @@ class DetailTest(unittest.TestCase):
         self.assertEqual(self.fake.calls[-1][0], 't3_thread_interrupt')
         self.assertEqual(self.link.act({'do': 'stop', 'id': 'ffffffff'}), 'That thread is gone')
 
+    def test_a_host_that_just_started_finds_the_thread_the_panel_has_open(self):
+        link, sent = link_with(self.fake)  # never ticked: it has not listed the threads yet
+        self.assertEqual(link.act({'do': 'open', 'id': self.tag}), '')
+        self.assertTrue(any(c == 'AD_T3_DETAIL' for c, _ in sent))
+
+    def test_a_long_non_ascii_question_still_fits_a_panel_line(self):
+        wide = 'ü😀' * 200
+        request = {'requestId': 'r', 'questions': [
+            {'header': wide, 'question': wide, 'options': [{'label': wide}] * 4, 'multiSelect': True}] * 3}
+        line = t3_link.detail_payload(dict(thread('d', wide, 'running'), _state='waiting'), {'p1': wide}, request)
+        self.assertLessEqual(len(line), t3_link.MAX_LINE)
+        self.assertEqual(len(json.loads(line)['q']), 3)
+
     def test_start_uses_the_project_defaults(self):
         self.assertEqual(self.link.start('p1', 'Fix the clock date size'), '')
         tool, arguments = self.fake.calls[-1]

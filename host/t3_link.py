@@ -293,12 +293,15 @@ def detail_payload(thread: dict, projects: dict, request: dict | None) -> str:
     if questions:
         payload['q'] = questions
     line = _line(payload)
-    for size in (80, 40):
+    # Non-ASCII text escapes to six bytes a character (twelve for an emoji): shorten step by step rather than send
+    # a line the panel refuses, which would leave the opened thread on "Loading" for good.
+    for text, label, title in ((80, 16, 60), (40, 16, 40), (16, 10, 24), (8, 6, 12), (4, 3, 8)):
         if len(line) <= MAX_LINE:
             break
+        payload['n'], payload['p'] = _clip(payload['n'], title), _clip(payload['p'], min(title, 24))
         for question in questions:
-            question['t'] = _clip(question['t'], size)
-            question['o'] = [_clip(label, 16) for label in question['o']]
+            question['t'], question['h'] = _clip(question['t'], text), _clip(question['h'], min(text, 16))
+            question['o'] = [_clip(option, label) for option in question['o']]
         line = _line(payload)
     return line
 
@@ -478,6 +481,12 @@ class T3Link:
                 self.opened, self.opened_key = '', None
                 return ''
             thread = self._thread(tag)
+            if not thread and tag:
+                # A host that has just started has not listed the threads yet (a panel re-sends the thread it has
+                # open at once), or the thread is newer than the last list: look again before saying it is gone.
+                self.listed_at = self.clock()
+                self._poll(self.listed_at)
+                thread = self._thread(tag)
             if not thread:
                 return 'That thread is gone'
             tid = thread['threadId']

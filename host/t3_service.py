@@ -31,6 +31,7 @@ class T3Service:
         self.stop_event = threading.Event()
         self.lock = threading.Lock()
         self.send_line = None           # the panel's send_line while a panel that has the T3 screen is connected
+        self.told = False               # whether that panel has been told T3 is not set up or not signed in
         self.link: t3_link.T3Link | None = None
         self.thread: threading.Thread | None = None
         self.pending_login: dict | None = None
@@ -102,6 +103,7 @@ class T3Service:
     def _reset(self) -> None:
         with self.lock:
             self.link = None
+        self.told = False
         self.state.update(connected=False, problem='')
 
     def _make_link(self) -> t3_link.T3Link | None:
@@ -148,6 +150,7 @@ class T3Service:
     def attach(self, send_line) -> None:
         """A panel with the T3 screen connected: send it everything again."""
         self.send_line = send_line
+        self.told = False
         with self.lock:
             if self.link is not None:
                 self.link.last_line, self.link.opened, self.link.listed_at = '', '', 0.0
@@ -181,7 +184,10 @@ class T3Service:
                     self.link = self._make_link()
                 link = self.link
             if link is None:
-                if self.send_line is not None and message is not None:
+                # Not set up or not signed in: tell a newly attached panel at once (its screen would otherwise say
+                # there are no threads), and again whenever it is tapped.
+                if self.send_line is not None and (message is not None or not self.told):
+                    self.told = True
                     self._send('AD_T3', json.dumps({'t3': [], 'e': self.state['problem'], 'auth': 1}))
                 continue
             try:

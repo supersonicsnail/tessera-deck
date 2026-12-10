@@ -418,6 +418,11 @@ static void test_lock_covers_t3_and_mixer(){
     keep_host(1000);while(!taken().empty()){}
     deck_model_set_locked(true);ui_show_view(1);updates();assert(visible("Pick the scroll approach"));
     press("Pick the scroll approach");assert(taken().empty()&&visible("Pick the scroll approach"));
+    /* An opened thread stays open: Back does nothing while locked. */
+    deck_model_set_locked(false);updates();press("Pick the scroll approach");while(!taken().empty()){}
+    deck_model_set_locked(true);updates();t3_back();assert(taken().empty()&&visible("Loading\xE2\x80\xA6"));
+    deck_model_set_locked(false);updates();t3_back();assert(taken()==R"({"type":"t3","do":"close","id":"0000000a"})");
+    deck_model_set_locked(true);updates();
     ui_show_view(2);updates();tap(fader_x(),fader_y());tap(fader_x(),mute_y());assert(taken().empty());
     deck_model_set_locked(false);updates();tap(fader_x(),mute_y());assert(taken()==R"({"type":"mute","id":"speaker"})");
     tap(fader_x(),mute_y());while(!taken().empty()){}ui_show_view(0);updates();

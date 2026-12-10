@@ -1574,7 +1574,7 @@ extern "C" void ui_init(void) {
         lv_obj_set_style_radius(t3_back,bh/2,0);lv_obj_set_style_bg_color(t3_back,lv_color_hex(Line),LV_STATE_PRESSED);lv_obj_set_ext_click_area(t3_back,sc(8));
         auto *arrow=lv_label_create(t3_back);lv_label_set_text(arrow,LV_SYMBOL_LEFT);lv_obj_set_style_text_font(arrow,&lv_font_montserrat_24,0);
         lv_obj_set_style_text_color(arrow,lv_color_hex(Text),0);lv_obj_center(arrow);
-        lv_obj_add_event_cb(t3_back,[](lv_event_t *){close_t3();},LV_EVENT_CLICKED,nullptr);
+        lv_obj_add_event_cb(t3_back,[](lv_event_t *){if(!deck_model_locked())close_t3();},LV_EVENT_CLICKED,nullptr);
         const lv_font_t *title_font=fit(&fq_font_dejavu_bold_28);
         t3_title=label(t3_detail,"",Pad+BackW+sc(12),title_y,ContentW-BackW-sc(28)-ChipW,title_font,Text);
         t3_chip=label(t3_detail,"",Pad+ContentW-ChipW,0,ChipW,fit(&fq_font_dejavu_20),Muted);lv_obj_set_style_text_align(t3_chip,LV_TEXT_ALIGN_RIGHT,0);

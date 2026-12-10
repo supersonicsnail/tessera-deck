@@ -101,5 +101,17 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(json.loads(sent[0].split(' ', 1)[1]), {'t3': [], 'e': 'Sign in to T3 Code', 'auth': 1})
 
 
+    def test_a_panel_hears_about_a_missing_sign_in_without_a_tap(self):
+        self.service._save({'url': 'http://zima:3773'})
+        sent = []
+        self.service.attach(sent.append)
+        self.service.start()
+        deadline = time.time() + 5
+        while time.time() < deadline and not sent:
+            time.sleep(0.05)
+        self.assertEqual(json.loads(sent[0].split(' ', 1)[1]), {'t3': [], 'e': 'Sign in to T3 Code', 'auth': 1})
+        time.sleep(t3_service.TICK_SECONDS * 1.5)
+        self.assertEqual(len(sent), 1)  # told once, not on every tick
+
 if __name__ == '__main__':
     unittest.main()
