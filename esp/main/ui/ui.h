@@ -11,7 +11,7 @@ void ui_init(void);
 void ui_boot_start(void);
 /* The firmware version the about sheet shows; call before ui_init. */
 void ui_set_firmware_version(const char *version);
-/* Shows one of the four screens: 0 keys, 1 agents, 2 mixer, 3 status. */
+/* Shows one of the four screens: 0 keys, 1 T3 Code, 2 mixer, 3 status. */
 void ui_show_view(int index);
 
 /* Read-only USB diagnostics: writes a JSON-ish summary of the current

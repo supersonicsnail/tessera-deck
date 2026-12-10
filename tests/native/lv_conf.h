@@ -100,5 +100,6 @@
 #define LV_USE_FLEX              1     // Used for dynamic list containers
 #define LV_USE_GRID              0
 #define LV_USE_OBSERVER          1     // UI-thread status bindings (LVGL 9.6 public API)
+#define LV_USE_SNAPSHOT          1     // the T3 screen scrolls a message drawn once into an image
 
 #endif /* LV_CONF_H */

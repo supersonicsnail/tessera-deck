@@ -30,7 +30,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
-from datetime import datetime, timezone
+from datetime import datetime
 
 MAX_LANES = 6               # DECK_T3_MAX in esp/main/deck_model.h
 RECENT_SECONDS = 3 * 3600   # a finished thread stays on the screen this long

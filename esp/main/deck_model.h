@@ -209,9 +209,9 @@ bool deck_model_t3_detail(deck_t3_detail_t *out);             /* false: no threa
 void deck_model_t3_detail_clear(void);                        /* the panel closed the thread */
 uint32_t deck_model_t3_detail_version(void);
 bool deck_model_t3_text_from_json(const char *json_text);    /* {id,i,n,t}: piece i of n of the message */
-/* The opened thread's message once all its pieces arrived; NULL while pieces are missing or nothing is open.
- * The text stays valid until the next AD_T3_TEXT or deck_model_t3_detail_clear; read it on the UI task only. */
-const char *deck_model_t3_text(uint32_t *version);
+/* Copies the opened thread's message once all its pieces arrived and returns its length; -1 while pieces are missing
+ * or nothing is open. A copy, because the console task writes the next message into the same buffer. */
+int deck_model_t3_text(char *out, size_t size, uint32_t *version);
 typedef struct {
     char id[DECK_ID_MAX + 1]; /* the host's audio target: speaker, mic or app:NAME.exe */
     char name[16];

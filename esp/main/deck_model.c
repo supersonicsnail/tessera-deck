@@ -989,13 +989,18 @@ bool deck_model_t3_text_from_json(const char *json_text)
     return ok;
 }
 
-const char *deck_model_t3_text(uint32_t *version)
+int deck_model_t3_text(char *out, size_t size, uint32_t *version)
 {
+    int length = -1;
     model_lock();
-    const char *text = s_t3_text_done && s_t3_open && !strcmp(s_t3_text_id, s_t3_detail.id) ? s_t3_text : NULL;
     if (version) *version = s_t3_text_version;
+    if (out && size && s_t3_text_done && s_t3_open && !strcmp(s_t3_text_id, s_t3_detail.id)) {
+        length = (int)(s_t3_text_used < size - 1 ? s_t3_text_used : size - 1);
+        memcpy(out, s_t3_text, (size_t)length);
+        out[length] = '\0';
+    }
     model_unlock();
-    return text;
+    return length;
 }
 
 bool deck_model_faders_from_json(const char *json_text)
