@@ -31,7 +31,7 @@ This page lists what the latest release does, as it works on Windows. [Tessera o
 | Keys | A 7 × 4 grid drawn by LVGL; the editor can switch the panel to 6 × 3 or 8 × 4. Values and labels update in place, so a key is not rebuilt under your finger. The grid is rebuilt only when the page changes. |
 | Rail | The buttons down the left edge: the Keys, Agents, Mixer and Status screens, then up to three shortcuts to your own pages. You choose the screens, their order and the shortcuts under **Panel → Rail …**. |
 | Agents screen | Shows what Claude Code, Codex and ZCode are doing: each tool's icon, since when it has worked or waited, what it does and its project folder. A permission question from Claude Code shows here and is never covered by the clock or a dark screen. Touch *Allow* or *Deny* to answer, *Open* to bring the tool's window forward, or *Stop* while it works. |
-| Mixer screen | Faders for the speakers, up to three programs and the microphone, and the volume of devices paired with KDE Connect. |
+| Mixer screen | Faders for the speakers, up to five programs and the microphone, and the volume of devices paired with KDE Connect. |
 | Status screen | Live gauges for the PC. |
 | Clock screen | An idle clock made of brand-colored tiles, with optional weather from Open-Meteo for a city you choose and an icon for sun, cloud, fog, drizzle, rain, snow or thunder. The clock is 24-hour or 12-hour with AM/PM; *Clock format* in Panel → Display follows Windows by default. |
 | Offline layout | The panel keeps the last layout (up to 8 KB, with the previous one as a backup) and shows it when the PC is off or the host is not running. |

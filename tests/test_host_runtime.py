@@ -37,7 +37,7 @@ class HostRuntimeTests(HostCase):
             published = json.loads(daemon.runtime_path.read_text(encoding='utf-8'))
             self.assertEqual(published['gauges']['1'], {'p': 42, 't': '42%', 'b': 'lc:e038', 'color': '#35D07F'})
             self.assertEqual(published['gauges']['3']['color'], '#FF7070')
-            self.assertEqual(published['gauges']['7'], {'p': 0, 't': '--', 'b': 'lc:e038', 'color': '#4A5A63'})
+            self.assertEqual(published['gauges']['8'], {'p': 0, 't': '--', 'b': 'lc:e038', 'color': '#4A5A63'})  # GPU LOAD
             daemon.page = 'main'
             daemon.publish_runtime(True, force=True)
             self.assertEqual(json.loads(daemon.runtime_path.read_text(encoding='utf-8'))['gauges'], {})
@@ -321,9 +321,9 @@ class HostRuntimeTests(HostCase):
     def test_pinned_button_overrides_same_slot_on_every_page(self):
         daemon = self.daemon()
         daemon.config['profiles']['main']['pinned'] = [
-            {'id': 18, 'label': 'Pinned', 'icon': 'home', 'color': '#35D07F', 'actions': []}]
+            {'id': 20, 'label': 'Pinned', 'icon': 'home', 'color': '#35D07F', 'actions': []}]
         daemon.page = 'system'
-        button = next(item for item in daemon.current_buttons() if item['id'] == 18)
+        button = next(item for item in daemon.current_buttons() if item['id'] == 20)
         self.assertEqual(button['label'], 'Pinned')
 
     def test_toggle_advances_only_after_success(self):

@@ -858,7 +858,7 @@ function renderScreen() {
       text('b', f.muted ? 'Muted' : f.level + ' %'), element('span', {class: 'fader-track'}, element('i', {style: `height:${f.level}%;background:${f.muted ? '#3a4950' : f.color}`})), text('small', f.name)));
     const apps = element('input', {type: 'text', value: choice.apps.join(', '), placeholder: 'e.g. spotify.exe, chrome.exe', 'aria-label': 'Programs in the mixer', onchange: event => {
       const list = event.target.value.split(',').map(item => item.trim()).filter(Boolean);
-      if (list.length > 3 || list.some(item => !/^[A-Za-z0-9_.-]{1,35}\.exe$/.test(item))) { toast('Use up to three program names ending in .exe, like spotify.exe.'); event.target.value = choice.apps.join(', '); return; }
+      if (list.length > 5 || list.some(item => !/^[A-Za-z0-9_.-]{1,35}\.exe$/.test(item))) { toast('Use up to five program names ending in .exe, like spotify.exe.'); event.target.value = choice.apps.join(', '); return; }
       savePanel({apps: list});
     }});
     const mic = element('input', {type: 'checkbox', 'aria-label': 'Show the microphone fader', onchange: event => savePanel({mic: event.target.checked})});

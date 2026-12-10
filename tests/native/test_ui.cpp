@@ -73,16 +73,18 @@ static int key_x(int id){return rail_w+pad+((id-1)%6)*(key_w+gap)+key_w/2;}
 static int key_y(int id){return top+head_h+((id-1)/6)*(key_h+gap)+key_h/2;}
 /* Rail button n (42, 111 + 60 n), the logo and lock badge (42, 41), an agent lane's right button (912, 145 + 160 lane),
  * the first fader at three quarters (191, 171), its mute (191, 522), the middle of the brightness slider (330, 250). */
-static int rail_x(){return sc(15)+sc(54)/2;}
-static int rail_y(int n){return sc(84)+n*sc(60)+sc(54)/2;}
+/* Rail button centres: 104 px wide rail, buttons sc(76) apart from sc(84) down (five or fewer fit at full pitch). */
+static int rail_x(){return 104/2;}
+static int rail_y(int n){return sc(84)+n*sc(76)+(sc(76)-sc(8))/2;}
 static int logo_y(){return sc(14)+sc(54)/2;}
 static int agent_x(){return rail_w+pad+content_w-sc(20)-sc(132)/2;}
 static int agent_y(int lane){return top+head_h+lane*sc(160)+sc(25)+sc(96)/2;}
 static int fader_x(){return rail_w+pad+fader_w/2;}
 static int fader_y(){return top+sc(64)+track_h/4;}
 static int mute_y(){return top+sc(64)+track_h+sc(20)+sc(36)+sc(80)/2;}
-static int slider_x(){return rail_w+sc(16)+sc(40)+(sc(460)-sc(80))/2;}
-static int slider_y(){return sc(16)+sc(224)+sc(20)/2;}
+/* The about card is sc(560) x sc(300), centred right of the 104 px rail; the slider runs across it at sc(224). */
+static int slider_x(){const int card=sc(560);return 104+(1280-104-card)/2+sc(40)+(card-sc(80))/2;}
+static int slider_y(){return (800-sc(300))/2+sc(224)+sc(20)/2;}
 static void keep_host(uint32_t ms){for(uint32_t t=0;t<ms;t+=1000){deck_model_note_host();tick+=1000;lv_tick_inc(1000);updates();}}
 
 static deck_button_t parsed[18]{};static int count=0;
@@ -113,7 +115,7 @@ static void test_keys_layout(){
     {deck_button_t twice[1]{};int twice_count=0;assert(deck_model_buttons_from_json(R"({"buttons":[{"id":1,"label":"Tap","double":true}]})",twice,1,&twice_count)&&twice[0].has_double&&!twice[0].has_hold);}
     assert(deck_model_replace_buttons(parsed,count));deck_model_set_context("chrome","main",true);
     ui_set_firmware_version("9.8.7");ui_init();updates();
-    assert(visible("<  Main")&&visible("Chrome")&&visible("New tab")&&visible("Home")&&visible("45%"));
+    assert(visible("Main")&&visible("Chrome")&&visible("New tab")&&visible("Home")&&visible("45%"));
     assert(view_is("keys")&&strstr(status,"\"screen\":\"deck\"")&&strstr(status,"\"pc\":true"));
     capture("keys.ppm");
 }
@@ -804,7 +806,7 @@ static void test_screen_type(){
         assert(lv_obj_get_width(tile)>=140&&lv_obj_get_width(tile)<=150&&lv_obj_get_height(tile)>=155&&lv_obj_get_height(tile)<=165);
         capture("keys-7x4-type.ppm");
     }
-    assert(font_of("Plain")==&fq_font_dejavu_16&&font_of("Wide")==&fq_font_dejavu_bold_24);  /* 7 x 4 keys: drawn like the design's keys */
+    assert(font_of("Plain")==&fq_font_dejavu_20&&font_of("Wide")==&fq_font_dejavu_bold_24);  /* 7 x 4 keys: the title one size up, read from arm's length */
     assert(deck_model_set_grid(six));const deck_grid_t only_six[]={six};deck_model_offer_grids(only_six,1);
     assert(deck_model_replace_buttons(saved,saved_count));updates();
 }

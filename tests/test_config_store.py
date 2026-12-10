@@ -340,16 +340,17 @@ class EditorTests(unittest.TestCase):
         config = self.editor.read()['config']
         profile = next(iter(config['profiles']))
         page = next(iter(config['profiles'][profile]['pages']))
-        with self.assertRaisesRegex(ValueError, 'from 1 to 18'):
-            self.editor.command('run-key', {'profile': profile, 'page': page, 'button': 19})
-        with self.assertRaisesRegex(ValueError, 'Connect the panel'):  # a press must not wait for a host started later
-            self.editor.command('run-key', {'profile': profile, 'page': page, 'button': 1})
-        # the keys of the last panel seen: 28 on 7 x 4
-        self.path.with_name('deck-grid.local.json').write_text('{"grid": [7, 4]}')
-        with self.assertRaisesRegex(ValueError, 'Connect the panel'):
-            self.editor.command('run-key', {'profile': profile, 'page': page, 'button': 28})
+        # no panel seen yet: the keys of the 7 x 4 panel
         with self.assertRaisesRegex(ValueError, 'from 1 to 28'):
             self.editor.command('run-key', {'profile': profile, 'page': page, 'button': 29})
+        with self.assertRaisesRegex(ValueError, 'Connect the panel'):  # a press must not wait for a host started later
+            self.editor.command('run-key', {'profile': profile, 'page': page, 'button': 28})
+        # the keys of the last panel seen: 18 on 6 x 3
+        self.path.with_name('deck-grid.local.json').write_text('{"grid": [6, 3]}')
+        with self.assertRaisesRegex(ValueError, 'Connect the panel'):
+            self.editor.command('run-key', {'profile': profile, 'page': page, 'button': 18})
+        with self.assertRaisesRegex(ValueError, 'from 1 to 18'):
+            self.editor.command('run-key', {'profile': profile, 'page': page, 'button': 19})
 
 
 if __name__ == '__main__':

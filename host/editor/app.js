@@ -415,9 +415,9 @@ function newPage(link=false,index=0,suggested='',onCancel=null) {let made=false;
   const name=values.name.trim();if(!name||config.profiles[profile].pages[name])throw new Error('Choose a new page name.');
   made=true;mutate(()=>{config.profiles[profile].pages[name]=[];if(link){activeActions()[index].page=name;activeActions()[index].type='folder';
     const view=appearance();if(!view.label?.trim()||['Folder','Go to page',kinds.folder.name,kinds.page.name].includes(view.label))view.label=name;  // a default name becomes the page name
-    config.profiles[profile].pages[name].push({id:gridSlot(...gridCell(17,GRID_DEFAULT),workGrid()),label:'Back',icon:'home',color:'#A3B2BC',actions:[{type:'back'}]});}  // where 6 x 3 has it: row 3, column 5
+    config.profiles[profile].pages[name].push({id:gridKeys(workGrid())-1,label:'Back',icon:'lc:e048',color:'#64B5F6',actions:[{type:'back'}]});}  // bottom right, beside Home
     showPage(profile,name);},false);renderAll();
-  if(link)toast(`Subpage “${name}” created. Back is on slot 17.`);
+  if(link)toast(`Subpage “${name}” created. Back is on slot ${gridKeys(workGrid())-1}, beside Home.`);
 });if(onCancel)$('#form-dialog').addEventListener('close',()=>{if(!made)onCancel();},{once:true});setTimeout(()=>$('#dialog-fields input')?.select(),40);}
 function renameProfile(old,name) {
   if(name===old)return;
@@ -671,7 +671,9 @@ function statusState() {
 }
 function renderStatusBar() {
   const state=statusState(),bar=$('#status-bar'),action=$('#status-bar-action'),second=$('#status-bar-second'),detail=$('#status-bar-detail');
-  bar.hidden=!state;document.body.classList.toggle('has-status-bar',!!state);if(!state)return;
+  bar.hidden=!state;document.body.classList.toggle('has-status-bar',!!state);
+  $('#host-toggle').hidden=!!dashboard?.running||state?.[2]?.[1]===startHost;  // the bar's own Start host is enough
+  if(!state)return;
   if($('#status-bar-text').textContent!==state[1])$('#status-bar-text').textContent=state[1];  // unchanged text is not announced again
   if(detail.textContent!==(state[3]||''))detail.textContent=state[3]||'';detail.hidden=!state[3];
   action.hidden=!state[2];if(state[2]){action.textContent=state[2][0];action.onclick=state[2][1];}

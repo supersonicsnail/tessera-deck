@@ -449,3 +449,8 @@ html body #deck-grid .deck-key.key-outlined{border:3px solid var(--key-border) !
 
 html body .context-menu [role=menuitem][hidden]{display:none}
 .auto-days{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;flex:1 1 100%}.auto-days label{display:flex;align-items:center;gap:4px}.auto-when .auto-days input{flex:none;height:auto}
+/* The deck is the key area of the 10.1" 1280 x 800 panel (1120 x 706): keys keep the panel's proportions, 147 x 165 at 7 x 4. */
+html body .device-frame{aspect-ratio:1120/706 !important;max-width:1120px}
+html body .device-screen{width:1120px !important;height:706px !important}
+html body .deck-grid{width:1120px !important;height:706px !important}
+html body #deck-grid .deck-key :is(.key-symbol,.gauge-icon,.gauge-badge,.gauge-value,.empty-plus){translate:0 var(--tile-dy,0px)}

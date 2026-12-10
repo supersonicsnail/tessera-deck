@@ -602,17 +602,21 @@ function renderPages() {
   rovingTabs('#page-list',false);
   $('#page-list .page-chip.active')?.scrollIntoView({block:'nearest',inline:'nearest'});  // a long row of pages scrolls; keep the open one in view
 }
-/* Where the keys sit on the 1024 x 600 screen: 6 x 3 keys of 150 px fill it; more keys share the same area. */
-const DEVICE={cell:150,gap:17,x:19,y:17,cols:6};
+/* Where the keys sit: the key area of the 10.1" 1280 x 800 panel, 1120 x 706 px right of the rail and under the
+   header, keys 15 px apart, as the firmware lays them out (147 x 165 keys at 7 x 4). A tile is drawn 150 px wide and
+   scaled to its key, so its height in tile pixels is tileH. */
+const PANEL_AREA={width:1120,height:706,gap:15};
+const DEVICE={cell:147,cellH:165,tileH:168,gap:15,x:0,y:0,cols:7};
 function deviceLayout(g=workGrid()) {
-  const width=6*150+5*17,height=3*150+2*17,gap=17,cell=Math.floor(Math.min((width-(g[0]-1)*gap)/g[0],(height-(g[1]-1)*gap)/g[1]));
-  Object.assign(DEVICE,{cell,gap,cols:g[0],x:19+Math.floor((width-(g[0]*cell+(g[0]-1)*gap))/2),y:17});
+  const {width,height,gap}=PANEL_AREA,cell=Math.floor((width-(g[0]-1)*gap)/g[0]),cellH=Math.floor((height-(g[1]-1)*gap)/g[1]);
+  Object.assign(DEVICE,{cell,cellH,tileH:Math.round(cellH*150/cell),gap,cols:g[0],
+    x:Math.floor((width-(g[0]*cell+(g[0]-1)*gap))/2),y:Math.floor((height-(g[1]*cellH+(g[1]-1)*gap))/2)});
   return DEVICE;
 }
 function tileGeometry(b) {
   const title=b?.title||{},position=title.position||'bottom',size=title.size||16;
   const px=title.bold&&size===16?20:size;
-  const labelTop=position==='top'?10:position==='middle'?Math.round((DEVICE.cell-px)/2):DEVICE.cell-px-17;
+  const labelTop=position==='top'?10:position==='middle'?Math.round((DEVICE.tileH-px)/2):DEVICE.tileH-px-17;
   return {px,labelTop,hidden:position==='hidden',symbolTop:position==='top'};
 }
 // The host cuts labels to 24 UTF-8 bytes without splitting a character; mirror it.
@@ -676,8 +680,9 @@ function renderGrid() {
       'data-slot':id,'aria-label':`Key ${id}: ${b?.label||'Empty slot'}`,'aria-pressed':id===selected,
       onclick:()=>{selected=id;editState=0;renderGrid();renderInspector();}});
     tile.style.left=`${DEVICE.x+(index%cols)*(DEVICE.cell+DEVICE.gap)}px`;
-    tile.style.top=`${DEVICE.y+Math.floor(index/cols)*(DEVICE.cell+DEVICE.gap)}px`;
-    const scale=DEVICE.cell/150;if(scale!==1){tile.style.transform=`scale(${scale.toFixed(4)})`;tile.style.transformOrigin='0 0';}  // a tile is drawn at 150 px, as on the panel's 6 x 3
+    tile.style.top=`${DEVICE.y+Math.floor(index/cols)*(DEVICE.cellH+DEVICE.gap)}px`;
+    const scale=DEVICE.cell/150;tile.style.transform=`scale(${scale.toFixed(4)})`;tile.style.transformOrigin='0 0';  // a tile is drawn 150 px wide
+    tile.style.height=`${DEVICE.tileH}px`;tile.style.setProperty('--tile-dy',`${Math.round((DEVICE.tileH-150)/2)}px`);  // as tall as the panel's key; the icon stays centred
     if(offPanel({id},g)){tile.classList.add('off-panel');tile.title='Not on this panel: its grid is smaller. The key is kept and shows on a panel with more keys.';}
     tile.style.setProperty('--key-color',b?.color||'#92edba');
     if(b?.span>1){tile.classList.add('wide');tile.style.width=`${(b.span*DEVICE.cell+(b.span-1)*DEVICE.gap)/scale}px`;tile.style.zIndex='2';}
@@ -740,7 +745,7 @@ function applyZoom() {
 function fitDevice() {
   applyZoom();
   const frame=$('#device-frame'),screen=$('#device-screen');if(!frame||!screen)return;
-  const scale=frame.clientWidth/1024;screen.style.transform=`scale(${scale})`;frame.style.height=`${600*scale}px`;
+  const scale=frame.clientWidth/PANEL_AREA.width;screen.style.transform=`scale(${scale})`;frame.style.height=`${PANEL_AREA.height*scale}px`;
 }
 function tickClock() {const clock=$('#screen-clock');if(clock)clock.textContent=new Date().toTimeString().slice(0,5);}
 function setupMoreMenu() {

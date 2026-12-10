@@ -14,6 +14,7 @@ import input_common
 import tesserad as deck
 from platform_windows import input as win_input
 from system_stats import select_hwinfo_metrics
+import deck_assets  # noqa: E402
 from deck_assets import Assets
 from host_support import HostCase, test_daemon
 
@@ -27,39 +28,44 @@ class HostTests(HostCase):
         profile = config['profiles']['main']
         home = profile['pages']['main']
         labels = {button['label'] for button in home}
-        self.assertEqual({'Mute', 'Volume -', 'Volume +', 'Play / pause', 'Explorer', 'Terminal', 'Screenshot',
-                          'Calculator', 'Show desktop', 'Lock PC', 'Status', 'Desktop', 'Audio', 'Tools'}, labels)
+        self.assertEqual({'Mute', 'Volume -', 'Volume +', 'Play / pause', 'Previous', 'Next', 'Explorer', 'Terminal',
+                          'Chrome', 'Task Manager', 'Settings', 'Screenshot', 'Clipboard', 'Emoji', 'Mic', 'Music',
+                          'Clock', 'Calculator', 'Show desktop', 'Lock PC', 'Status', 'Desktop', 'Audio', 'Tools'}, labels)
         self.assertNotIn('apps', profile['pages'])
         # a new owner has none of the original author's apps, so no starter key opens a program by full path
         targets = [a.get('target', '') for b in home for a in b.get('actions', [])]
         self.assertFalse([t for t in targets if '\\' in t or '%' in t])
-        self.assertEqual(profile['pinned'][0]['id'], 18)
+        self.assertEqual(profile['pinned'][0]['id'], 28)
+        self.assertEqual(profile['pinned_grid'], [7, 4])
 
-    def test_every_subpage_has_back_in_slot_17_and_home_is_pinned_everywhere(self):
+    def test_every_subpage_has_back_in_slot_27_and_home_is_pinned_everywhere(self):
         config = deck.Daemon.load_profiles(ROOT / 'host/profiles.default.json')
         for name, profile in config['profiles'].items():
             self.assertEqual([item['label'] for item in profile['pinned']], ['Home'], name)
             for page, buttons in profile['pages'].items():
                 if page == 'main':
                     continue
-                slot = next((item for item in buttons if item['id'] == 17), None)
+                slot = next((item for item in buttons if item['id'] == 27), None)
                 self.assertEqual(slot['actions'], [{'type': 'back'}], f'{name}/{page}')
-                self.assertNotIn(18, [item['id'] for item in buttons], f'{name}/{page}')
+                self.assertNotIn(28, [item['id'] for item in buttons], f'{name}/{page}')
 
     def test_every_folder_and_page_target_exists_and_ai_pages_have_no_hidden_slot(self):
         config = deck.Daemon.load_profiles(ROOT / 'host/profiles.default.json')
         for name, profile in config['profiles'].items():
             for page, buttons in profile['pages'].items():
-                self.assertLessEqual(max(item['id'] for item in buttons), 17, f'{name}/{page} hides slot 18')
+                self.assertEqual(profile['grids'].get(page), [7, 4], f'{name}/{page} is laid out for the 7 x 4 panel')
+                self.assertLessEqual(max(item['id'] + item.get('span', 1) - 1 for item in buttons), 27,
+                                     f'{name}/{page} hides slot 28')
 
     def test_status_page_has_full_live_dashboard(self):
         config = deck.Daemon.load_profiles(ROOT / 'host/profiles.default.json')
         status = config['profiles']['main']['pages']['status']
-        self.assertEqual(len(status), 17)
+        self.assertEqual(len(status), 21)
         labels = {item['label'] for item in status}
         for caption in ('CPU TEMP', 'CPU LOAD', 'GPU TEMP', 'GPU LOAD', 'VRAM', 'RAM', 'SENSORS', 'Back'):
             self.assertIn(caption, labels)
         self.assertTrue(all('gauge' in item for item in status if item['id'] < 17))
+        self.assertEqual({item['live'] for item in status if 'live' in item}, {'network', 'ram', 'cpu', 'gpu'})
 
     def test_hwinfo_metrics_prefer_discrete_gpu(self):
         readings = [
@@ -282,8 +288,8 @@ class HostTests(HostCase):
         with tempfile.TemporaryDirectory() as directory:
             assets = Assets(Path(directory) / 'profiles.json')
             assets.rebuild_from_actions = Mock(return_value=None)
-            self.assertEqual(assets.icon_for({'icon': 'app', 'actions': []}), 'ok')
-            self.assertEqual(assets.icon_for({'icon': 'im:bbbbbbbbbbbb'}), 'ok')
+            self.assertEqual(assets.icon_for({'icon': 'app', 'actions': []}), deck_assets.FALLBACK_APP_ICON)
+            self.assertEqual(assets.icon_for({'icon': 'im:bbbbbbbbbbbb'}), deck_assets.FALLBACK_APP_ICON)
 
     def test_named_icons_and_existing_images_are_left_alone(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -384,7 +390,7 @@ class HostTests(HostCase):
             assets = Assets(Path(directory) / 'profiles.json')
             button = {'id': 1, 'label': 'X', 'icon': 'im:aaaaaaaaaaaa', 'actions': []}
             self.assertEqual(assets.heal({'b': [button]})['b'][0]['icon'], 'im:aaaaaaaaaaaa')
-            self.assertEqual(assets.icon_for(button), 'ok')  # the daemon still shows the default icon
+            self.assertEqual(assets.icon_for(button), deck_assets.FALLBACK_APP_ICON)  # the daemon still shows the default icon
 
     def test_display_settings_default_and_validate(self):
         daemon = self.daemon()
