@@ -41,6 +41,9 @@ import plugins
 import updates
 from host_runtime import ESPRESSIF_VID, InstanceLock, device_name
 from action_preview import preview
+import html
+import t3_link
+from t3_service import T3Service
 from import_review import adapt_to_this_system, export_left_out, redact_secrets, review, strip_executable
 
 WEB = Path(__file__).with_name('editor')
@@ -51,7 +54,7 @@ def editor_build_id():
     digest = hashlib.sha256()
     files = [Path(__file__), ROOT / 'host/deck_control.py', ROOT / 'host/deck_assets.py',
              ROOT / 'host/tesserad.py', ROOT / 'host/config_check.py', ROOT / 'host/panel_serial.py',
-             ROOT / 'host/input_common.py', ROOT / 'host/desktop.py', ROOT / 'host/default_profile.py', ROOT / 'host/action_packs.json',
+             ROOT / 'host/input_common.py', ROOT / 'host/desktop.py', ROOT / 'host/t3_link.py', ROOT / 'host/t3_service.py', ROOT / 'host/default_profile.py', ROOT / 'host/action_packs.json',
              *sorted((ROOT / 'host/platform_windows').glob('*.py')), *sorted((ROOT / 'host/platform_linux').glob('*.py')),
              WEB / 'index.html', WEB / 'style.css', WEB / 'streamdeck.css', WEB / 'cockpit.css', WEB / 'core.js', WEB / 'app.js', WEB / 'dialogs.js']
     for path in files:
@@ -192,6 +195,11 @@ class Editor:
         self.restart_agreed = None  # the port the user agreed to restart in the last look (detect_panel)
         self.firmware_lock = threading.Lock()
         self.served = {}  # revision -> the configuration read then, so a save can follow a tray brightness change
+        self.port = 0  # the editor's own port, for the address T3 Code sends the browser back to (make_server sets it)
+        self.open_url = webbrowser.open
+        # The T3 Code sign-in runs here, so it answers at once and works while the host is stopped. It is never
+        # started: the host's own T3Service sees the changed t3.local.json and signs in with it.
+        self.t3 = T3Service(self.path.parent, log=lambda text: None)
 
     def _raw(self):
         # The file as it is on disk; empty when it is missing or locked, so a restore can still replace it.
@@ -311,7 +319,35 @@ class Editor:
 
     def status(self):
         result = self.dashboard() if self.dashboard else self.controller.status()
-        return dict(result, autostart=autostart_enabled(), host_version=self.version())
+        # The sign-in comes from the file, so it shows at once and while the host is stopped; lanes come from the host.
+        t3 = {'connected': False, 'problem': '', 'waiting': 0, 'working': 0, 'lanes': [], **(result.get('t3') or {}),
+              **self.t3_state()}
+        return dict(result, t3=t3, autostart=autostart_enabled(), host_version=self.version())
+
+    def t3_state(self):
+        return {'url': self.t3.url(), 'signed_in': self.t3.signed_in(), 'pending': self.t3.login_waiting()}
+
+    def t3_command(self, command, data):
+        """The T3 Code page: its address, the one-time approval in the browser, and signing out."""
+        if command == 't3-address':
+            self.t3.set_url(str(data.get('url', '')))
+        elif command == 't3-sign-in':
+            if not self.port:
+                raise ValueError('Open the editor from Tessera to sign in')
+            address = self.t3.begin_login(f'http://127.0.0.1:{self.port}/t3-callback')
+            # The default browser, not this window: it has the T3 Code session cookie and the user approves there.
+            try:
+                self.open_url(address)
+            except Exception:  # noqa: BLE001 - no browser: the page shows the address to open by hand
+                pass
+            return dict(self.t3_state(), address=address)
+        elif command == 't3-finish':
+            self.t3.finish_login(str(data.get('address', '')))
+        elif command == 't3-cancel':
+            self.t3.pending_login = None
+        elif command == 't3-sign-out':
+            self.t3.sign_out()
+        return self.t3_state()
 
     def programs(self):
         return {'programs': installed_programs()}
@@ -675,15 +711,6 @@ class Editor:
         open_path(target.parent)
         return {'path': str(target), 'message': f'Saved {target.name} in the diagnostics folder. It contains no button contents.'}
 
-    def claude_hooks(self, data):
-        """Read (no `events`/`permission` in data) or change the Claude Code hooks that feed the agents screen."""
-        import claude_setup
-        if 'events' not in data and 'permission' not in data:
-            return claude_setup.state(deckctl=ROOT / 'host/deckctl.py')
-        python = venv_python(ROOT)
-        return claude_setup.update(data.get('events'), data.get('permission'), python if python.is_file() else Path(sys.executable),
-                                   ROOT / 'host/deckctl.py')
-
     def plugin_list(self):
         # Installed plugins with their configuration and, when the host runs, their live state.
         manifests, problems = plugins.discover(ROOT / 'plugins')
@@ -750,8 +777,8 @@ class Editor:
             return self.install_host_update()
         if command == 'diagnostics':
             return self.export_diagnostics()
-        if command == 'claude-hooks':
-            return self.claude_hooks(data)
+        if command in ('t3', 't3-address', 't3-sign-in', 't3-finish', 't3-cancel', 't3-sign-out'):
+            return self.t3_command(command, data)
         if command == 'plugins':
             return self.plugin_list()
         if command == 'backups':
@@ -964,6 +991,8 @@ def make_server(editor, port=0, token=None):
         def do_GET(self):
             if not self.allowed():
                 return
+            if self.path == '/t3-callback' or self.path.startswith('/t3-callback?'):
+                return self.t3_callback()
             if self.path.startswith('/api/image/'):
                 if not self.may_preview():
                     return self.json({'error': 'Invalid session'}, 401)
@@ -1014,6 +1043,27 @@ def make_server(editor, port=0, token=None):
             self.headers_common()
             self.send_header('Content-Type', {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css',
                                               '.svg': 'image/svg+xml'}[file.suffix] + '; charset=utf-8')
+            self.send_header('Content-Length', str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def t3_callback(self):
+            """Where T3 Code sends the browser after the approval. It changes nothing: the user copies the address
+            into the editor's T3 Code page, which checks it against the sign-in it started."""
+            address = html.escape(f'http://127.0.0.1:{self.server.server_port}{self.path}'[:t3_link.MAX_REDIRECT])
+            denied = 'error=' in self.path and 'code=' not in self.path
+            body = ('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
+                    '<title>Tessera · T3 Code</title><body style="font:16px system-ui,sans-serif;max-width:40em;margin:3em auto;'
+                    'padding:0 16px;background:#101418;color:#e8eef2">'
+                    + ('<h1>T3 Code did not approve Tessera</h1><p>Go back to Tessera and start the sign-in again.</p>' if denied else
+                       '<h1>Approved</h1><p>Copy the whole address below (or from the address bar) and paste it into '
+                       'Tessera’s T3 Code page, then press <b>Finish</b>. You can close this tab afterwards.</p>')
+                    + f'<p><textarea readonly rows="4" style="width:100%;font:13px monospace;background:#1b2228;color:#e8eef2;'
+                      f'border:1px solid #3a4950;border-radius:6px;padding:8px">{address}</textarea></p></body>')
+            raw = body.encode('utf-8')
+            self.send_response(200)
+            self.headers_common()
+            self.send_header('Content-Type', 'text/html; charset=utf-8')
             self.send_header('Content-Length', str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
@@ -1069,6 +1119,7 @@ def make_server(editor, port=0, token=None):
     server.token = token
     server.launch_url = lambda: f'http://127.0.0.1:{server.server_port}/#{launch_code()}'
     server.editor = editor
+    editor.port = server.server_port
     return server
 
 
@@ -1135,7 +1186,6 @@ def main():
         return subprocess.call([sys.executable, str(ROOT / 'host/tessera_terminal.py')]
                                + (['--check'] if args.check else []), cwd=ROOT)
     controller = Controller()
-    controller.install_adapters()
     record = ROOT / 'host/editor.local.json'
     build = editor_build_id()
     # One editor window: a second start (a double click on the tray icon, a click while the first is still
@@ -1167,7 +1217,10 @@ def main():
         def terminate(*_):
             raise KeyboardInterrupt
         signal.signal(signal.SIGTERM, terminate)
-    server = make_server(Editor(args.profiles, controller), args.port)
+    editor = Editor(args.profiles, controller)
+    if args.no_browser:  # nothing opens by itself: the T3 Code page shows the approval page's address instead
+        editor.open_url = lambda address: None
+    server = make_server(editor, args.port)
     url = f'http://127.0.0.1:{server.server_port}/'
     if not args.profiles:
         import psutil

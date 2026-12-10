@@ -51,7 +51,7 @@ field as the value in brackets:
 | `imgSize` | The size of a key image in pixels (72). |
 | `railMax` | Buttons on the rail (7). |
 | `fadersMax` | Faders on the mixer screen (5). |
-| `agentsMax` | Lanes on the agents screen (3). |
+| `t3Max` | Threads on the T3 Code screen (6). |
 
 The values stay as they are until the 1280 × 800 layout raises them on the 10.1-inch board.
 

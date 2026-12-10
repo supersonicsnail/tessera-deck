@@ -123,13 +123,5 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(claude_setup.state(self.home), {'events': False, 'permission': False})
 
 
-    def test_the_editor_shows_hooks_of_a_moved_copy_as_off(self):
-        import tessera_app
-        old_install(True, Path('D:/old/python.exe'), Path('D:/old/host/deckctl.py'), self.home)
-        editor = tessera_app.Editor.__new__(tessera_app.Editor)
-        with patch.object(Path, 'home', return_value=self.home):
-            self.assertEqual(tessera_app.Editor.claude_hooks(editor, {}), {'events': False, 'permission': False})
-
-
 if __name__ == '__main__':
     unittest.main()

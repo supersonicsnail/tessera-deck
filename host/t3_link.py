@@ -32,8 +32,12 @@ import urllib.request
 import zlib
 from datetime import datetime
 
+import secrets_store
+
 MAX_LANES = 6               # DECK_T3_MAX in esp/main/deck_model.h
 RECENT_SECONDS = 3 * 3600   # a finished thread stays on the screen this long
+MAX_REPLY = 64 * 1024       # register and token answers are a few hundred bytes
+MAX_REDIRECT = 4096         # the address the browser lands on after approving, pasted by the user
 MAX_LINE = 1050             # the panel keeps a line in an 1100-byte buffer
 MAX_QUESTIONS = 3           # DECK_T3_QUESTIONS_MAX
 MAX_OPTIONS = 4             # DECK_T3_OPTIONS_MAX
@@ -199,8 +203,15 @@ def begin_login(base_url: str, redirect_uri: str, opener=None) -> tuple[str, dic
                        'grant_types': ['authorization_code'], 'response_types': ['code'],
                        'token_endpoint_auth_method': 'none'}).encode()
     request = urllib.request.Request(f'{base}/oauth/mcp/register', body, {'Content-Type': 'application/json'})
-    with open_(request, timeout=15) as reply:
-        client_id = json.loads(reply.read())['client_id']
+    try:
+        with open_(request, timeout=15) as reply:
+            client_id = json.loads(reply.read(MAX_REPLY))['client_id']
+    except urllib.error.HTTPError as error:
+        raise T3Error(f'T3 Code refused to register Tessera ({error.code}). Is this the T3 Code address?') from None
+    except (urllib.error.URLError, OSError) as error:
+        raise T3Error(f'T3 Code could not be reached at {base}: {getattr(error, "reason", error)}') from None
+    except (ValueError, KeyError, TypeError):
+        raise T3Error(f'{base} did not answer like T3 Code. Check the address.') from None
     verifier = secrets.token_urlsafe(48)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b'=').decode()
     state = secrets.token_urlsafe(16)
@@ -213,8 +224,14 @@ def begin_login(base_url: str, redirect_uri: str, opener=None) -> tuple[str, dic
 
 def finish_login(pending: dict, redirected_to: str, opener=None) -> dict:
     """Trade the code in the address T3 Code sent the browser to for a token: {'token', 'expires_at'}."""
-    query = urllib.parse.parse_qs(urllib.parse.urlsplit(redirected_to).query)
-    if query.get('state', [''])[0] != pending['state']:
+    redirected_to = str(redirected_to or '').strip()
+    if not redirected_to or len(redirected_to) > MAX_REDIRECT:
+        raise T3AuthError('Paste the whole address from the browser after approving')
+    landed, expected = urllib.parse.urlsplit(redirected_to), urllib.parse.urlsplit(pending['redirect_uri'])
+    if (landed.scheme, landed.netloc, landed.path) != (expected.scheme, expected.netloc, expected.path):
+        raise T3AuthError('That is not the address T3 Code sent the browser to; paste the one shown after approving')
+    query = urllib.parse.parse_qs(landed.query)
+    if not secrets.compare_digest(query.get('state', [''])[0].encode(), str(pending['state']).encode()):
         raise T3AuthError('That approval belongs to a different sign-in; start again')
     if 'code' not in query:
         raise T3AuthError(query.get('error_description', query.get('error', ['T3 Code did not approve']))[0])
@@ -225,9 +242,17 @@ def finish_login(pending: dict, redirected_to: str, opener=None) -> dict:
                                      {'Content-Type': 'application/x-www-form-urlencoded'})
     try:
         with (opener or urllib.request.urlopen)(request, timeout=15) as reply:
-            token = json.loads(reply.read())
+            token = json.loads(reply.read(MAX_REPLY))
     except urllib.error.HTTPError as error:
-        raise T3AuthError(f'T3 Code refused the sign-in ({error.code})') from None
+        raise T3AuthError(f'T3 Code refused the sign-in ({error.code}); start again') from None
+    except (urllib.error.URLError, OSError) as error:
+        raise T3Error(f'T3 Code could not be reached: {getattr(error, "reason", error)}') from None
+    except ValueError:
+        raise T3Error('T3 Code sent an answer Tessera does not understand') from None
+    if not isinstance(token, dict) or not isinstance(token.get('access_token'), str) or not token['access_token']:
+        raise T3Error('T3 Code sent no sign-in token')
+    if secrets_store.is_sealed(token['access_token']) or len(token['access_token']) > 8192:
+        raise T3Error('T3 Code sent a sign-in token Tessera does not accept')  # it would pass sealing unsealed
     lifetime = token.get('expires_in')
     return {'token': token['access_token'],
             'expires_at': time.time() + lifetime if isinstance(lifetime, (int, float)) else None}

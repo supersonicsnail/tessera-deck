@@ -621,8 +621,7 @@ $('#iconify-search').onclick = () => iconifySearch().catch(showError);
 $('#iconify-query').addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); iconifySearch().catch(showError); } });
 
 
-/* The agents and readings the panel's agents and status screens can show (chosen on those screens in the rail). */
-const PANEL_AGENTS = [['claude', 'Claude Code'], ['codex', 'Codex'], ['zcode', 'ZCode']];
+/* The readings the panel's status screen can show (chosen on that screen in the rail). */
 const PANEL_STATS = [['cpu_load', 'CPU load'], ['cpu_temp', 'CPU temperature'], ['ram', 'RAM'], ['disk', 'Disk'], ['gpu_load', 'GPU load'], ['gpu_temp', 'GPU temperature'], ['vram', 'Video memory'], ['net_down', 'Download speed'],
   ['net_up', 'Upload speed'], ['uptime', 'Uptime'], ['cpu_clock', 'CPU clock'], ['cpu_power', 'CPU power'], ['gpu_power', 'GPU power'], ['gpu_clock', 'GPU clock'], ['gpu_fan', 'GPU fan'], ['fps', 'FPS'],
   ['cpu_core_max', 'Busiest CPU core'], ['cpu_volt', 'CPU voltage'], ['gpu_volt', 'GPU voltage'], ['gpu_hotspot', 'GPU hot spot']];
@@ -643,20 +642,6 @@ function savedStats() {
   const stats = config?.panel?.stats;
   return Array.isArray(stats) && stats.length && stats.join() !== LEGACY_DEFAULT_STATS.join() ? stats : null;
 }
-
-/* Connect Claude Code: the hooks that tell the agents screen what Claude is doing and let the panel answer its questions. */
-async function claudeSettings() {
-  document.querySelectorAll('.more-menu').forEach(menu => { menu.hidden = true; });
-  const now = await api('command/claude-hooks', {});
-  dialog('Connect Claude Code', [
-    {name: 'events', label: 'Show what Claude Code is doing (working, waiting for you, idle)', type: 'checkbox', value: now.events, note: 'Adds Tessera’s hooks to your Claude settings file. Your other hooks and settings stay as they are, and a backup of the file is kept next to it.'},
-    {name: 'permission', label: 'Answer Claude’s permission questions on the panel', type: 'checkbox', value: now.permission, note: 'Allow and Deny on the agents screen decide. If the panel is not connected or nobody answers within 25 seconds, Claude shows its normal question. Restart Claude Code after changing this.'}
-  ], values => {
-    api('command/claude-hooks', {events: Boolean(values.events), permission: Boolean(values.permission)})
-      .then(() => { toast('Saved. Restart Claude Code for the change to take effect.'); loadHooks(); }).catch(showError);
-  }, 'Apply');
-}
-$('#claude-open').onclick = () => claudeSettings().catch(showError);
 
 /* Getting started: a live checklist on a first run. The host keeps the flags (setup-state), so a starter deck
    still counts as new; the status poll ticks the steps. More → Getting started opens it again. */
@@ -812,13 +797,37 @@ $('#gallery-add').onclick = addGalleryPage;
    shows, live, and let you choose what goes on them. */
 const RAIL = [
   ['keys', 'Keys', '<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>'],
-  ['agents', 'Agents', '<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/>'],
+  ['t3', 'T3 Code', '<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/>'],
   ['mixer', 'Mixer', '<line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/>'],
   ['status', 'Status', '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>']
 ];
-let editorView = 'keys', hooksState = null;
+let editorView = 'keys';
+/* The T3 Code page: what the user typed survives the status poll's redraws, and the sign-in waits for the pasted address. */
+const t3Draft = {url: null, paste: '', address: '', busy: false};
+/* One T3 Code command; `done(state)` runs before the page is drawn again, and the focus goes back to `focus`. */
+async function t3Do(command, data = {}, done = () => {}, focus = '') {
+  if (t3Draft.busy) return;
+  const back = document.activeElement?.id || '';
+  let failed = false;
+  t3Draft.busy = true; renderScreen();
+  try {
+    const state = await api('command/' + command, data);
+    dashboard.t3 = {...(dashboard.t3 || {}), ...state};
+    done(state);
+  } catch (error) { showError(error); failed = true; }
+  finally {
+    t3Draft.busy = false; lastScreenLive = ''; renderScreen();
+    // After a refusal the field the user was in gets the focus back, to correct it; otherwise `focus`, if given
+    const target = failed ? back : focus;
+    if (target) document.getElementById(target)?.focus();
+  }
+}
+$('#t3-open').onclick = () => { document.querySelectorAll('.more-menu').forEach(menu => { menu.hidden = true; }); setEditorView('t3'); };
+const OLD_SCREENS = {agents: 't3'};  // the agents screen became the T3 screen (2026-12); cockpit.OLD_SCREENS on the host
 function panelChoice() {
-  return {agents: PANEL_AGENTS.map(a => a[0]), apps: [], mic: true, ...(config?.panel || {}),
+  const panel = config?.panel || {};
+  const screens = Array.isArray(panel.screens) ? [...new Set(panel.screens.map(id => OLD_SCREENS[id] || id))] : undefined;
+  return {apps: [], mic: true, ...panel, ...(screens ? {screens} : {}),
           stats: savedStats() ?? PANEL_STATS.slice(0, panelStatsMax()).map(s => s[0])};
 }
 function savePanel(change) {
@@ -830,7 +839,7 @@ function savePanel(change) {
 }
 let railShown = '';
 function renderRail() {
-  const waiting = Object.values(dashboard.agent_states || {}).includes('waiting');
+  const waiting = (dashboard.t3?.waiting || 0) > 0;
   const choice = panelChoice();
   const shortcuts = (choice.shortcuts || []).filter(s => s.type === 'actions' || config?.profiles?.[s.profile]?.pages?.[s.page]);
   const shown = JSON.stringify([waiting, editorView, choice.screens, shortcuts, packIcons.size]);  // the status poll calls this every 1.5 s
@@ -841,7 +850,7 @@ function renderRail() {
     ...((ids => (ids.includes('keys') ? ids : ['keys', ...ids]).map(id => RAIL.find(r => r[0] === id)).filter(Boolean))(choice.screens || RAIL.map(r => r[0]))).map(([id, name, path]) => {
       const item = element('button', {class: 'rail-item' + (editorView === id ? ' on' : ''), type: 'button', title: name, 'aria-label': name, 'aria-pressed': String(editorView === id), onclick: () => setEditorView(id)});
       item.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${path}</svg>`;
-      if (id === 'agents' && waiting && editorView !== 'agents') item.append(element('u', {class: 'rail-dot'}));
+      if (id === 't3' && waiting && editorView !== 't3') item.append(element('u', {class: 'rail-dot'}));
       return item;
     }),
     ...(shortcuts.length ? [element('span', {class: 'rail-sep'})] : []),
@@ -865,35 +874,63 @@ function setEditorView(id) {
   $('#deck-view').hidden = id !== 'keys';
   $('#screens-view').hidden = id === 'keys';
   renderRail();
-  if (id === 'agents') loadHooks();
   renderScreen();
 }
-async function loadHooks() {
-  try { hooksState = await api('command/claude-hooks', {}); } catch (error) { hooksState = {error: true}; }
-  if (editorView === 'agents') renderScreen();
+/* The lane states t3_link.STATES sends, in words and as the card's colour. */
+const T3_STATE = {w: ['Waiting for you', 'waiting'], r: ['Working', 'working'], d: ['Done', 'done'], f: ['Failed', 'failed'], s: ['Stopped', 'stopped'], i: ['Idle', 'idle']};
+function t3Screen(head) {
+  const t3 = dashboard.t3 || {}, busy = t3Draft.busy, signedIn = Boolean(t3.signed_in), hostRunning = dashboard.running !== false;
+  if (t3Draft.url === null && dashboard.t3) t3Draft.url = t3.url || '';
+  const url = element('input', {type: 'text', id: 't3-url', value: t3Draft.url ?? '', placeholder: 'http://zima:3773', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'T3 Code address', oninput: event => { t3Draft.url = event.target.value; },
+    onkeydown: event => { if (event.key === 'Enter') { event.preventDefault(); saveUrl(); } }});
+  const saveUrl = () => t3Do('t3-address', {url: t3Draft.url}, state => { t3Draft.url = state.url; toast(!state.url ? 'The T3 Code address was removed.' : state.signed_in ? 'Saved.' : 'Saved. Now sign in.'); });
+  const address = element('div', {class: 'screen-card t3-card'},
+    element('div', {}, text('strong', 'T3 Code address'), text('small', 'Where T3 Code runs, for example http://zima:3773. Another address signs you out.')),
+    element('div', {class: 't3-row'}, url, element('button', {type: 'button', class: 'outline', text: 'Save', disabled: busy, onclick: saveUrl})));
+  let status, actions;
+  if (!t3.url) { status = 'Enter the address first.'; actions = []; }
+  else if (t3.pending) {
+    status = 'Waiting for your approval in the browser.';
+    actions = [button('Cancel', () => t3Do('t3-cancel', {}, () => { t3Draft.paste = ''; t3Draft.address = ''; }), 'outline')];
+  } else if (!signedIn) { status = 'Not signed in. The panel’s T3 screen asks you to sign in here.'; actions = [element('button', {type: 'button', class: 'primary', text: 'Sign in …', disabled: busy, onclick: () => t3Do('t3-sign-in', {}, state => { t3Draft.address = state.address || ''; t3Draft.paste = ''; }, 't3-paste')})]; }
+  else {
+    status = !hostRunning ? 'Signed in. Start the host to show your threads on the panel.' : t3.connected ? 'Signed in and connected.' : t3.problem ? 'Signed in, but: ' + t3.problem : 'Signed in. Connecting …';
+    actions = [button('Sign out', () => askDialog('Sign out of T3 Code?', 'The panel’s T3 screen stops showing your threads until you sign in again.', {ok: 'Sign out', danger: true}).then(ok => ok && t3Do('t3-sign-out', {}, () => toast('Signed out of T3 Code.'))), 'outline')];
+  }
+  const sign = element('div', {class: 'screen-card t3-card lane-' + (!t3.url ? 'off' : t3.pending ? 'waiting' : signedIn && t3.problem ? 'failed' : signedIn && t3.connected ? 'working' : 'idle')},
+    element('div', {}, text('strong', 'Sign-in'), element('small', {role: 'status', id: 't3-status', text: status})), element('div', {class: 't3-row'}, ...actions));
+  const steps = [];
+  if (t3.pending) {
+    const paste = element('input', {type: 'text', id: 't3-paste', value: t3Draft.paste, placeholder: 'http://127.0.0.1:…/t3-callback?code=…', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'The address the browser shows after approving', oninput: event => { t3Draft.paste = event.target.value; },
+      onkeydown: event => { if (event.key === 'Enter') { event.preventDefault(); finish(); } }});
+    const finish = () => t3Do('t3-finish', {address: t3Draft.paste.trim()}, () => { t3Draft.paste = ''; t3Draft.address = ''; toast('Signed in to T3 Code.'); });
+    const again = t3Draft.address ? element('a', {href: t3Draft.address, target: '_blank', rel: 'noopener noreferrer', text: 'open the approval page'}) : null;
+    steps.push(element('div', {class: 'screen-card t3-card t3-steps'},
+      element('ol', {},
+        element('li', {}, 'In the browser page that opened, approve Tessera. No page? ', again || 'Press Cancel and sign in again.'),
+        element('li', {}, 'The browser then shows an address starting with http://127.0.0.1. Copy all of it.'),
+        element('li', {}, 'Paste it here and press Finish.')),
+      element('div', {class: 't3-row'}, paste, element('button', {type: 'button', class: 'primary', text: 'Finish', disabled: busy, onclick: finish}))));
+  }
+  const lanes = (t3.lanes || []).map(lane => {
+    const [word, cls] = T3_STATE[lane.s] || ['', 'idle'];
+    return element('div', {class: 'screen-card t3-lane lane-' + cls},
+      element('div', {}, text('strong', lane.n || 'Untitled'), text('small', [lane.p, lane.x].filter(Boolean).join(' · '))),
+      element('div', {class: 't3-when'}, text('b', word), lane.at ? text('small', lane.at) : null));
+  });
+  const threads = signedIn && t3.connected
+    ? [text('h3', 'Threads on the panel'), ...(lanes.length ? lanes : [text('p', 'No thread is working, waiting or finished in the last few hours.', 'hint')]), text('p', 'Answer questions, send a quick reply or stop a thread on the panel.', 'hint')]
+    : [];
+  return [...head('T3 Code', 'The panel’s T3 screen shows your T3 Code threads: who works, who waits for you, and their questions.'), address, sign, ...steps, ...threads];
 }
-const AGENT_STATE_TEXT = {working: 'Working', waiting: 'Waiting for you', idle: 'Idle'};
 function renderScreen() {
   const area = $('#screens-view');
   if (editorView === 'keys') return;
-  const choice = panelChoice(), vars = dashboard.variables || {}, running = dashboard.agents || {};
+  const choice = panelChoice();
   const head = (title, note) => [text('h2', title), text('p', note, 'hint')];
   let body;
-  if (editorView === 'agents') {
-    const lanes = PANEL_AGENTS.map(([id, name]) => {
-      const state = (dashboard.agent_states || {})[id] || (running[id] ? 'idle' : '');
-      const used = choice.agents.includes(id);
-      const box = element('input', {type: 'checkbox', 'aria-label': `Show ${name} on the panel`, onchange: event => savePanel({agents: PANEL_AGENTS.map(a => a[0]).filter(key => key === id ? event.target.checked : choice.agents.includes(key))})});
-      box.checked = used;
-      return element('div', {class: 'screen-card lane-' + (state || 'off')},
-        element('div', {}, text('strong', name), text('small', state ? AGENT_STATE_TEXT[state] + (vars[id + '.project'] ? ' · ' + vars[id + '.project'] : '') : 'Not running')),
-        element('label', {class: 'screen-check'}, box, text('span', 'Show on panel')));
-    });
-    const connected = hooksState && hooksState.events;
-    const claude = element('div', {class: 'screen-card'},
-      element('div', {}, text('strong', 'Claude Code connection'), text('small', hooksState === null ? 'Checking …' : hooksState.error ? 'Could not check' : connected ? 'Connected: the panel shows “waiting for you”' + (hooksState.permission ? ' and Allow / Deny answer permission questions.' : '.') : 'Not connected: the panel only sees working and idle.')),
-      button(connected ? 'Change …' : 'Connect …', () => claudeSettings().catch(showError), 'outline'));
-    body = [...head('Agents', 'What the panel’s agents screen shows. Working and idle come from the tools’ own session files.'), ...lanes, claude];
+  if (editorView === 't3') {
+    body = t3Screen(head);
   } else if (editorView === 'mixer') {
     const faders = (dashboard.mixer || []).map(f => element('div', {class: 'screen-fader' + (f.muted ? ' muted' : '')},
       text('b', f.muted ? 'Muted' : f.level + ' %'), element('span', {class: 'fader-track'}, element('i', {style: `height:${f.level}%;background:${f.muted ? '#3a4950' : f.color}`})), text('small', f.name)));
@@ -913,7 +950,7 @@ function renderScreen() {
     }}, ...remoteChoices.map(([value, name]) => element('option', {value, ...(value === remoteMode ? {selected: true} : {})}, name)));
     body = [...head('Mixer', 'The faders on the panel’s mixer screen, as the PC has them right now.'),
       element('div', {class: 'screen-faders'}, ...(faders.length ? faders : [text('p', 'The host has not read the sound yet.', 'hint')])),
-      element('div', {class: 'screen-card'}, element('div', {}, text('strong', 'Programs'), text('small', 'Up to three. Leave empty to use the ones that are playing sound.')), apps),
+      element('div', {class: 'screen-card'}, element('div', {}, text('strong', 'Programs'), text('small', 'Up to five. Leave empty to use the ones that are playing sound.')), apps),
       element('div', {class: 'screen-card'}, element('div', {}, text('strong', 'Microphone'), text('small', 'Include a microphone fader.')), element('label', {class: 'screen-check'}, mic, text('span', 'Show'))),
       element('div', {class: 'screen-card'}, element('div', {}, text('strong', 'Remote devices'), text('small', 'The volume of a device paired with KDE Connect, such as a phone, as a fader. It takes a place of the programs: the panel shows five faders.')), remoteSelect) ];
   } else {
@@ -953,7 +990,7 @@ $('#rail-open').onclick = railSettings;
 renderRail();
 
 /* The rail dialog: a live preview of the rail beside the screens (on/off, order) and the shortcuts (page and icon). */
-const SCREEN_INFO = {keys: ['Keys', 'Your pages and keys'], agents: ['Agents', 'Claude Code, Codex and ZCode'], mixer: ['Mixer', 'Sound per program and the microphone'], status: ['Status', 'CPU, GPU, RAM, disk and network']};
+const SCREEN_INFO = {keys: ['Keys', 'Your pages and keys'], t3: ['T3 Code', 'Your T3 Code threads, and answering their questions'], mixer: ['Mixer', 'Sound per program and the microphone'], status: ['Status', 'CPU, GPU, RAM, disk and network']};
 let railDraft = null;
 const railIcon = path => { const node = element('span', {class: 'rail-ic', 'aria-hidden': 'true'}); node.innerHTML = `<svg viewBox="0 0 24 24">${path}</svg>`; return node; };
 /* A shortcut's icon: one of the quick icons, or any icon from the library. */
