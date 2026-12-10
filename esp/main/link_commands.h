@@ -13,9 +13,10 @@ extern "C" {
 bool link_command(const char *line);
 /* get_info's Wi-Fi fields: wifi, link, devices, linkPort. */
 void link_add_info(cJSON *reply);
-/* One line for the About sheet: the panel's network and whether a computer is on the Wi-Fi link. Never the password.
- * ui.cpp has a weak empty one, so the native UI tests build without the Wi-Fi code. */
-void link_wifi_line(char *out, size_t size);
+/* One line for the About sheet: the panel's address and network, and whether a device uses the link. Never the
+ * password. Returns the wifi_svc_state_t. ui.cpp has a weak empty one (-1), so the native UI tests build without
+ * the Wi-Fi code. */
+int link_wifi_line(char *out, size_t size);
 
 #ifdef __cplusplus
 }

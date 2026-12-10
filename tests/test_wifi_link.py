@@ -348,6 +348,16 @@ class VirtualPanelWifi(unittest.TestCase):
         panel.send_line('AD_CFG_DATA ' + payload)
         self.assertEqual(self.answer(panel, 'AD_CFG_END', 'AD_CFG_END'), 'AD_CFG_END OK 1')
 
+    def test_the_about_sheet_shows_the_network_and_the_link(self):
+        self.panel.tap(52, 50, hold_ms=900)  # a long press on the logo
+        self.panel.wait_for(lambda _: any('Wi-Fi off' in text for text in self.panel.texts()), 5, 'the Wi-Fi line')
+        self.panel.tap(1200, 760)  # outside the card closes it
+        device_id, key = self.pair()
+        self.connect(device_id, key)
+        self.panel.tap(52, 50, hold_ms=900)
+        self.panel.wait_for(lambda _: 'On Wi-Fi 127.0.0.1 \u00b7 Home' in self.panel.texts(), 5, 'the network')
+        self.assertFalse(any('secret-pass' in text for text in self.panel.texts()))
+
     def test_an_unknown_device_or_wrong_key_gets_no_session(self):
         device_id, key = self.pair()
         self.connect(device_id, key).close()

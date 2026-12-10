@@ -68,6 +68,21 @@ try {
   const after = await tabs.evaluateAll(list => list.findIndex(tab => tab.getAttribute('aria-selected') === 'true' && tab === document.activeElement));
   check(after === (before + 1) % await tabs.count(), 'the right arrow moves to the next action tab');
 
+  // Wi-Fi and devices: with no host running it says so instead of hanging, and nothing can be paired.
+  await page.click('#panel-menu-toggle'); await page.click('#wifi-open');
+  await page.locator('#wifi-dialog[open]').waitFor({timeout: 5000});
+  await page.locator('#wifi-state .warn').waitFor({timeout: 8000});
+  check(/not running/i.test(await page.locator('#wifi-state').innerText()), 'Wi-Fi and devices: says the host is not running');
+  check(await page.locator('#wifi-pair').isDisabled(), 'Wi-Fi and devices: no pairing without a connected panel');
+  await page.click('#wifi-dialog summary');
+  const wifiAxe = await new AxeBuilder({page}).include('#wifi-dialog').analyze();
+  for (const v of wifiAxe.violations.filter(item => ['serious', 'critical'].includes(item.impact) && item.id !== 'color-contrast'))
+    check(false, `axe on Wi-Fi and devices ${v.impact} ${v.id}: ${v.help}`);
+  if (process.env.SMOKE_SHOTS) await page.locator('#wifi-dialog').screenshot({path: join(process.env.SMOKE_SHOTS, 'wifi-dialog.png')});
+  await page.keyboard.press('Escape');
+  await page.locator('#wifi-dialog:not([open])').waitFor({state: 'attached', timeout: 5000});
+  check(true, 'Wi-Fi and devices: opens and closes');
+
   // The T3 Code page against a stand-in T3 Code: the address, the approval in a browser tab, the pasted address, the
   // sign-in and sign-out. The threads need the host, which is not running here.
   const t3 = spawn(process.env.PYTHON || 'python', ['tests/fake_t3_server.py'], {cwd: root});

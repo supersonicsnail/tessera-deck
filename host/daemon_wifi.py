@@ -147,8 +147,14 @@ class WifiMixin:
         target = device_id or own
         if target:
             if self.panel is not None and not self.connection_failed.is_set():
-                with self.wifi_lock:
-                    answer = self.wifi_ask(f'AD_LINK_FORGET {target}', 'AD_LINK_FORGET')
+                try:
+                    with self.wifi_lock:
+                        answer = self.wifi_ask(f'AD_LINK_FORGET {target}', 'AD_LINK_FORGET')
+                except OSError:
+                    # Forgetting this computer over its own Wi-Fi link ends that link, sometimes before the answer
+                    if not (target == own and self.on_wifi_link()):
+                        raise
+                    answer = 'AD_LINK_FORGET OK'
                 if answer not in ('AD_LINK_FORGET OK', 'AD_LINK_FORGET UNKNOWN'):
                     raise ValueError(f'The panel did not forget the device ({answer})')
             if target == own:
@@ -156,8 +162,13 @@ class WifiMixin:
         return self.wifi_status()
 
     def wifi_clear(self) -> dict:
-        with self.wifi_lock:
-            answer = self.wifi_ask('AD_WIFI_CLEAR', 'AD_WIFI_CLEAR')
+        try:
+            with self.wifi_lock:
+                answer = self.wifi_ask('AD_WIFI_CLEAR', 'AD_WIFI_CLEAR')
+        except OSError:
+            if not self.on_wifi_link():
+                raise
+            answer = 'AD_WIFI_CLEAR OK'  # the panel left the network, and this link with it
         if answer != 'AD_WIFI_CLEAR OK':
             raise ValueError(f'The panel did not forget the network ({answer})')
         return self.wifi_status()
