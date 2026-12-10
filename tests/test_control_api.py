@@ -154,6 +154,29 @@ class ControlApiTests(unittest.TestCase):
         self.assertEqual(self.call('POST', '/v1/var', raw=big)[0], 413)
         self.daemon.submit.assert_not_called()
 
+    def test_wifi_routes_are_the_owners_and_check_what_they_pass_on(self):
+        self.daemon.wifi_status.return_value = {'paired': False}
+        self.daemon.wifi_add_server.return_value = {'setup': 'tessera-link:{}'}
+        self.assertEqual(self.call('POST', '/v1/wifi', {})[0], 200)
+        token = self.api.add_grant('demo', {'var', 'vars', 'press', 'feedback', 'state', 'notify'}, 'demo.')
+        for route in ('wifi', 'wifi-pair', 'wifi-forget', 'wifi-clear', 'wifi-address', 'wifi-server'):
+            with self.subTest(route=route):
+                self.assertEqual(self.call('POST', '/v1/' + route, {}, token=token)[0], 403)
+        for route, body in (('wifi-pair', {'ssid': '', 'password': 'long-enough'}),
+                            ('wifi-pair', {'ssid': 'Home', 'password': 'short'}),
+                            ('wifi-pair', {'ssid': 'Home\n', 'password': ''}),
+                            ('wifi-forget', {'id': 'not-hex-at-all!!'}),
+                            ('wifi-address', {'address': 'a b'}),
+                            ('wifi-server', {'name': 'x' * 25})):
+            with self.subTest(route=route, body=body):
+                self.assertEqual(self.call('POST', '/v1/' + route, body)[0], 400)
+        self.daemon.wifi_pair.assert_not_called()
+        self.daemon.wifi_pair.side_effect = OSError('The panel is not connected')
+        status, answer = self.call('POST', '/v1/wifi-pair', {'ssid': 'Home', 'password': 'secret-pass'})[:2]
+        self.assertEqual(status, 400)
+        self.assertIn('not connected', json.dumps(answer))
+        self.daemon.wifi_pair.assert_called_once_with('Home', 'secret-pass', None)
+
     def test_a_plugin_token_can_only_call_what_it_was_granted(self):
         token = self.api.add_grant('demo', {'var'}, 'demo.')
         self.assertEqual(self.call('POST', '/v1/var', {'name': 'demo.a', 'value': '1'}, token=token)[0], 200)

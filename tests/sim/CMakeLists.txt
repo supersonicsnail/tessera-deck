@@ -36,6 +36,8 @@ foreach(q ${MAIN_QUOTED})
   string(REPLACE "\"" "" f "${q}")
   list(APPEND APP_SOURCES "${ESP}/main/${f}")
 endforeach()
+# The C5's Wi-Fi needs the chip: sim_wifi.cpp stands in for it (the link code itself is the firmware's own).
+list(FILTER APP_SOURCES EXCLUDE REGEX "/wifi_service\\.c$")
 list(APPEND APP_SOURCES "${ESP}/components/tessera_ws10/tessera_ws10.c" "${ESP}/components/tessera_ws10/frame_pipe.c"
   "${ESP}/components/tessera_ws10/turned_draw.c"
   "${CJSON}/cJSON.c")
@@ -57,7 +59,7 @@ target_compile_definitions(lvgl_sim PUBLIC ${SIM_DEFINES})
 target_compile_options(lvgl_sim PRIVATE -w)
 
 add_executable(virtual_panel
-  sim_main.cpp sim_runtime.cpp sim_hw.cpp ${APP_SOURCES})
+  sim_main.cpp sim_runtime.cpp sim_hw.cpp sim_wifi.cpp ${APP_SOURCES})
 target_include_directories(virtual_panel PRIVATE ${SIM_INCLUDES} "${ESP}/main" "${ESP}/main/ui" "${ESP}/main/compat"
   "${CJSON}" "${ESP}/components/tessera_ws10/include")
 target_compile_definitions(virtual_panel PRIVATE
@@ -68,4 +70,4 @@ target_link_options(virtual_panel PRIVATE -rdynamic
   -Wl,--wrap=time -Wl,--wrap=gettimeofday -Wl,--wrap=settimeofday -Wl,--wrap=fopen -Wl,--wrap=fclose
   -Wl,--wrap=fwrite -Wl,--wrap=rename -Wl,--wrap=unlink -Wl,--wrap=remove -Wl,--wrap=stat)
 # Warnings as the firmware's own code should keep them low; the stand-ins and firmware sources are checked here.
-set_source_files_properties(sim_main.cpp sim_runtime.cpp sim_hw.cpp PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Wno-unused-parameter")
+set_source_files_properties(sim_main.cpp sim_runtime.cpp sim_hw.cpp sim_wifi.cpp PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Wno-unused-parameter")

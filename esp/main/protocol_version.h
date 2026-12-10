@@ -6,4 +6,5 @@
  * "reset" (why the panel last started), "ota":1 (AD_OTA_* over-USB update), "layoutSaved",
  * "imgAck":1 (AD_IMG_BEGIN takes "ack" and the panel then acknowledges image data) and "notify":1 (AD_NOTIFY banners). */
 /* 5 = the key grid (docs/GRID.md): cols, rows and grids in get_info, AD_GRID and the layout's "grid". */
-#define TESSERA_PROTOCOL 5
+/* 6 = the Wi-Fi link (docs/WIFI.md): AD_WIFI_*, AD_LINK_*, and wifi, link, devices, linkPort in get_info. */
+#define TESSERA_PROTOCOL 6

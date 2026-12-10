@@ -167,7 +167,8 @@ class BringUp(PanelCase):
     def test_get_info(self):
         info = self.link.info()
         self.assertEqual(info['boardId'], 'tessera-p4-ws10')
-        self.assertEqual(info['protocol'], 5)
+        self.assertEqual(info['protocol'], 6)
+        self.assertEqual((info['wifi']['state'], info['link'], info['devices'], info['linkPort']), ('off', 'usb', 0, 5747))
         self.assertEqual((info['cols'], info['rows'], info['w'], info['h']), (7, 4, 1280, 800))
         self.assertEqual(info['reset'], 'poweron')
 
