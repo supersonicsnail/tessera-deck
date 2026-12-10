@@ -108,6 +108,15 @@ int link_store_devices(link_device_t out[LINK_DEVICES_MAX])
     return count;
 }
 
+bool link_store_has_role(int role)
+{
+    bool found = false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    for (int i = 0; i < LINK_DEVICES_MAX && !found; ++i) found = s_devices[i].used && s_devices[i].role == role;
+    xSemaphoreGive(s_lock);
+    return found;
+}
+
 bool link_store_wifi(link_wifi_t *out)
 {
     nvs_handle_t handle;

@@ -358,6 +358,24 @@ class VirtualPanelWifi(unittest.TestCase):
         self.panel.wait_for(lambda _: 'On Wi-Fi 127.0.0.1 \u00b7 Home' in self.panel.texts(), 5, 'the network')
         self.assertFalse(any('secret-pass' in text for text in self.panel.texts()))
 
+    def test_without_its_computer_a_wifi_panel_shows_the_clock_then_goes_dark(self):
+        away = 'Laptop not connected'
+        time.sleep(7)  # USB only, nothing paired: the keys stay, with NO PC, as before
+        self.assertNotIn(away, self.panel.texts())
+        self.pair()  # pairing over USB was the computer speaking; then it goes quiet
+        self.panel.wait_for(lambda _: away in self.panel.texts(), 10, 'the away clock')
+        lit = self.panel.state()['backlight']
+        self.assertGreater(lit, 0)
+        self.panel.advance(10 * 60 * 1000 + 500)
+        self.panel.wait_for(lambda state: state['backlight'] == 0, 5, 'the panel going dark')
+        self.panel.tap(640, 400)  # a touch lights the clock again; it does not leave it
+        self.panel.wait_for(lambda state: state['backlight'] == lit, 5, 'the clock lit again')
+        self.assertIn(away, self.panel.texts())
+        self.panel.advance(31 * 1000)
+        self.panel.wait_for(lambda state: state['backlight'] == 0, 5, 'dark again after 30 s')
+        self.usb.heartbeat()  # the computer is back: the keys, lit
+        self.panel.wait_for(lambda state: state['backlight'] == lit and away not in self.panel.texts(), 5, 'the keys')
+
     def test_an_unknown_device_or_wrong_key_gets_no_session(self):
         device_id, key = self.pair()
         self.connect(device_id, key).close()

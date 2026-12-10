@@ -37,6 +37,7 @@ bool link_store_find(const uint8_t id[LINK_ID_LEN], link_device_t *out);
 esp_err_t link_store_pair(const link_device_t *device);
 esp_err_t link_store_forget(const uint8_t id[LINK_ID_LEN]); /* ESP_ERR_NOT_FOUND when unknown */
 int link_store_devices(link_device_t out[LINK_DEVICES_MAX]); /* the paired ones, keys zeroed */
+bool link_store_has_role(int role);                          /* a paired device of this role (LINK_ROLE_PC...) */
 bool link_store_wifi(link_wifi_t *out);                      /* false when no network is set */
 esp_err_t link_store_set_wifi(const link_wifi_t *wifi);
 esp_err_t link_store_clear_wifi(void);

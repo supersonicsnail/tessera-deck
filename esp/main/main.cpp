@@ -125,6 +125,67 @@ static void brightness_flush_if_due(void)
     s_brightness_pending = 0;
 }
 
+/* Presence (docs/WIFI.md): a panel that a computer uses over Wi-Fi is not tied to it by a cable, so when no computer
+ * has spoken for PRESENCE_AWAY_MS it shows the clock with "Laptop not connected", goes dark after PRESENCE_DARK_US,
+ * and a touch then lights the clock again for PRESENCE_TOUCH_US. A panel paired with no computer (USB only) keeps
+ * the old behaviour: its keys with NO PC. When a computer speaks again the panel returns to the keys, lit. */
+#define PRESENCE_AWAY_MS 6000
+#define PRESENCE_DARK_US (10LL * 60 * 1000000)
+#define PRESENCE_TOUCH_US (30LL * 1000000)
+#define PRESENCE_LINE "Laptop not connected"
+typedef enum { PRESENCE_HERE, PRESENCE_CLOCK, PRESENCE_DARK } presence_t;
+static presence_t s_presence = PRESENCE_HERE;
+static int64_t s_presence_dark_at = 0;   /* when the clock goes dark */
+static int64_t s_presence_checked = 0;
+static bool s_presence_paired = false;   /* a pc device is paired: read once a second, not on every byte */
+
+static void presence_return(void)
+{
+    s_presence = PRESENCE_HERE;
+    deck_model_set_ambient("");
+    deck_model_request_screen(DECK_SCREEN_DECK);
+    deck_model_set_dimmed(false);
+    bsp_display_brightness_set(s_brightness);
+}
+
+/* Called once per loop; `woke` when a touch just woke a dimmed panel. */
+static void presence_tick(bool woke)
+{
+    const int64_t now = esp_timer_get_time();
+    if (now - s_presence_checked > 1000000) {
+        s_presence_checked = now;
+        s_presence_paired = link_store_has_role(LINK_ROLE_PC);
+    }
+    const bool here = !s_presence_paired || deck_model_host_linked(PRESENCE_AWAY_MS);
+    if (here) {
+        if (s_presence != PRESENCE_HERE) presence_return();
+        return;
+    }
+    switch (s_presence) {
+    case PRESENCE_HERE:
+        s_presence = PRESENCE_CLOCK;
+        s_presence_dark_at = now + PRESENCE_DARK_US;
+        deck_model_set_ambient(PRESENCE_LINE);
+        deck_model_request_screen(DECK_SCREEN_AMBIENT);
+        break;
+    case PRESENCE_CLOCK:
+        if (now >= s_presence_dark_at) {
+            s_presence = PRESENCE_DARK;
+            deck_model_request_screen(DECK_SCREEN_AMBIENT);  /* a touch may have left the clock for the keys */
+            bsp_display_brightness_set(0);
+            deck_model_set_dimmed(true);  /* the next touch only wakes */
+        }
+        break;
+    case PRESENCE_DARK:
+        if (woke) {  /* the main loop lit the panel again: the clock, for a while */
+            s_presence = PRESENCE_CLOCK;
+            s_presence_dark_at = now + PRESENCE_TOUCH_US;
+            deck_model_request_screen(DECK_SCREEN_AMBIENT);
+        }
+        break;
+    }
+}
+
 /* Offline resilience: the last layout the host pushed is kept as a file on the storage partition, with the
  * previous good copy beside it, so a panel that boots without the PC shows its keys instead of the factory sample.
  * Flash is written rarely: only when the key structure changed (not for every live label) and at most once per
@@ -502,6 +563,9 @@ static void usb_console_task(void *)
             bsp_display_brightness_set(s_brightness);
             link_printf("{\"type\":\"wake\"}\n");
             host_link_flush_to(HOST_LINK_CONTROL);
+            presence_tick(true);
+        } else {
+            presence_tick(false);
         }
         layout_flush_if_due();
         brightness_flush_if_due();
