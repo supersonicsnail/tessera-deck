@@ -324,6 +324,24 @@ class Editor:
               **self.t3_state()}
         return dict(result, t3=t3, autostart=autostart_enabled(), host_version=self.version())
 
+    def wifi_command(self, command, data):
+        """The Wi-Fi window: the running host owns the panel, so these go to its control API (docs/WIFI.md)."""
+        import deckctl
+        sent = {key: data[key] for key in WIFI_COMMANDS[command] if key in data}
+        try:
+            info = deckctl.load_info()
+        except deckctl.DeckctlError:
+            raise ValueError('The Tessera background service is not running. Start it from the tray icon.') from None
+        try:
+            # A status asks the panel twice; a change asks up to four times (5 s each) and may wait for a status first.
+            return deckctl.call(info, 'POST', '/v1/' + command, sent, timeout=15.0 if command == 'wifi' else 45.0)
+        except deckctl.DeckctlError as exc:
+            cause = exc.__cause__
+            if isinstance(cause, TimeoutError) or isinstance(getattr(cause, 'reason', None), TimeoutError):
+                raise ValueError('The panel is slow to answer. Close this window and open it again to see whether '
+                                 'it took the change.') from None
+            raise ValueError(str(exc).removeprefix('The host rejected the request: ')) from None
+
     def t3_state(self):
         return {'url': self.t3.url(), 'signed_in': self.t3.signed_in(), 'pending': self.t3.login_waiting()}
 
@@ -818,6 +836,8 @@ class Editor:
             return {'findings': review(validate_config(config)), 'config': config, 'adjusted': adjusted}
         if command == 'sanitize':
             return {'config': strip_executable(validate_config(adapt_to_this_system(data.get('config') or {})[0]))}
+        if command in WIFI_COMMANDS:
+            return self.wifi_command(command, data)
         if command == 'grid':  # the editor's grid choice: the host sends it to the panel, which keeps it
             grid = key_grid.parse_grid(data.get('grid'))
             if grid not in [key_grid.parse_grid(item) for item in self.status().get('device', {}).get('grids') or []]:
@@ -1124,6 +1144,9 @@ def make_server(editor, port=0, token=None):
 
 
 # This PC's own editor is never behind a proxy, whatever HTTP_PROXY or the Windows settings say.
+# The editor's Wi-Fi commands and the fields each passes on to the host.
+WIFI_COMMANDS = {'wifi': (), 'wifi-pair': ('ssid', 'password', 'name'), 'wifi-forget': ('id',), 'wifi-clear': (),
+                 'wifi-address': ('address',), 'wifi-server': ('name',)}
 LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 

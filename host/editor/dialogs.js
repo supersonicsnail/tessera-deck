@@ -1159,3 +1159,123 @@ $('#auto-apply').onclick = () => {
   $('#auto-dialog').close();
   toast(autoDraft.length ? 'The automatic actions were saved. The host runs them while it runs.' : 'The automatic actions were removed.');
 };
+
+/* Wi-Fi and devices (docs/WIFI.md): pair this computer over USB, see the panel's network, forget devices. The running
+ * host owns the panel, so every call goes through it; a stopped host or an old firmware is said plainly. */
+const WIFI_STATES = {off: 'Off', connecting: 'Connecting …', connected: 'Connected', failed: 'Could not connect'};
+let wifiRun = 0, wifiState = null, wifiBusy = false;  // wifiRun: only the newest answer is shown
+function signalWords(rssi) { return typeof rssi !== 'number' || !rssi ? '' : ` · signal ${rssi >= -60 ? 'strong' : rssi >= -72 ? 'good' : 'weak'}`; }
+async function openWifi() {
+  document.querySelectorAll('.more-menu').forEach(menu => { menu.hidden = true; });
+  $('#wifi-setup').hidden = true;
+  $('#wifi-setup-line').value = '';
+  $('#wifi-password').value = '';
+  delete $('#wifi-address').dataset.edited;
+  wifiState = null;
+  wifiButtons();
+  $('#wifi-dialog').showModal();
+  await renderWifi();
+}
+/* What can be done now: pairing and the panel's own settings need a connected panel with Wi-Fi firmware. */
+function wifiButtons() {
+  const ready = !!(wifiState?.connected && wifiState?.supported) && !wifiBusy;
+  for (const id of ['#wifi-pair', '#wifi-server-add', '#wifi-clear']) $(id).disabled = !ready;
+  $('#wifi-address-save').disabled = !wifiState || !!wifiState.problem || wifiBusy;  // kept by the host, panel or not
+}
+async function renderWifi(state) {
+  const run = ++wifiRun, box = $('#wifi-state'), list = $('#wifi-devices');
+  if (!state) {
+    if (!wifiState) box.replaceChildren(text('dt', 'Panel'), text('dd', 'Asking the panel …', 'hint'));
+    try { state = await api('command/wifi', {}); }
+    catch (error) {
+      if (run !== wifiRun) return;
+      wifiState = {problem: error.message};
+      box.replaceChildren(text('dt', 'Problem'), text('dd', error.message, 'warn'));
+      list.replaceChildren(text('p', 'Start Tessera and connect the panel to see its devices.', 'hint'));
+      wifiButtons();
+      return;
+    }
+  }
+  if (run !== wifiRun) return;  // a newer answer is already shown
+  wifiState = state;
+  const panel = state.panel || {}, rows = [];
+  const add = (label, value, cls) => rows.push(text('dt', label), text('dd', value, cls));
+  if (state.connected) add('Panel', state.link === 'wifi' ? 'Connected over Wi-Fi' : 'Connected by USB cable', 'good');
+  else add('Panel', 'Not connected', 'warn');
+  if (!state.supported && state.connected) add('Wi-Fi', 'This panel firmware has no Wi-Fi yet. Update the firmware first.', 'warn');
+  if (state.panel) {
+    const where = panel.state === 'connected' ? ` to ${panel.ssid} · ${panel.ip}${signalWords(panel.rssi)}` : panel.ssid ? ` (${panel.ssid})` : '';
+    add('Panel Wi-Fi', (WIFI_STATES[panel.state] || panel.state) + where, panel.state === 'connected' ? 'good' : panel.state === 'failed' ? 'warn' : '');
+  }
+  add('This computer', state.paired ? 'Paired' : 'Not paired yet', state.paired ? 'good' : '');
+  if (state.error) add('Problem', state.error, 'warn');
+  box.replaceChildren(...rows);
+  $('#wifi-name').placeholder = state.name || '';
+  if (!$('#wifi-ssid').value && panel.ssid) $('#wifi-ssid').value = panel.ssid;
+  const address = $('#wifi-address');
+  if (!address.dataset.edited && document.activeElement !== address) address.value = state.manual || '';
+  $('#wifi-pair').textContent = state.link === 'wifi' ? 'Pair again' : 'Pair over USB';
+  wifiButtons();
+  list.replaceChildren();
+  const devices = state.devices || [];
+  if (!devices.length) list.append(text('p', state.connected ? 'No devices yet. Pair this computer above.' : 'Connect the panel to see its devices.', 'hint'));
+  for (const device of devices) {
+    const role = device.role === 'server' ? 'Server, T3 screen only' : 'Computer';
+    const about = [role, device.online ? 'online' : 'offline', device.this ? 'this computer' : ''].filter(Boolean).join(' · ');
+    const forget = button('Forget', async () => {
+      const yours = device.this ? ' This computer then needs the USB cable again to pair.' : '';
+      if (!await confirmDialog(`Forget ${device.name}?`, `The panel drops its key and ends its connection.${yours}`, {ok: 'Forget', danger: true})) return;
+      await wifiCall('wifi-forget', {id: device.id}, `${device.name} was forgotten.`, forget);
+      $('#wifi-devices-title').focus();  // the row and its button are gone
+    }, 'outline danger');
+    forget.setAttribute('aria-label', `Forget ${device.name}`);
+    list.append(element('div', {class: 'wifi-device'}, element('span', {}, text('strong', device.name), text('small', about, device.online ? 'online' : '')), forget));
+  }
+}
+async function wifiCall(command, data, done, buttonNode) {
+  if (wifiBusy) return;
+  wifiBusy = true;
+  wifiButtons();
+  if (buttonNode) buttonNode.disabled = true;
+  try {
+    const state = await api('command/' + command, data);
+    if (done) toast(done);
+    if (command === 'wifi-server') return state;
+    await renderWifi(state.paired !== undefined ? state : undefined);
+    return state;
+  } catch (error) { showError(error); }
+  finally {
+    wifiBusy = false;
+    if (buttonNode && buttonNode.isConnected) buttonNode.disabled = false;
+    wifiButtons();  // from the newest state, after the button's own
+  }
+}
+$('#wifi-open').onclick = () => openWifi().catch(showError);
+$('#wifi-close').onclick = () => $('#wifi-dialog').close();
+$('#wifi-dialog').addEventListener('close', () => { $('#wifi-password').value = ''; $('#wifi-setup-line').value = ''; $('#wifi-setup').hidden = true; });
+$('#wifi-address').addEventListener('input', event => { event.target.dataset.edited = '1'; });
+$('#wifi-pair-form').onsubmit = async event => {
+  event.preventDefault();
+  const ssid = $('#wifi-ssid').value.trim(), password = $('#wifi-password').value, name = $('#wifi-name').value.trim();
+  if (password && password.length < 8) { toast('A Wi-Fi password has at least 8 characters.'); return; }
+  await wifiCall('wifi-pair', {ssid, password, ...(name ? {name} : {})}, 'Paired. The panel joins the network in a few seconds.', $('#wifi-pair'));
+};
+$('#wifi-address-save').onclick = async event => {
+  if (await wifiCall('wifi-address', {address: $('#wifi-address').value.trim()}, 'Address saved.', event.currentTarget))
+    delete $('#wifi-address').dataset.edited;
+};
+$('#wifi-server-add').onclick = async event => {
+  const result = await wifiCall('wifi-server', {name: $('#wifi-server-name').value.trim() || 'Zima server'}, '', event.currentTarget);
+  if (!result?.setup) return;
+  $('#wifi-setup-line').value = result.setup;
+  $('#wifi-setup').hidden = false;
+  renderWifi().catch(showError);
+};
+$('#wifi-setup-copy').onclick = async () => {
+  try { await navigator.clipboard.writeText($('#wifi-setup-line').value); toast('Setup line copied.'); }
+  catch { $('#wifi-setup-line').select(); toast('Select the line and copy it with Ctrl+C.'); }
+};
+$('#wifi-clear').onclick = async event => {
+  if (!await confirmDialog('Forget the Wi-Fi network?', 'The panel leaves the network. Over Wi-Fi this ends the connection: use the USB cable to set a network again.', {ok: 'Forget the network', danger: true})) return;
+  wifiCall('wifi-clear', {}, 'The panel forgot the network.', event.currentTarget);
+};

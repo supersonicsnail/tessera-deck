@@ -155,8 +155,9 @@ bool link_command(const char *line)
     else if (!strncmp(line, "AD_LINK_FORGET ", 15)) {
         uint8_t id[LINK_ID_LEN];
         const bool known = from_hex(line + 15, id, LINK_ID_LEN) && link_store_forget(id) == ESP_OK;
-        if (known) link_server_drop(id);
         link_printf("AD_LINK_FORGET %s\n", known ? "OK" : "UNKNOWN");
+        host_link_flush();  /* the answer first: a device that forgets itself is dropped right after */
+        if (known) link_server_drop(id);
     } else if (!strcmp(line, "AD_LINK_LIST")) link_list();
     else return false;
     return true;
@@ -177,7 +178,7 @@ void link_add_info(cJSON *reply)
     cJSON_AddNumberToObject(reply, "linkPort", LINK_PORT);
 }
 
-void link_wifi_line(char *out, size_t size)
+int link_wifi_line(char *out, size_t size)
 {
     wifi_svc_status_t status;
     wifi_service_status(&status);
@@ -187,9 +188,8 @@ void link_wifi_line(char *out, size_t size)
     const char *reason = (unsigned)status.reason < sizeof(why) / sizeof(why[0]) ? why[status.reason] : "";
     const int online = link_server_online();
     switch (status.state) {
-    case WIFI_SVC_CONNECTED:
-        snprintf(out, size, "Wi-Fi %s \xC2\xB7 %s%s", status.ssid, status.ip,
-                 online ? " \xC2\xB7 linked" : "");
+    case WIFI_SVC_CONNECTED:  /* the address first: a long network name is what gets cut */
+        snprintf(out, size, "%s %s \xC2\xB7 %s", online ? "On Wi-Fi" : "Wi-Fi ready", status.ip, status.ssid);
         break;
     case WIFI_SVC_CONNECTING:
         snprintf(out, size, "Wi-Fi: connecting to %s\xE2\x80\xA6", status.ssid);
@@ -198,7 +198,8 @@ void link_wifi_line(char *out, size_t size)
         snprintf(out, size, "Wi-Fi: %s", reason[0] ? reason : "could not connect");
         break;
     default:
-        snprintf(out, size, "Wi-Fi off \xC2\xB7 pair in the editor");
+        snprintf(out, size, "Wi-Fi off \xC2\xB7 set a network in the editor");
         break;
     }
+    return (int)status.state;
 }

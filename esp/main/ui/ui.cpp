@@ -1185,6 +1185,17 @@ void show_link(lv_obj_t *line,int32_t linked) {
     lv_label_set_text(line,linked==1?"PC connected":"PC not connected");set_color(line,LV_STYLE_TEXT_COLOR,linked==1?Accent:Amber);
 }
 void about_tapped(lv_event_t *event) {if(lv_event_get_target(event)==about)close_about();}  /* outside the card */
+/* The Wi-Fi line (link_commands.c); the native UI tests have no Wi-Fi, and this empty one hides the line there. */
+extern "C" __attribute__((weak)) int link_wifi_line(char *out,size_t size) {if(size)out[0]='\0';return -1;}
+void show_wifi(lv_timer_t *timer) {
+    auto *line=static_cast<lv_obj_t*>(lv_timer_get_user_data(timer));
+    char text[96];
+    const int state=link_wifi_line(text,sizeof(text));  /* 2 connected, 3 failed (wifi_service.h) */
+    if(!strcmp(lv_label_get_text(line),text))return;  /* unchanged: no restyle, no redraw */
+    lv_label_set_text(line,text);
+    set_color(line,LV_STYLE_TEXT_COLOR,state==2?Accent:state==3?Amber:Soft);
+}
+void wifi_line_gone(lv_event_t *event) {lv_timer_delete(static_cast<lv_timer_t*>(lv_event_get_user_data(event)));}
 void brightness_moved(lv_event_t *event) {
     auto *slider=static_cast<lv_obj_t*>(lv_event_get_target(event));
     /* Every step lights the panel; the level is saved (and the host told) once, when the finger lifts. */
@@ -1195,18 +1206,21 @@ void open_about(lv_event_t *) {
     about=lv_obj_create(screen);flat(about,Bg);lv_obj_set_style_bg_opa(about,LV_OPA_70,0);lv_obj_set_pos(about,0,0);lv_obj_set_size(about,W,H);
     lv_obj_add_event_cb(about,about_tapped,LV_EVENT_CLICKED,nullptr);
     const int CardW=sc(560),left=sc(32);
-    auto *card=box(about,Rail+(W-Rail-CardW)/2,(H-sc(300))/2,CardW,sc(300),sc(22),Card);lv_obj_set_clickable(card,true);
+    auto *card=box(about,Rail+(W-Rail-CardW)/2,(H-sc(330))/2,CardW,sc(330),sc(22),Card);lv_obj_set_clickable(card,true);
     lv_obj_set_style_border_width(card,2,0);lv_obj_set_style_border_color(card,lv_color_hex(Line),0);
     label(card,"Tessera",left,sc(24),CardW-2*left,fit(&fq_font_dejavu_bold_28),Text);
     char version[48];snprintf(version,sizeof(version),"Firmware %s",firmware_version);
     label(card,version,left,sc(70),CardW-2*left,fit(&fq_font_dejavu_20),Soft);
     lv_obj_bind_int(label(card,"",left,sc(102),CardW-2*left,fit(&fq_font_dejavu_20),Accent),link_subject,show_link);
+    auto *wifi=label(card,"",left,sc(134),CardW-2*left,fit(&fq_font_dejavu_20),Soft);  /* refreshed every second */
+    auto *wifi_timer=lv_timer_create(show_wifi,1000,wifi);show_wifi(wifi_timer);
+    lv_obj_add_event_cb(wifi,wifi_line_gone,LV_EVENT_DELETE,wifi_timer);
     /* The slider and the percentage share one subject: a drag updates the number with no code of ours. */
     lv_subject_set_int(brightness_subject,deck_model_brightness());
-    label(card,"Brightness",left,sc(166),CardW-sc(160),fit(&fq_font_dejavu_20),Soft);
-    auto *level=label(card,"",CardW-sc(128),sc(166),sc(100),fit(&fq_font_dejavu_20),Text);lv_obj_set_style_text_align(level,LV_TEXT_ALIGN_RIGHT,0);
+    label(card,"Brightness",left,sc(196),CardW-sc(160),fit(&fq_font_dejavu_20),Soft);
+    auto *level=label(card,"",CardW-sc(128),sc(196),sc(100),fit(&fq_font_dejavu_20),Text);lv_obj_set_style_text_align(level,LV_TEXT_ALIGN_RIGHT,0);
     lv_label_bind_text(level,brightness_subject,"%d %%");
-    auto *slider=lv_slider_create(card);lv_obj_set_pos(slider,sc(40),sc(224));lv_obj_set_size(slider,CardW-sc(80),sc(20));
+    auto *slider=lv_slider_create(card);lv_obj_set_pos(slider,sc(40),sc(254));lv_obj_set_size(slider,CardW-sc(80),sc(20));
     lv_slider_set_range(slider,1,100);lv_slider_bind_value(slider,brightness_subject);
     lv_obj_set_style_bg_color(slider,lv_color_hex(Line),LV_PART_MAIN);lv_obj_set_style_bg_color(slider,lv_color_hex(Accent),LV_PART_INDICATOR);
     lv_obj_set_style_bg_color(slider,lv_color_hex(Text),LV_PART_KNOB);lv_obj_set_style_pad_all(slider,sc(10),LV_PART_KNOB);
