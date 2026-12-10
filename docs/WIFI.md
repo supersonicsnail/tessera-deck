@@ -118,7 +118,7 @@ The console reads lines from USB and from every Wi-Fi session. It switches sourc
 `docker/t3-bridge/` holds the image: the host's T3 bridge (`t3_link`, `t3_service`) and `PanelLink`, without
 the tray, editor or key actions. CI builds it for amd64 and arm64 and publishes `ghcr.io/supersonicsnail/tessera-t3-bridge`
 when `main` changes. Its settings (panel address, device id and key, T3 address and token) come from a mounted folder
-at run time. None of it is ever in the image.
+at run time. None of it is ever in the image. How to set it up: [docker/t3-bridge/README.md](../docker/t3-bridge/README.md).
 
 ## Tests
 
