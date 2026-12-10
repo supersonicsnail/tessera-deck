@@ -54,6 +54,7 @@ from config_check import BETA_STEP, _check_display, in_quiet_hours, validate_con
 from daemon_display import DisplayMixin
 from daemon_presses import DOUBLE_PRESS_SECONDS, PressMixin  # noqa: F401
 from daemon_ticks import BackgroundMixin
+from daemon_wifi import WifiMixin
 from panel_serial import (OFFLINE_LAYOUT_BYTES, SUPPORTED_PROTOCOLS, DeviceRejected, GridChanged,  # noqa: F401
                           PanelSerial, layout_bytes, restart_report, serial)
 
@@ -174,7 +175,7 @@ def port_trouble(port, exc):
     return f'{port}: {exc}'
 
 
-class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
+class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
     def __init__(self, args, panel_factory=PanelSerial):
         self.args = args
         self.config = self.load_profiles(args.profiles)
@@ -223,8 +224,8 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
         self.panel = None
         self.connection_failed = threading.Event()
         self.link_lock = threading.Lock()  # take_link and fail_link: which panel is connected, and whether it failed
-        self.passed_over = {}  # port -> [its USB serial number, why it is not the panel, silent answers so far]
         self.runtime_lock = threading.Lock()  # publish_runtime runs on the main, reader and worker threads: one file
+        self.passed_over = {}  # port -> [its USB serial number, why it is not the panel, silent answers so far]
         self.folder_stack = []
         self.button_states = {}
         self.profile_stamp = Path(args.profiles).stat().st_mtime_ns
@@ -860,6 +861,8 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
         try:
             while not self.stop.is_set() and panel is self.panel:
                 for line in panel.read_lines():
+                    if self.note_answer(panel, line):  # AD_WIFI_* and AD_LINK_*: for wifi_ask
+                        continue
                     if line.startswith('AD_CFG_END '):
                         panel.cfg_reply = line
                         panel.cfg_done.set()
@@ -1139,7 +1142,8 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
             self.note_grid(grid if isinstance(grid, key_grid.Grid) else key_grid.DEFAULT)
             self.note_panel_restart(previous_boot)
             self.cockpit_sent = {}
-            remember_port(port, self.device_state_path)
+            if not str(port).startswith('wifi:'):  # a USB port; the Wi-Fi address is kept in link.local.json
+                remember_port(port, self.device_state_path)
             self.drop_queued_presses()
             self.connection_failed.clear()
 
@@ -1179,6 +1183,18 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
                 self.forget_unplugged(_installed_ports())
 
     def open_panel(self):
+        """USB first, when a panel is plugged in; otherwise the panel over Wi-Fi, if this computer is paired with it."""
+        try:
+            return self.open_usb()
+        except OSError as usb:
+            if pinned_port(self.device_state_path.parent) or self.args.port or not self.link_settings().paired():
+                raise
+            try:
+                return self.open_wifi()
+            except OSError as wifi:
+                raise OSError(f'{usb}; {wifi}') from wifi
+
+    def open_usb(self):
         """Open the first candidate port that completes the identity and protocol handshake."""
         failures = []
         # the user named the panel's port: no other device is opened, and the panel is not followed to another port
@@ -1258,7 +1274,8 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
                             self.panel.send_line('AD_SCREEN deck')  # a restarted host may find the ambient clock showing
                         self.publish_runtime(True, force=True)
                         missed = self.reconnect.recovered()
-                        self.log(f'USB ready on {self.port}' + (f' after {missed} failed attempts' if missed > 1 else ''))
+                        self.log(f'{"Wi-Fi" if self.on_wifi_link() else "USB"} ready on {self.port}'
+                                 + (f' after {missed} failed attempts' if missed > 1 else ''))
                     except Exception as exc:  # whatever went wrong, try again: an error here used to end the host
                         reason = str(exc) if isinstance(exc, (OSError, ValueError)) else f'{type(exc).__name__}: {exc}'
                         wait, show = self.reconnect.failed(reason)

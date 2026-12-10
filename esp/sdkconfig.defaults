@@ -78,11 +78,46 @@ CONFIG_UART_ISR_IN_IRAM=y
 # The panel is 800 x 1280 portrait; the PPA turns each flushed area to landscape in hardware, no CPU copy per frame.
 CONFIG_LVGL_PORT_ENABLE_PPA=y
 
-# Meant to keep panel->client segments small: the phone's return path drops
-# anything much above ~500 B (white-page signature: headers pass, body dies).
-# 400 is below the lwIP Kconfig minimum (536), so it is ignored and the build uses 1440.
-# A smaller MSS needs a value of 536 or more and a test on the hardware.
-CONFIG_LWIP_TCP_MSS=400
+# Wi-Fi through the ESP32-C5 over SDIO (ESP-Hosted, docs/WIFI.md). Off until AD_WIFI_SET stores a network, so the
+# hosted stack must not start by itself: wifi_service.c calls esp_hosted_init() only then. A C5 that fails must never
+# restart the panel. Pins are Espressif's P4 defaults, which Waveshare's examples use (check on the schematic).
+# CONFIG_ESP_HOSTED_AUTO_CALL_INIT_BEFORE_APP_MAIN is not set
+# CONFIG_ESP_HOSTED_HOST_TRANSPORT_RESTART_ON_FAILURE is not set
+CONFIG_ESP_HOSTED_HOST_CP_BRINGUP_ON_TIMEOUT_NONE=y
+CONFIG_ESP_HOSTED_HOST_CP_BRINGUP_TIMEOUT_MS=15000
+CONFIG_ESP_WIFI_REMOTE_LIBRARY_HOSTED=y
+CONFIG_SLAVE_IDF_TARGET_ESP32C5=y
+CONFIG_ESP_HOSTED_CP_TARGET_ESP32C5=y
+# The Waveshare board wires the C5 like Espressif's P4X function board: CLK 18, CMD 19, D0-D3 14-17, reset 54.
+CONFIG_ESP_HOSTED_P4X_C5_DEV_BOARD_FUNC_BOARD=y
+CONFIG_ESP_HOSTED_HOST_TRANSPORT_BUS_SDIO=y
+CONFIG_ESP_HOSTED_SDIO_SLOT_1=y
+CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CLK=18
+CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CMD=19
+CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D0=14
+CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D1=15
+CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D2=16
+CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D3=17
+CONFIG_ESP_HOSTED_HOST_SDIO_BUS_WIDTH_4=y
+# 20 MHz first; 40 MHz only after a 24-hour soak test on the board.
+CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ=20000
+CONFIG_ESP_HOSTED_HOST_RESET_GPIO=54
+CONFIG_ESP_HOSTED_HOST_FEAT_WIFI=y
+# CONFIG_ESP_HOSTED_HOST_FEAT_WIFI_STA_AUTO_CONNECT_ON_START is not set
+# CONFIG_ESP_HOSTED_HOST_FEAT_WIFI_STA_AUTO_RECONNECT_ON_DISCONNECT is not set
+# CONFIG_ESP_HOSTED_HOST_FEAT_BT is not set
+# lwIP's buffers may live in PSRAM: internal RAM is kept for SDIO, the display and the PPA.
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# The TCP/IP task on core 1, away from LVGL's task on core 0 (docs/WIFI.md, cores).
+CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU1=y
+# Give up on half-open and dead connections sooner (lwIP defaults are 12 and 12).
+CONFIG_LWIP_TCP_SYNMAXRTX=4
+CONFIG_LWIP_TCP_MAXRTX=8
+# mDNS: station only, no console commands, no browsing (the panel only announces itself).
+# CONFIG_MDNS_ENABLE_CONSOLE_CLI is not set
+# CONFIG_MDNS_ENABLE_BROWSE is not set
+# CONFIG_MDNS_PREDEF_NETIF_AP is not set
+# CONFIG_MDNS_PREDEF_NETIF_ETH is not set
 
 # Stream Deck look: big key icons
 CONFIG_LV_FONT_MONTSERRAT_48=y

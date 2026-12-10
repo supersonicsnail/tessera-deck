@@ -98,7 +98,7 @@ build/sim/virtual_panel <address>` gives the source line. A failed test keeps th
   the requested size and report what they used. A growing number is worth a look; the number itself is not the P4's.
 - **Real hardware behaviour.** The models follow the datasheets and the vendor drivers' call order, not the silicon:
   DSI signal integrity, touch noise, the CH343's own buffering, PSRAM bandwidth, flash write times, heat and power.
-- **Wi-Fi and the ESP32-C5.** Not modelled.
+- **Wi-Fi and the ESP32-C5.** `sim_wifi.cpp` stands in for them: a saved network connects at once, and with `SIM_LINK_PORT` the firmware's own link server listens on that TCP port, so `tests/test_wifi_link.py` pairs, handshakes and talks to it. Radio, range, power save and the C5 itself are not modelled.
 
 ## Calibrating against the board
 

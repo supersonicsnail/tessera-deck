@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md)
 
-The host and the panel talk over UART0 of the ESP32-P4 at 921600 baud, through the board's CH343 USB-UART bridge. This page lists every line they exchange. The source is `esp/main/main.cpp` and `esp/main/deck_model.c` on the panel, `host/panel_serial.py` and `host/tesserad.py` on the host. The current protocol is version 5, which adds the key grid ([Key grids](GRID.md)); the host speaks only version 5. [Releasing](RELEASING.md) lists what each version added.
+The host and the panel talk over UART0 of the ESP32-P4 at 921600 baud, through the board's CH343 USB-UART bridge. This page lists every line they exchange. The source is `esp/main/main.cpp` and `esp/main/deck_model.c` on the panel, `host/panel_serial.py` and `host/tesserad.py` on the host. The current protocol is version 6, which adds the Wi-Fi link ([Wi-Fi link](WIFI.md)): the same lines also travel inside an encrypted TCP session, and `get_info` reports the Wi-Fi state. Version 5 added the key grid ([Key grids](GRID.md)). The host speaks versions 5 and 6. [Releasing](RELEASING.md) lists what each version added.
 
 ## Framing
 
@@ -18,6 +18,8 @@ The host and the panel talk over UART0 of the ESP32-P4 at 921600 baud, through t
 | Message | Answer | What it does |
 |---|---|---|
 | `{"cmd":"get_info"}` | `{"type":"info",…}` (table below) | The handshake. The host refuses another board or a protocol it does not support. |
+| `AD_WIFI_SET {"ssid","password"}`, `AD_WIFI_CLEAR`, `AD_WIFI_STATUS` | `AD_WIFI_SET OK`/`INVALID`, `AD_WIFI_CLEAR OK`, `{"type":"wifi",…}` | Protocol 6: the Wi-Fi network the panel joins. Only over USB or from a paired `pc`. See [Wi-Fi link](WIFI.md). |
+| `AD_LINK_PAIR {"id","name","role","key"}`, `AD_LINK_FORGET <id>`, `AD_LINK_LIST` | `AD_LINK_PAIR OK`/`FULL`/`STORAGE`/`INVALID`, `AD_LINK_FORGET OK`/`UNKNOWN`, `{"type":"devices",…}` | Protocol 6: the devices that may connect over Wi-Fi (at most 4). The list never holds keys. |
 | `AD_PING` | none | Heartbeat every second. The rail shows *NO PC* after 3.5 s without any line from the host. |
 | `AD_TIME YYYY-MM-DDTHH:MM:SS [12h\|24h]` | `AD_TIME OK` or `INVALID` | The PC's local time, sent every 10 minutes and when the clock format changes. The panel has no network clock. The optional format sets 12- or 24-hour clocks; older firmware ignores it. |
 | `AD_CFG_BEGIN`, `AD_CFG_DATA <chunk>`, `AD_CFG_END` | `AD_CFG_BEGIN OK`, none, then `AD_CFG_END OK <keys>`, `INVALID`, `TOO_BIG <layoutMax>` or (protocol 5) `GRID <cols>x<rows>` | Pushes the key layout (JSON, chunked). See [Layout](#layout). |
@@ -114,6 +116,7 @@ A color is a hex string. A wrong color, an unknown `k` or a missing name makes t
 | `layoutMax` | The largest layout in bytes `AD_CFG` takes. Missing on older firmware, which takes 8,192. |
 | `imgSize`, `railMax`, `fadersMax` | The key image size in pixels (72), and how many rail buttons (7) and faders (5) the panel shows. Missing on older firmware, which has those values. |
 | `t3Max` | How many threads the T3 screen shows (6). Only a panel that sends it gets `AD_T3`. |
+| `wifi`, `link`, `devices`, `linkPort` | Protocol 6 only: `{"state","ssid","ip","rssi"}` (`off`, `connecting`, `connected` or `failed`; never the password), which link asked (`usb` or `wifi`), how many devices are paired, and the TCP port of the link (5747). See [Wi-Fi link](WIFI.md). |
 | `draws`, `drawMaxMs` | Screen updates since the previous `get_info`, and how long the slowest took to draw and send to the panel, in ms. Reading them starts a new count. Missing on older firmware. |
 
 A pressed key stays highlighted until the host answers with `AD_FEEDBACK`. Without a host it flashes red at once.

@@ -33,7 +33,7 @@ jobs:
           firmware=true
           if [ "${{ github.event_name }}" = pull_request ]; then
             files=$(git diff --name-only HEAD^1 HEAD)
-            grep -qE '^(esp/|tests/native/|tests/sim/|tests/(test_)?virtual_panel\.py$|tests/hardware_smoke\.py$|host/panel_serial\.py$|host/host_runtime\.py$|tools/fw_check\.py$|tests/cache_bench\.py$|tools/package_firmware\.py$|vendor/|VERSION$|\.github/workflows/)' <<< "$files" || firmware=false
+            grep -qE '^(esp/|tests/native/|tests/sim/|tests/(test_)?virtual_panel\.py$|tests/hardware_smoke\.py$|host/panel_serial\.py$|host/host_runtime\.py$|host/(panel_link|noise_link)\.py$|tests/test_wifi_link\.py$|tools/fw_check\.py$|tests/cache_bench\.py$|tools/package_firmware\.py$|vendor/|VERSION$|\.github/workflows/)' <<< "$files" || firmware=false
           fi
           echo "firmware=$firmware" >> "$GITHUB_OUTPUT"
 
@@ -145,6 +145,13 @@ jobs:
           cppcheck --enable=warning,portability --inline-suppr --std=c11 --error-exitcode=1 --quiet
           -I esp/components/tessera_ws10 -I esp/components/tessera_ws10/include
           esp/components/tessera_ws10/display_bench.c esp/components/tessera_ws10/frame_pipe.c esp/components/tessera_ws10/tessera_ws10.c esp/components/tessera_ws10/turned_draw.c
+      - name: Check the Wi-Fi link sources (Monocypher is vendored, checked as it is built)
+        if: needs.changes.outputs.firmware == 'true'
+        run: >
+          cppcheck --enable=warning,portability --inline-suppr --std=c11 --error-exitcode=1 --quiet
+          -UMONOCYPHER_CPP_NAMESPACE -I esp/main -I esp/main/link
+          esp/main/wifi_service.c esp/main/link_commands.c esp/main/link/host_link.c esp/main/link/link_server.c
+          esp/main/link/link_store.c esp/main/link/noise.c esp/main/link/monocypher.c esp/main/link/monocypher-ed25519.c
 
   firmware:
     name: Firmware build and native LVGL tests
@@ -214,13 +221,13 @@ jobs:
           cmake -S tests/sim -B build/sim-asan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSIM_SANITIZE=ON
           cmake --build build/sim-asan --parallel
           ls -l build/sim-asan/virtual_panel
-      - name: Protocol, persistence, restarts, OTA and tearing tests
+      - name: Protocol, persistence, restarts, OTA, tearing and Wi-Fi link tests
         if: needs.changes.outputs.firmware == 'true'
         shell: bash
         env:
           TESSERA_SIM_EXE: build/sim-asan/virtual_panel  # without it every test would be skipped
         run: |
           python3 -m venv /tmp/vp
-          /tmp/vp/bin/pip install --quiet pyserial==3.5 psutil==7.2.2 Pillow==13.0.0  # the versions in host/requirements.lock
-          /tmp/vp/bin/python -m unittest -v tests.test_virtual_panel 2>&1 | tee vp.log
+          /tmp/vp/bin/pip install --quiet pyserial==3.5 psutil==7.2.2 Pillow==13.0.0 cryptography==50.0.2  # the versions in host/requirements.lock
+          /tmp/vp/bin/python -m unittest -v tests.test_virtual_panel tests.test_wifi_link 2>&1 | tee vp.log
           ! grep -q "skipped '" vp.log  # a missing panel or firmware image must fail here, not pass as skipped

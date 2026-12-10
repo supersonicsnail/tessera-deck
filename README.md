@@ -29,7 +29,7 @@ This is a fork of [Tessera](https://github.com/catorendal-a11y/tessera-deck), bu
 
 | Part | What it is |
 |---|---|
-| [Waveshare ESP32-P4-WIFI6-DB](https://docs.waveshare.com/ESP32-P4-WIFI6-DB) (the unsoldered `-U` variant works) | ESP32-P4 v3.x with 32 MB PSRAM and 32 MB flash. Its USB-C port is a CH343 USB-UART bridge; Tessera talks to the PC through it. The ESP32-C5 Wi-Fi chip on the board is not used. |
+| [Waveshare ESP32-P4-WIFI6-DB](https://docs.waveshare.com/ESP32-P4-WIFI6-DB) (the unsoldered `-U` variant works) | ESP32-P4 v3.x with 32 MB PSRAM and 32 MB flash. Its USB-C port is a CH343 USB-UART bridge; Tessera talks to the PC through it. The ESP32-C5 on the board gives the panel Wi-Fi, so it can also run without the cable once paired ([Wi-Fi link](docs/WIFI.md)). |
 | [Waveshare 10.1-DSI-TOUCH-A](https://www.waveshare.com/wiki/10.1-DSI-TOUCH-A) | 10.1-inch IPS, 800 × 1280 (JD9365, two MIPI-DSI lanes), shown turned to landscape as 1280 × 800. 10-point touch (GT9271). The backlight is set over I2C. |
 
 The screen connects to the board's MIPI-DSI connector with the flat cable that comes with it. [The board guide](docs/WS10.md) has the details and what was checked on the hardware.
