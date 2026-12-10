@@ -296,7 +296,7 @@ def _check_gauge(gauge):
         raise ValueError('gauge.badge must be a Lucide icon like lc:e186')
 
 
-LIVE_KINDS = re.compile(r'media|remote_media|timer:[A-Za-z0-9_.-]{1,64}|' + '|'.join(widgets.WIDGETS))
+LIVE_KINDS = re.compile(r'media|remote_media|timer:[A-Za-z0-9_.-]{1,64}|' + '|'.join([*widgets.WIDGETS, *widgets.OLD_WIDGETS]))
 
 
 def _check_wide(button):
@@ -492,16 +492,18 @@ def _check_display(display):
 
 
 def _check_panel(panel, pages=(), profiles=None):
-    """The `panel` block: which agents, programs and readings the cockpit screens show."""
+    """The `panel` block: which screens, programs and readings the cockpit screens show."""
     import cockpit
-    # wifi and homeassistant are the Wi-Fi beta's panel settings: kept in the file, not used by this version
+    # wifi and homeassistant are the Wi-Fi beta's panel settings, and agents the old agents screen's lanes: kept in the
+    # file, not used by this version
     if not isinstance(panel, dict) or set(panel) - {'agents', 'apps', 'mic', 'remote', 'stats', 'screens', 'shortcuts', 'wifi', 'homeassistant'}:
         raise ValueError('panel may only set agents, apps, mic, remote, stats, screens and shortcuts')
     if any(not isinstance(panel.get(key, {}), dict) for key in ('wifi', 'homeassistant')):
         raise ValueError('panel.wifi and panel.homeassistant must be objects')
     screens = panel.get('screens', list(cockpit.SCREENS))
-    if not isinstance(screens, list) or len(set(screens)) != len(screens) or any(item not in cockpit.SCREENS for item in screens):
-        raise ValueError('panel.screens must list keys, agents, mixer or status once each')
+    known = (*cockpit.SCREENS, *cockpit.OLD_SCREENS)  # an older file still says agents for the T3 screen
+    if not isinstance(screens, list) or len(set(screens)) != len(screens) or any(item not in known for item in screens):
+        raise ValueError('panel.screens must list keys, t3, mixer or status once each')
     shortcuts = panel.get('shortcuts', [])
     if not isinstance(shortcuts, list) or len(shortcuts) > cockpit.MAX_SHORTCUTS:
         raise ValueError(f'panel.shortcuts holds at most {cockpit.MAX_SHORTCUTS} shortcuts')
@@ -517,9 +519,8 @@ def _check_panel(panel, pages=(), profiles=None):
                 or any(not isinstance(shortcut.get(key), str) or not 0 < len(shortcut[key]) <= 100 for key in ('profile', 'page'))
                 or not re.fullmatch(r'lc:[0-9a-f]{4}', shortcut.get('icon', 'lc:e0ff'))):
             raise ValueError('a shortcut needs a profile, a page and an icon like lc:e0ff')
-    agents = panel.get('agents', [])
-    if not isinstance(agents, list) or any(item not in [key for key, _, _ in cockpit.AGENTS] for item in agents):
-        raise ValueError('panel.agents must list claude, codex or zcode')
+    if not isinstance(panel.get('agents', []), list):
+        raise ValueError('panel.agents must be a list')
     apps = panel.get('apps', [])
     if (not isinstance(apps, list) or len(apps) > cockpit.MAX_APPS
             or any(not isinstance(item, str) or not re.fullmatch(rf'[A-Za-z0-9_.-]{{1,35}}{SUFFIX}', item) for item in apps)):

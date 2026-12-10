@@ -1,6 +1,7 @@
-"""The panel's cockpit screens (protocol 4): what the host sends for the agents, the mixer and the PC's readings.
+"""The panel's cockpit screens (protocol 4): what the host sends for the rail, the mixer and the PC's readings.
 
-Each screen is one JSON line (AD_AGENTS, AD_MIXER, AD_STATS) that the panel redraws from. The panel keeps a line in
+Each screen is one JSON line (AD_RAIL, AD_MIXER, AD_STATS) that the panel redraws from. The T3 screen has its own
+lines and its own thread (t3_link.py, t3_service.py). The panel keeps a line in
 a 1100-byte buffer, so every payload here is built to stay well below that.
 """
 from __future__ import annotations
@@ -11,10 +12,8 @@ PROTOCOL = 4
 # The payload after the command word. Twelve of the 20 readings, all full and over their limits, come to 1004.
 MAX_LINE = 1050
 MAX_ID = 39  # DECK_ID_MAX in esp/main/deck_model.h: the panel refuses a longer id
-AGENTS = (('claude', 'Claude Code', 'claude.exe'), ('codex', 'Codex', 'codex.exe'), ('zcode', 'ZCode', 'zcode.exe'))
-AGENT_ACTIONS = ('allow', 'deny', 'stop', 'open')
-APP_COLORS = ('#B388FF', '#F2B94B', '#7C8CF8')
-MAX_APPS = 3
+APP_COLORS = ('#B388FF', '#F2B94B', '#7C8CF8', '#FF8A80', '#4DB6AC')
+MAX_APPS = 5  # the 10.1" mixer has seven faders: the speaker, five programs and the microphone
 GREEN, BLUE, PURPLE, GREY, AMBER, RED = '#58E09B', '#64B5F6', '#B388FF', '#A3B2BC', '#FFB74D', '#FF7070'
 # (label, sensor key, unit, value that fills the bar, warn from, colour)
 STATS = (('CPU load', 'cpu_load', '%', 100, 95, GREEN), ('CPU temp', 'cpu_temp', 'C', 100, 85, GREEN),
@@ -54,18 +53,16 @@ def _line(payload: dict) -> str:
     return json.dumps(payload, ensure_ascii=True, separators=(',', ':'))
 
 
-def agent_exe(agent_id: str) -> str:
-    return next((exe for key, _, exe in AGENTS if key == agent_id), '')
-
-
-SCREENS = ('keys', 'agents', 'mixer', 'status')
+SCREENS = ('keys', 't3', 'mixer', 'status')
+OLD_SCREENS = {'agents': 't3'}  # the agents screen became the T3 screen (2026-12): a saved choice keeps its place
 MAX_SHORTCUTS = 3
 MAX_RAIL = 7
 
 
 def rail_items(choice: dict, profiles: dict, actions: bool = True) -> list[dict]:
     """The rail's buttons: the chosen screens (Keys is always there) and shortcuts to pages that still exist."""
-    screens = [name for name in choice.get('screens', SCREENS) if name in SCREENS]
+    screens = [OLD_SCREENS.get(name, name) for name in choice.get('screens', SCREENS)]
+    screens = [name for index, name in enumerate(screens) if name in SCREENS and name not in screens[:index]]
     if 'keys' not in screens:
         screens.insert(0, 'keys')
     items = [{'k': name} for name in screens]
@@ -83,44 +80,6 @@ def rail_items(choice: dict, profiles: dict, actions: bool = True) -> list[dict]
 def rail_payload(items: list[dict]) -> str:
     return _line({'rail': [{key: (value[:31] if key in ('p', 'g') else value) for key, value in item.items() if key != 'a'}
                            for item in items]})
-
-
-def agents_payload(variables: dict, running: dict, asking: dict | None = None, shown: list | None = None,
-                   since: dict | None = None) -> str:
-    """One lane per AI tool that runs or has reported a state through its adapter (deckctl adapter ...).
-
-    `since` maps an agent to the HH:MM it started working or waiting; the lane shows it as 'at'."""
-    lanes = []
-    since = since or {}
-    for key, name, _ in AGENTS:
-        if shown is not None and key not in shown:
-            continue
-        if asking and asking['agent'] == key:  # a permission prompt waiting for Allow or Deny on the panel
-            # 'q' marks the one lane whose Allow/Deny answer something; a hook's 'waiting' (Claude asking in its
-            # own dialog) has nothing to answer here, so the panel should offer Open for it instead.
-            lanes.append({'id': key, 'name': name, 'state': 'waiting', 'text': asking['text'], 'q': 1,
-                          'sub': str(variables.get(f'{key}.project', ''))[:30]})
-            if since.get(key):
-                lanes[-1]['at'] = since[key][:5]
-            continue
-        reported = str(variables.get(key, ''))
-        if not running.get(key) and reported in ('', 'ended'):
-            continue
-        state = reported if reported in ('working', 'waiting') else 'idle'
-        tool, message = str(variables.get(f'{key}.tool', '')), str(variables.get(f'{key}.message', ''))
-        text = message or (f'Using {tool}' if tool and state == 'working' else 'Working' if state == 'working' else '')
-        lanes.append({'id': key, 'name': name, 'state': state, 'text': text[:70],
-                      'sub': str(variables.get(f'{key}.project', ''))[:30]})
-        if state != 'idle' and since.get(key):
-            lanes[-1]['at'] = since[key][:5]
-    line = _line({'agents': lanes})
-    if len(line) > MAX_LINE:  # only reachable with long non-ASCII text: shorten rather than be refused
-        for lane in lanes:
-            if not (asking and lane['id'] == asking['agent']):  # a permission question is never shown cut
-                lane['text'] = lane['text'][:20]
-            lane['sub'] = lane['sub'][:10]
-        line = _line({'agents': lanes})
-    return line
 
 
 def stats_payload(display: dict, raw: dict, shown: list | None = None, limit: int = OLD_PANEL_STATS) -> str:
@@ -152,7 +111,7 @@ def app_title(process_name: str) -> str:
 
 
 def read_mixer(pinned: list | None = None, mic: bool = True, remote: dict | None = None) -> list[dict]:
-    """The default speaker, up to three programs and the microphone. Raises OSError without audio.
+    """The default speaker, up to five programs and the microphone. Raises OSError without audio.
 
     `pinned` names the programs to show (those that have a sound session right now); without it the programs that
     play sound are chosen. The sound server of the system answers (platform_windows/audio.py, platform_linux/audio.py)."""
@@ -163,11 +122,11 @@ def read_mixer(pinned: list | None = None, mic: bool = True, remote: dict | None
     return fit_faders(faders, extra) if extra else faders
 
 
-MAX_FADERS = 5  # DECK_FADERS_MAX in the firmware
+MAX_FADERS = 7  # DECK_FADERS_MAX in the firmware
 
 
 def fit_faders(local: list[dict], remote: list[dict]) -> list[dict]:
-    """The speaker, the remote devices, the programs and the microphone, in that order, in the five places the panel has. When
+    """The speaker, the remote devices, the programs and the microphone, in that order, in the seven places the panel has. When
     they do not all fit, programs go first, then the devices that come last: the speaker and the microphone always stay."""
     speaker = [item for item in local if item['id'] == 'speaker']
     mic = [item for item in local if item.get('mic')]

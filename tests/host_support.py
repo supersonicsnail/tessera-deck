@@ -14,7 +14,6 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'host'))
-import agent_activity  # noqa: E402
 import tesserad as deck  # noqa: E402
 
 
@@ -56,8 +55,9 @@ def args(path=PROFILES, port='TEST', no_focus=True):
 
 
 def test_daemon(path=PROFILES, port='TEST', no_focus=True):
+    if path == PROFILES:  # a test that met a panel of another grid left it behind; each daemon starts on the 7 x 4 panel
+        (FOLDER / 'deck-grid.local.json').unlink(missing_ok=True)
     daemon = deck.Daemon(args(path, port=port, no_focus=no_focus))
-    daemon.activity = agent_activity.AgentActivity(FOLDER / 'claude', FOLDER / 'codex')
     daemon.pc_idle = lambda: float('inf')  # the PC running the tests is not idle; tests that need it set their own
     return daemon
 

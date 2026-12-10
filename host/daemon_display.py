@@ -133,10 +133,6 @@ class DisplayMixin:
         if not self.panel_notice(text, level, seconds):
             self.notify('Tessera', text)
 
-    def question_open(self):
-        permissions = getattr(self, 'permissions', None)
-        return bool(permissions and permissions.current())
-
     def ambient_settings(self):
         return dict({'enabled': False, 'after': 120}, **self.config.get('ambient', {}))
 
@@ -178,7 +174,7 @@ class DisplayMixin:
             self.log('Ambient screen left for input on the PC')
             return
         if not self.ambient_active:
-            if self.locked or idle < settings['after'] or self.question_open():
+            if self.locked or idle < settings['after']:
                 return
             self.ambient_active = True
             self.panel.send_line('AD_SCREEN ambient')
@@ -191,7 +187,7 @@ class DisplayMixin:
     def idle_tick(self, now):
         """Dim the panel once after dim_after seconds without a press."""
         settings = self.display_settings()
-        if (not settings['dim_after'] or self.dimmed or self.panel is None or self.question_open()
+        if (not settings['dim_after'] or self.dimmed or self.panel is None
                 or now - self.last_activity < settings['dim_after']):
             return
         self.dim_display(f'after {settings["dim_after"]} s without a press')

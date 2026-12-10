@@ -13,6 +13,7 @@ import warnings
 from config_store import write_atomic
 
 SIZE = 72
+FALLBACK_APP_ICON = 'lc:e426'  # Lucide app-window
 MAX_FRAMES = 12
 AUTO_ICON = 'app'
 ID = re.compile(r'im:[0-9a-f]{12}\Z')
@@ -142,7 +143,8 @@ class Assets:
         cached = self._resolved.get(key)
         if cached is None or cached[1] < time.monotonic():
             found = self.rebuild_from_actions(button)
-            cached = self._resolved[key] = (found or 'ok', float('inf') if found else time.monotonic() + RETRY_SECONDS)
+            # no program icon: a neutral app window, not the check mark that reads as "done"
+            cached = self._resolved[key] = (found or FALLBACK_APP_ICON, float('inf') if found else time.monotonic() + RETRY_SECONDS)
         return cached[0]
 
     def heal(self, config):

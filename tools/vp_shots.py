@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'tests'))
 sys.path.insert(0, str(ROOT / 'host'))
 import cockpit  # noqa: E402  the host's own payload builders, so the screens get what the host really sends
+import t3_link  # noqa: E402
 import virtual_panel as vp  # noqa: E402
 
 def host_label(text):
@@ -91,19 +92,7 @@ def scenes(panel, link):
     send(link, 'AD_PANEL_LOCK 1', wait='AD_PANEL_LOCK')
     yield 'locked', 'the panel locked'
     send(link, 'AD_PANEL_LOCK 0', wait='AD_PANEL_LOCK')
-    variables = {'claude': 'working', 'claude.tool': 'Bash', 'claude.project': 'tessera-deck',
-                 'codex': 'waiting', 'codex.message': 'Review the diff?', 'codex.project': 'website'}
-    send(link, 'AD_AGENTS ' + cockpit.agents_payload(variables, {'claude': True, 'codex': True}, since={
-        'claude': '10:42', 'codex': '11:05'}))
-    # A person opens the agents screen from the rail (its second button); the host's AD_VIEW agents is only for a
-    # permission question, and the panel goes back to the previous screen when no question waits (ui.cpp update()).
-    panel.tap(52, 214)
-    yield 'agents', 'the agents view opened from the rail: one working, one waiting'
-    panel.tap(52, 140)  # back to the keys
-    asking = {'agent': 'claude', 'text': 'Run `rm -rf build/` in tessera-deck?'}
-    send(link, 'AD_AGENTS ' + cockpit.agents_payload(variables, {'claude': True, 'codex': True}, asking))
-    send(link, 'AD_VIEW agents', wait='AD_VIEW')
-    yield 'agents-question', 'a permission question with Allow and Deny (the host switches to it)'
+    yield from t3_scenes(panel, link, heartbeat)
     faders = [{'id': 'speaker', 'name': 'Speakers', 'level': 64, 'color': '#58E09B'},
               {'id': 'spotify', 'name': 'Spotify', 'level': 30, 'color': '#B388FF'},
               {'id': 'firefox', 'name': 'Firefox', 'level': 100, 'muted': True, 'color': '#F2B94B'},
@@ -131,6 +120,112 @@ def scenes(panel, link):
     panel.advance(5000)  # no heartbeat: the host is gone
     yield 'host-lost', 'the PC stopped answering'
 
+
+
+T3_PROJECTS = {'p1': 'tessera-deck', 'p2': 'website', 'p3': 'zima-bridge'}
+T3_THREADS = [
+    {'threadId': 'thread-wait', 'title': 'Pick the scroll approach for the T3 screen', 'projectId': 'p1', '_state': 'waiting',
+     'updatedAt': '2026-12-10T11:05:00Z'},
+    {'threadId': 'thread-run1', 'title': 'Port the touch driver to the GT9271', 'projectId': 'p1', '_state': 'working',
+     'updatedAt': '2026-12-10T11:02:00Z'},
+    {'threadId': 'thread-run2', 'title': 'Rewrite the landing page hero with the new photos and a much longer title',
+     'projectId': 'p2', '_state': 'working', 'updatedAt': '2026-12-10T10:58:00Z'},
+    {'threadId': 'thread-done', 'title': 'Bridge: reconnect after T3 restarts', 'projectId': 'p3', '_state': 'done',
+     'updatedAt': '2026-12-10T09:40:00Z'},
+    {'threadId': 'thread-fail', 'title': 'Nightly firmware build', 'projectId': 'p1', '_state': 'failed',
+     'updatedAt': '2026-12-10T08:15:00Z'},
+]
+T3_ACTIVITY = {'thread-run1': 'Running tests/test_touch.py (12 of 40 passed)',
+               'thread-run2': 'Editing src/pages/index.astro', 'thread-done': 'Merged into main',
+               'thread-fail': 'idf.py build: region dram0_0_seg overflowed by 312 bytes'}
+T3_QUESTION = {'questions': [{'header': 'Scrolling', 'question': 'How should long agent messages scroll on the panel?',
+                              'options': [{'label': 'Snapshot image (Recommended)'}, {'label': 'Plain label, redrawn'},
+                                          {'label': 'Pages with arrows'}, {'label': 'Leave it for later'}]}]}
+T3_MESSAGE = """## Two ways to scroll long messages
+
+I looked at how the panel could scroll a long reply from an agent without dropping below **60 fps**.
+
+1. **Snapshot image.** Lay the text out once, draw it into a picture in PSRAM, and move the picture. Each frame copies pixels; no glyph is drawn while the finger moves.
+2. **Plain label.** LVGL redraws the visible lines on every frame. Simple, but each frame lays out and blends about 25 lines of text.
+
+On the PC copy of the panel the label costs about four times as much per frame as the image. The image needs `LV_USE_SNAPSHOT` and about 4 MB of PSRAM for the longest message the host sends (6000 characters).
+
+```
+draw once  ->  RGB565 picture  ->  scroll = copy
+```
+
+Things to check on the board:
+- the DMA2D copy from PSRAM at 60 Hz
+- how the finger feels with LVGL's momentum
+- memory after opening and closing a thread fifty times
+
+Which way should I build it?""" + ''.join(f"\n\nNote {n}: more detail so the message is longer than the card, to show the scroll bar and the cut at the bottom." for n in range(1, 9))
+
+
+def t3_scenes(panel, link, heartbeat):
+    """The T3 Code screen: the list of threads, an opened question, scrolling, quick replies and a sent answer."""
+    def lanes(threads, **extra):
+        line = t3_link.lanes_payload(threads, T3_PROJECTS, T3_ACTIVITY)
+        if extra:
+            line = json.dumps(dict(json.loads(line), **extra), separators=(',', ':'))
+        return send(link, 'AD_T3 ' + line, wait='AD_T3')
+
+    def opened(thread, request, text):
+        send(link, 'AD_T3_DETAIL ' + t3_link.detail_payload(thread, T3_PROJECTS, request), wait='AD_T3_DETAIL')
+        for line in t3_link.text_payloads(thread['threadId'], text):
+            send(link, 'AD_T3_TEXT ' + line, wait='AD_T3_TEXT')
+        panel.sleep(60)
+
+    send(link, heartbeat)
+    lanes([])
+    send(link, 'AD_VIEW t3', wait='AD_VIEW')
+    yield 't3-empty', 'the T3 screen with no active threads'
+    lanes([], e='HTTP 401 from T3 Code', auth=1)
+    yield 't3-sign-in', 'T3 Code refused the token: sign in again'
+    lanes(T3_THREADS)
+    yield 't3-lanes', 'five threads: waiting first, two working, one done, one failed'
+    send(link, 'AD_VIEW keys', wait='AD_VIEW')
+    yield 't3-rail-dot', 'the keys, with the dot on the T3 rail button: a thread waits'
+    send(link, 'AD_VIEW t3', wait='AD_VIEW')
+    send(link, heartbeat)
+    panel.sleep(100)  # the clock is frozen: let the UI take the view request
+    box = panel.find(T3_THREADS[0]['title'])
+    if box:
+        panel.tap((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+        panel.sleep(60)
+        yield 't3-loading', 'the waiting thread just opened, before the host answered'
+        opened(T3_THREADS[0], T3_QUESTION, T3_MESSAGE)
+        yield 't3-question', 'its question with four options beside the latest message'
+        panel.swipe(420, 650, 420, 250, ms=300)
+        panel.sleep(600)  # let the throw settle
+        yield 't3-scrolled', 'the message scrolled up by a finger (an image moves, no text is drawn)'
+        send(link, heartbeat)
+        option = panel.find('Snapshot image (Recommended)')
+        if option:
+            panel.tap((option[0] + option[2]) / 2, (option[1] + option[3]) / 2)
+            panel.sleep(60)
+        yield 't3-sent', 'the option tapped: the column says what was sent'
+        panel.tap(*_back_button(panel))
+        panel.sleep(60)
+    panel.sleep(100)
+    box = panel.find(T3_THREADS[1]['title'])
+    if box:
+        send(link, heartbeat)
+        panel.tap((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+        opened(T3_THREADS[1], None, 'Running the touch tests now. 12 of 40 pass; the rest wait for the GT9271 '
+               'register map, which I am reading from the Goodix datasheet.')
+        yield 't3-working', 'a working thread: quick replies and Stop'
+        panel.tap(*_back_button(panel))
+        panel.sleep(60)
+
+
+def _back_button(panel):
+    """Where the opened thread's Back button is: the first clickable box right of the rail, in the header."""
+    for item in panel.ui_tree():
+        x1, y1, x2, y2 = item['box']
+        if item.get('clickable') and 104 < x1 < 200 and y2 < 80 and x2 - x1 < 120:
+            return (x1 + x2) / 2, (y1 + y2) / 2
+    return 160, 46
 
 def diff(current, golden_path, out_path):
     from PIL import Image, ImageChops

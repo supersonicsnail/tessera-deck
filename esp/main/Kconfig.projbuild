@@ -16,4 +16,16 @@ menu "Tessera"
         int
         default 270 if TESSERA_ROTATION_270
         default 90
+
+    # Waveshare's "60 Hz" timing for this panel scans at 80 MHz / (880 x 1324) = 68.66 Hz (measured 68.56 Hz by
+    # others on the same board). Tessera stretches the vertical blanking to make it 60.0 Hz: a 16.7 ms frame budget
+    # instead of 14.6 ms, motion made for 60 Hz without judder, and ~12% less PSRAM read for the scan.
+    choice TESSERA_PANEL_REFRESH
+        prompt "Panel refresh"
+        default TESSERA_PANEL_60HZ
+        config TESSERA_PANEL_60HZ
+            bool "60 Hz (longer vertical blanking)"
+        config TESSERA_PANEL_WAVESHARE_TIMING
+            bool "Waveshare's timing, about 68.7 Hz (if the panel flickers at 60)"
+    endchoice
 endmenu

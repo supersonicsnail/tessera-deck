@@ -93,6 +93,8 @@ const toStored=source=>mapProfiles(source,item=>storedProfile(item,viewGrid));
 /* The grid the profile is edited in: every key number on the page and in its press and state steps counts in it. */
 function workGrid(owner=profile) {return config?.profiles?.[owner]?._grids?.work||viewGrid;}
 const allSlots=(g=workGrid())=>Array.from({length:gridKeys(g)},(_,i)=>i+1);
+/* A slot as people count it on the panel: "Row 2 · Column 3" (key numbers mean nothing on a 7 x 4 deck). */
+function slotName(slot,g=workGrid()) {const [row,col]=gridCell(slot,g);return `Row ${row+1} · Column ${col+1}`;}
 /* Keys of this page (and pinned keys) the panel does not show: first cell past the panel's grid. */
 function offPanel(b,g=workGrid()) {const [row,col]=gridCell(b.id,g);return row>=viewGrid[1]||col>=viewGrid[0];}
 /* The panel shows another grid now (or the editor learned the last one): edit every profile in a grid that holds it. */
@@ -121,13 +123,13 @@ const kinds = {
   script:{name:'Run script',icon:'settings',field:'path',label:'Script file',placeholder:'Full path of a .py, .pyw, .ps1, .bat, .cmd, .ahk or .js file',group:'Advanced'},
   http:{name:'HTTP request',icon:'wifi',field:'url',label:'Address',placeholder:'https://…',group:'Advanced'},
   press:{name:'Trigger another key',icon:'loop',field:'id',label:'Key number',group:'Advanced'},
-  audio:{name:'Mute / unmute audio',icon:'settings',field:'target',label:'Device',group:'On the computer'},
+  audio:{name:'Mute / unmute audio',icon:'settings',symbol:'mute',field:'target',label:'Device',group:'On the computer'},
   media:{name:'Shuffle / repeat',icon:'loop',field:'op',label:'Media player option',group:'On the computer'},
   remote_media:{name:'Remote media',icon:'play',field:'op',label:'Media control of a paired device',group:'Other devices',library:false},
   counter:{name:'Counter',icon:'plus',field:'name',label:'Counter name',placeholder:'for example laps',group:'On the computer'},
-  mouse:{name:'Mouse',icon:'settings',field:'op',label:'Mouse operation',group:'On the computer'},
+  mouse:{name:'Mouse',icon:'settings',symbol:'mouse',field:'op',label:'Mouse operation',group:'On the computer'},
   screen:{name:'Switch screen',icon:'home',field:'show',label:'Show on the panel',group:'More actions'},
-  timer:{name:'Timer',icon:'pause',field:'name',label:'Timer name',placeholder:'for example tea',group:'On the computer'},
+  timer:{name:'Timer',icon:'pause',symbol:'timer',field:'name',label:'Timer name',placeholder:'for example tea',group:'On the computer'},
   set:{name:'Set variable',icon:'edit',field:'variable',label:'Variable name',group:'Advanced'},
   state:{name:'Set key state',icon:'loop',field:'button',label:'Key number',group:'Advanced'},
   home:{name:'Go home',icon:'home',field:null,label:'Go to the first page of the default profile',group:'Navigation'},
@@ -191,9 +193,18 @@ const iconGroups={
 };
 const searchAliases={mic:['microphone'],sound:['audio','volume','speaker'],music:['headphones','audio'],screen:['monitor','display'],wifi:['network','ethernet'],light:['lamp','bulb'],email:['mail','inbox'],time:['clock','timer'],delete:['trash'],power:['plug','battery'],game:['joystick','dice'],settings:['sliders'],code:['terminal','braces'],tool:['wrench','hammer'],work:['briefcase','calendar','chart']};
 
+// Old built-in icon names (still used by bundled templates) drawn with the matching Lucide icon.
+const legacyIconNames={app:'app-window',bolt:'zap',close:'x',edit:'pencil',help:['circle-help','circle-question-mark','help-circle'],home:'house',loop:'repeat',ok:'check',refresh:'refresh-cw',stop:'square',trash:'trash-2'};
+let packByName=null;
+function packItem(id) {
+  const item=packIcons.get(id);
+  if(item||!id||id.includes(':')||!packIcons.size)return item;
+  packByName??=new Map([...packIcons.values()].map(icon=>[icon.name,icon]));
+  for(const name of [legacyIconNames[id]||id].flat())if(packByName.has(name))return packByName.get(name);
+}
 function iconVisual(id,color,cls='key-symbol') {
   if(id?.startsWith('im:'))return element('img',{class:cls,src:'/api/image/'+id,alt:'',draggable:'false'});
-  const item=packIcons.get(id);
+  const item=packItem(id);
   if(!item)return text('span',icons[id]||icons.ok,cls);
   const tint=/^#[0-9a-f]{6}$/i.test(color||'')?color:'#92edba';
   const svg=item.svg.replaceAll('currentColor',tint);
@@ -202,6 +213,7 @@ function iconVisual(id,color,cls='key-symbol') {
 async function loadIconPack() {
   if(iconPack)return;
   const value=await api('icons');iconPack=value;iconPreferences=value.preferences||iconPreferences;
+  packByName=null;
   packIcons=new Map(value.icons.map(item=>{
     item.search=[item.name,...item.aliases,...item.tags].join(' ').replaceAll('-',' ').toLowerCase();
     item.groups=Object.entries(iconGroups).filter(([,pattern])=>pattern.test(item.search)).map(([name])=>name);
@@ -602,17 +614,21 @@ function renderPages() {
   rovingTabs('#page-list',false);
   $('#page-list .page-chip.active')?.scrollIntoView({block:'nearest',inline:'nearest'});  // a long row of pages scrolls; keep the open one in view
 }
-/* Where the keys sit on the 1024 x 600 screen: 6 x 3 keys of 150 px fill it; more keys share the same area. */
-const DEVICE={cell:150,gap:17,x:19,y:17,cols:6};
+/* Where the keys sit: the key area of the 10.1" 1280 x 800 panel, 1120 x 706 px right of the rail and under the
+   header, keys 15 px apart, as the firmware lays them out (147 x 165 keys at 7 x 4). A tile is drawn 150 px wide and
+   scaled to its key, so its height in tile pixels is tileH. */
+const PANEL_AREA={width:1120,height:706,gap:15};
+const DEVICE={cell:147,cellH:165,tileH:168,gap:15,x:0,y:0,cols:7};
 function deviceLayout(g=workGrid()) {
-  const width=6*150+5*17,height=3*150+2*17,gap=17,cell=Math.floor(Math.min((width-(g[0]-1)*gap)/g[0],(height-(g[1]-1)*gap)/g[1]));
-  Object.assign(DEVICE,{cell,gap,cols:g[0],x:19+Math.floor((width-(g[0]*cell+(g[0]-1)*gap))/2),y:17});
+  const {width,height,gap}=PANEL_AREA,cell=Math.floor((width-(g[0]-1)*gap)/g[0]),cellH=Math.floor((height-(g[1]-1)*gap)/g[1]);
+  Object.assign(DEVICE,{cell,cellH,tileH:Math.round(cellH*150/cell),gap,cols:g[0],
+    x:Math.floor((width-(g[0]*cell+(g[0]-1)*gap))/2),y:Math.floor((height-(g[1]*cellH+(g[1]-1)*gap))/2)});
   return DEVICE;
 }
 function tileGeometry(b) {
   const title=b?.title||{},position=title.position||'bottom',size=title.size||16;
   const px=title.bold&&size===16?20:size;
-  const labelTop=position==='top'?10:position==='middle'?Math.round((DEVICE.cell-px)/2):DEVICE.cell-px-17;
+  const labelTop=position==='top'?10:position==='middle'?Math.round((DEVICE.tileH-px)/2):DEVICE.tileH-px-17;
   return {px,labelTop,hidden:position==='hidden',symbolTop:position==='top'};
 }
 // The host cuts labels to 24 UTF-8 bytes without splitting a character; mirror it.
@@ -676,8 +692,9 @@ function renderGrid() {
       'data-slot':id,'aria-label':`Key ${id}: ${b?.label||'Empty slot'}`,'aria-pressed':id===selected,
       onclick:()=>{selected=id;editState=0;renderGrid();renderInspector();}});
     tile.style.left=`${DEVICE.x+(index%cols)*(DEVICE.cell+DEVICE.gap)}px`;
-    tile.style.top=`${DEVICE.y+Math.floor(index/cols)*(DEVICE.cell+DEVICE.gap)}px`;
-    const scale=DEVICE.cell/150;if(scale!==1){tile.style.transform=`scale(${scale.toFixed(4)})`;tile.style.transformOrigin='0 0';}  // a tile is drawn at 150 px, as on the panel's 6 x 3
+    tile.style.top=`${DEVICE.y+Math.floor(index/cols)*(DEVICE.cellH+DEVICE.gap)}px`;
+    const scale=DEVICE.cell/150;tile.style.transform=`scale(${scale.toFixed(4)})`;tile.style.transformOrigin='0 0';  // a tile is drawn 150 px wide
+    tile.style.height=`${DEVICE.tileH}px`;tile.style.setProperty('--tile-dy',`${Math.round((DEVICE.tileH-150)/2)}px`);  // as tall as the panel's key; the icon stays centred
     if(offPanel({id},g)){tile.classList.add('off-panel');tile.title='Not on this panel: its grid is smaller. The key is kept and shows on a panel with more keys.';}
     tile.style.setProperty('--key-color',b?.color||'#92edba');
     if(b?.span>1){tile.classList.add('wide');tile.style.width=`${(b.span*DEVICE.cell+(b.span-1)*DEVICE.gap)/scale}px`;tile.style.zIndex='2';}
@@ -731,8 +748,9 @@ function renderGrid() {
 }
 /* The editor is designed for about 1600x1000; larger windows scale everything up so the proportions stay the same.
    A smaller window never shrinks the text further: the layout in cockpit.css makes room instead. BASE_ZOOM sets the
-   overall size (0.765: 15 % then another 10 % smaller than the original design). */
-const BASE_ZOOM=0.765;
+   overall size: 0.85 keeps 14 px text readable on a 1366 x 768 laptop and on 1080p at 125 % scaling (0.765 made it
+   about 10 px there). */
+const BASE_ZOOM=0.85;
 function applyZoom() {
   const zoom=BASE_ZOOM*Math.max(1,Math.min(1.45,innerHeight/1000,innerWidth/1600));
   document.documentElement.style.setProperty('--z',zoom.toFixed(3));
@@ -740,7 +758,7 @@ function applyZoom() {
 function fitDevice() {
   applyZoom();
   const frame=$('#device-frame'),screen=$('#device-screen');if(!frame||!screen)return;
-  const scale=frame.clientWidth/1024;screen.style.transform=`scale(${scale})`;frame.style.height=`${600*scale}px`;
+  const scale=frame.clientWidth/PANEL_AREA.width;screen.style.transform=`scale(${scale})`;frame.style.height=`${PANEL_AREA.height*scale}px`;
 }
 function tickClock() {const clock=$('#screen-clock');if(clock)clock.textContent=new Date().toTimeString().slice(0,5);}
 function setupMoreMenu() {
@@ -847,8 +865,16 @@ function addAction(key,id=null) {
 /* The steps of a key as one readable line: "1 Open program: chrome.exe → 2 Hotkey: ctrl+t". */
 function stepDetail(action) {
   const value = action.type === 'plugin' ? [action.plugin, action.command].filter(item => typeof item === 'string' && item).join(' ') : ['target', 'path', 'keys', 'text', 'url', 'command', 'name', 'page', 'profile', 'variable', 'op'].map(key => action[key]).find(item => typeof item === 'string' && item);
-  return value ? `${kindName(action.type)}: ${value.length > 28 ? value.slice(0, 27) + '…' : value}` : kindName(action.type);
+  const shown = value === action.op && OP_NAMES[value] || value && value === action.keys && MEDIA_KEYS[value.toLowerCase()] || value;  // "Play / pause", not "playpause"
+  return shown ? `${kindName(action.type)}: ${shown.length > 28 ? shown.slice(0, 27) + '…' : shown}` : kindName(action.type);
 }
+// A hotkey that is one media key reads as what it does.
+const MEDIA_KEYS = {volumemute: 'Mute / unmute', volumedown: 'Volume down', volumeup: 'Volume up', playpause: 'Play / pause', medianext: 'Next track', mediaprev: 'Previous track', mediastop: 'Stop'};
+const OP_NAMES = {playpause: 'Play / pause', play: 'Play', pause: 'Pause', next: 'Next track', previous: 'Previous track', stop: 'Stop',
+  volumeup: 'Volume up', volumedown: 'Volume down', shuffle: 'Shuffle on / off', repeat: 'Repeat', toggle: 'Start / stop', start: 'Start',
+  reset: 'Reset', inc: 'Count up', dec: 'Count down', set: 'Set', minimize: 'Minimize', maximize: 'Maximize', close: 'Close',
+  left: 'Left click', right: 'Right click', middle: 'Middle click', double: 'Double click', scroll: 'Scroll', move: 'Move the pointer',
+  moveto: 'Move the pointer to', clock: 'The clock', keys: 'The keys', mic: 'Microphone'};
 function stepSummary(actions) {
   const shown = actions.slice(0, 3).map((action, index) => `${actions.length > 1 ? index + 1 + ' ' : ''}${stepDetail(action)}`);
   return shown.join(' → ') + (actions.length > 3 ? `  (+${actions.length - 3} more)` : '');
@@ -874,6 +900,9 @@ const ACTION_SVG = {
   pause: '<rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/>',
   play: '<polygon points="6 3 20 12 6 21 6 3"/>',
   plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  mute: '<path d="M11 5 6 9H2v6h4l5 4z"/><path d="m22 9-6 6"/><path d="m16 9 6 6"/>',
+  mouse: '<rect x="5" y="2" width="14" height="20" rx="7"/><path d="M12 6v4"/>',
+  timer: '<path d="M10 2h4"/><path d="M12 14l3-3"/><circle cx="12" cy="14" r="8"/>',
   refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/>',
   wifi: '<path d="M5 13a10 10 0 0 1 14 0"/><path d="M8.5 16.5a5 5 0 0 1 7 0"/><path d="M2 8.82a15 15 0 0 1 20 0"/><line x1="12" x2="12.01" y1="20" y2="20"/>'

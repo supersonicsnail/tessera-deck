@@ -29,7 +29,7 @@ class ChromeProfileTests(unittest.TestCase):
         for name, keys in profile['pages'].items():
             slots = [key['id'] for key in keys]
             self.assertEqual(len(slots), len(set(slots)), name)
-            self.assertTrue(all(1 <= slot <= 17 for slot in slots), name)
+            self.assertTrue(all(1 <= slot <= 27 for slot in slots), name)
             for key in keys:
                 with self.subTest(page=name, key=key['label']):
                     self.assertLessEqual(len(key['label'].encode()), 24)
@@ -38,7 +38,7 @@ class ChromeProfileTests(unittest.TestCase):
 
     def test_home_is_pinned_in_the_last_slot_like_the_other_profiles(self):
         _, profile = chrome()
-        self.assertEqual([(key['id'], key['actions']) for key in profile['pinned']], [(18, [{'type': 'home'}])])
+        self.assertEqual([(key['id'], key['actions']) for key in profile['pinned']], [(28, [{"type": "home"}])])
 
     def test_the_developer_page_can_be_reached_and_left(self):
         _, profile = chrome()

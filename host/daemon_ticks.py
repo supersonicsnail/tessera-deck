@@ -10,15 +10,12 @@ import time
 
 import psutil
 
-import agent_activity
 import cockpit
-from desktop import focus_existing_process
 from platform_support import load
 
 from config_check import WEEKDAYS
 from config_store import write_atomic
 
-IDLE_SETTLE = 45  # seconds a file-guessed idle must last before an agent counts as finished
 DAILY_RUNS_FILE = 'triggers.local.json'  # the day each daily trigger last ran, kept across host restarts
 FILE_STAT_WAIT = 0.05  # seconds a file trigger waits for its file under the state lock; a local file answers at once
 
@@ -166,69 +163,6 @@ class BackgroundMixin:
     def uses_cockpit(self):
         return (self.device_info.get('protocol') or 1) >= cockpit.PROTOCOL
 
-    def agent_touch(self, agent_id, action):
-        """A lane button on the agents screen, as the reader loop gets it.
-
-        Allow and Deny answer the permission prompt the panel is showing (see permission.py) at the touch. Queued
-        behind a slow key, the touch could reach a later prompt the user never saw. Without an open prompt the
-        button goes to the queue and brings the tool's window to the front. Plugins are told either way.
-        """
-        if self.permissions.answer(agent_id, action):
-            self.last_activity = time.monotonic()
-            self.events.add('agent', agent=agent_id, action=action)
-            self.log(f'Agent {agent_id}: {action}, answered from the panel')
-        else:
-            self.enqueue(('agent', agent_id, action))
-
-    def agent_action(self, agent_id, action):
-        """A lane button that answered no prompt: bring the tool's window to the front."""
-        self.events.add('agent', agent=agent_id, action=action)
-        exe = cockpit.agent_exe(agent_id)
-        shown = bool(exe) and focus_existing_process(exe)
-        self.log(f'Agent {agent_id}: {action}' + ('' if shown else ' (its window was not found)'))
-
-    def agent_view(self):
-        """The variables the agents screen is drawn from: hooks first, the tools' own session files for the rest."""
-        try:
-            activity = self.activity.read()
-        except OSError:
-            activity = {}
-        return agent_activity.merge(self.custom_vars, activity, self.agents)
-
-    def agent_notice_tick(self, now):
-        """A Windows notice (shown by the tray) the moment an agent starts waiting for you, or finishes long work."""
-        view = self.agent_view()
-        states = {key: str(view.get(key, '')) for key, _, _ in cockpit.AGENTS}
-        names = {key: name for key, name, _ in cockpit.AGENTS}
-        # Without a hook, "working" only means the session file changed in the last 15 s, so a long test run or
-        # build looks idle. Such an idle must last IDLE_SETTLE seconds before it counts as finished; a hook's
-        # idle is reliable and counts at once.
-        idle_since = self.agent_idle_since
-        for key, state in states.items():
-            before = self.agent_seen.get(key)
-            if state == 'working' and before != 'working':
-                if idle_since.pop(key, None) is None:  # a pause inside the same work keeps its start time
-                    self.agent_started[key] = now
-                    self.agent_since[key] = time.time()
-            elif state != 'working' and state != 'idle':
-                idle_since.pop(key, None)
-            if state == 'waiting' and before != 'waiting':
-                self.agent_since[key] = time.time()
-            if before is not None and before != state:
-                if state == 'waiting':
-                    self.notify(names[key], str(view.get(f'{key}.message') or 'Waiting for you'))
-                elif before == 'working' and state == 'idle':
-                    idle_since[key] = (now, 0 if str(self.custom_vars.get(key, '')) == 'idle' else IDLE_SETTLE)
-            if state == 'idle' and key in idle_since and now - idle_since[key][0] >= idle_since[key][1]:
-                ended = idle_since.pop(key)[0]
-                if ended - self.agent_started.get(key, ended) >= 60:
-                    self.notify(names[key], 'Finished' + (f' in {view[f"{key}.project"]}' if view.get(f'{key}.project') else ''))
-        self.agent_seen = states
-
-    def agent_times(self):
-        """HH:MM each agent started its current work or wait, for the agents screen."""
-        return {key: time.strftime('%H:%M', time.localtime(stamp)) for key, stamp in getattr(self, 'agent_since', {}).items()}
-
     def notify(self, title, message):
         self.notices.append({'id': int(time.time() * 1000), 'title': title, 'message': message[:120]})
 
@@ -272,34 +206,9 @@ class BackgroundMixin:
             self.folder_stack = []
             self.push_page(force=True)
 
-    def panel_takes_questions(self):
-        return self.panel is not None and not self.connection_failed.is_set() and self.uses_cockpit()
-
-    def ask_permission(self, agent, text):
-        """Called by the control API: blocks until Allow or Deny is touched, or returns None."""
-        shown = self.config.get('panel', {}).get('agents')
-        if shown is not None and agent not in shown:  # a lane hidden from the agents screen has no Allow or Deny
-            return None
-        return self.permissions.ask(agent, text, self.panel_takes_questions)
-
-    def show_question(self):
-        """A permission prompt opened or closed: wake the panel, bring up the agents screen and redraw the lanes."""
-        if not self.panel_takes_questions():
-            return
-        with self.agents_line_lock:
-            asking = self.permissions.current()
-            if asking:
-                self.wake_display()
-            payload = cockpit.agents_payload(self.agent_view(), self.agents, asking, self.config.get('panel', {}).get('agents'),
-                                             self.agent_times())
-            self.panel.send_line(f'AD_AGENTS {payload}')
-            self.cockpit_sent['AD_AGENTS'] = payload
-            if asking:  # after the lanes: a panel that opens the screen first finds no question there and goes back
-                self.panel.send_line('AD_VIEW agents')
-                self.permissions.shown()
-
     def cockpit_tick(self, now):
-        """Keep the agents, mixer and status screens of a cockpit panel current: once a second, only what changed."""
+        """Keep the mixer and status screens of a cockpit panel current: once a second, only what changed.
+        (The T3 screen has its own thread: t3_service.py.)"""
         if (self.panel is None or self.connection_failed.is_set() or not self.uses_cockpit()
                 or now - self.cockpit_at < 1):
             return
@@ -322,12 +231,6 @@ class BackgroundMixin:
             if self.cockpit_sent.get(command) != payload:
                 self.panel.send_line(f'{command} {payload}')
                 self.cockpit_sent[command] = payload
-        with self.agents_line_lock:  # read the question just before sending: show_question may have changed it
-            payload = cockpit.agents_payload(self.agent_view(), self.agents, self.permissions.current(), choice.get('agents'),
-                                             self.agent_times())
-            if self.cockpit_sent.get('AD_AGENTS') != payload:
-                self.panel.send_line(f'AD_AGENTS {payload}')
-                self.cockpit_sent['AD_AGENTS'] = payload
 
     def stats_tick(self, now):
         if now < self.stats_scan_at:

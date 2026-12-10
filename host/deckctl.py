@@ -27,7 +27,6 @@ from pathlib import Path
 from platform_support import load
 
 import adapters
-import permission
 from control_api import NOTIFY_DEFAULT_SECONDS, NOTIFY_LEVELS, proof
 
 INFO_PATH = Path(__file__).with_name('deck-api.local.json')
@@ -144,8 +143,8 @@ def build_parser() -> argparse.ArgumentParser:
     adapter.add_argument('name', choices=[*adapters.ADAPTERS, 'generic'])
     adapter.add_argument('rest', nargs='*', help='generic: NAME STATE [MESSAGE]; codex: the event JSON')
     hooks = commands.add_parser('hooks', help='print the settings block that connects a tool')
-    hooks.add_argument('tool', choices=['claude', 'claude-permission'])
-    commands.add_parser('permission', help='Claude Code PermissionRequest hook: answer the prompt on the panel')
+    hooks.add_argument('tool', choices=['claude'])
+    commands.add_parser('permission', help='retired: an old Claude Code PermissionRequest hook; prints nothing, so Claude asks')
     return parser
 
 
@@ -188,25 +187,12 @@ def adapter_updates(arguments: argparse.Namespace, stdin) -> dict:
 
 
 def permission_hook(stdin, info_path: Path, out) -> int:
-    """Print allow or deny when the panel answered; print nothing otherwise, so the tool shows its own dialog."""
-    try:
-        raw = stdin.read(adapters.MAX_INPUT + 1)
-        text = permission.request_text(json.loads(raw) if len(raw) <= adapters.MAX_INPUT else None)
-        reply = call(load_info(info_path), 'POST', '/v1/permission', {'agent': 'claude', 'text': text},
-                     timeout=permission.WAIT_SECONDS + 3)
-        out.write(json.dumps(permission.hook_output(reply.get('decision')), separators=(',', ':')) + '\n')
-    except (DeckctlError, ValueError, TypeError, AttributeError, RecursionError):
-        pass  # never an answer the panel did not give
+    """Left for Claude Code settings that still run it: answers nothing, so Claude shows its own question."""
     return 0
 
 
 def hooks_block(tool: str) -> dict:
     python = venv_python(Path(__file__).resolve().parents[1])
-    if tool == 'claude-permission':
-        command = adapters.deckctl_command(python if python.is_file() else Path(sys.executable), Path(__file__).resolve())
-        command = command.removesuffix('adapter claude') + 'permission'
-        return {'hooks': {'PermissionRequest': [{'matcher': '', 'hooks': [{'type': 'command', 'command': command,
-                                                                              'timeout': permission.WAIT_SECONDS + 5}]}]}}
     return adapters.claude_hooks(adapters.deckctl_command(python if python.is_file() else Path(sys.executable),
                                                           Path(__file__).resolve()))
 

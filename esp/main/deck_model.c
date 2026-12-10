@@ -1,5 +1,6 @@
 #include "deck_model.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "cJSON.h"
@@ -722,12 +723,11 @@ bool deck_model_buttons_from_json(const char *json_text, deck_button_t *out,
 }
 
 
-/* ---- Cockpit screens: agents, mixer, PC status -------------------------------------------------- */
-static deck_agent_t s_agents[DECK_AGENTS_MAX];
+/* ---- Cockpit screens: T3, mixer, PC status ------------------------------------------------------ */
 static deck_fader_t s_faders[DECK_FADERS_MAX];
 static deck_stat_t s_stats[DECK_STATS_MAX];
-static int s_agent_count, s_fader_count, s_stat_count;
-static uint32_t s_agents_version = 1, s_faders_version = 1, s_stats_version = 1;
+static int s_fader_count, s_stat_count;
+static uint32_t s_faders_version = 1, s_stats_version = 1;
 
 #define DECK_LINE_QUEUE 8
 #define DECK_LINE_MAX 96
@@ -769,39 +769,238 @@ static cJSON *list_from_json(const char *json_text, const char *key, int max, co
     return json;
 }
 
-bool deck_model_agents_from_json(const char *json_text)
+/* ---- The T3 screen (host/t3_link.py) ------------------------------------------------------------- */
+static deck_t3_lane_t s_t3[DECK_T3_MAX];
+static int s_t3_count;
+static char s_t3_problem[96];
+static bool s_t3_auth;
+static uint32_t s_t3_version = 1, s_t3_detail_version = 1, s_t3_text_version = 1;
+static deck_t3_detail_t s_t3_detail;
+static bool s_t3_open;
+/* The opened thread's message: pieces i of n arrive in order (the host sends them in one go). The UI task reads
+ * s_t3_text_done; the console task only writes s_t3_text before it sets s_t3_text_done again. */
+static char *s_t3_text;
+static size_t s_t3_text_used;
+static int s_t3_text_next, s_t3_text_pieces;
+static bool s_t3_text_done;
+static char s_t3_text_id[9];
+
+static uint8_t t3_state_of(const char *code)
+{
+    switch (code[0]) {
+        case 'r': return DECK_T3_WORKING;
+        case 'w': return DECK_T3_WAITING;
+        case 'd': return DECK_T3_DONE;
+        case 'f': return DECK_T3_FAILED;
+        case 's': return DECK_T3_STOPPED;
+        default: return DECK_T3_IDLE;
+    }
+}
+
+/* A handle is the host's eight hex digits: nothing that could end the JSON string it travels back in. */
+static bool t3_id_is_safe(const char *id)
+{
+    if (strlen(id) != 8) return false;
+    for (const char *c = id; *c; ++c) {
+        if (!((*c >= '0' && *c <= '9') || (*c >= 'a' && *c <= 'f'))) return false;
+    }
+    return true;
+}
+
+bool deck_model_t3_from_json(const char *json_text)
 {
     const cJSON *list = NULL;
-    cJSON *json = list_from_json(json_text, "agents", DECK_AGENTS_MAX, &list);
+    cJSON *json = list_from_json(json_text, "t3", DECK_T3_MAX, &list);
     if (!json) return false;
-    deck_agent_t parsed[DECK_AGENTS_MAX];
+    deck_t3_lane_t parsed[DECK_T3_MAX];
     memset(parsed, 0, sizeof(parsed));
     int count = 0;
     bool valid = true;
     for (const cJSON *item = list->child; item; item = item->next) {
-        const char *id = text_of(item, "id"), *state = text_of(item, "state");
-        if (!id_is_safe(id) || !text_of(item, "name")[0]) { valid = false; break; }
+        const char *id = text_of(item, "id");
+        if (!t3_id_is_safe(id)) { valid = false; break; }
         copy_text(parsed[count].id, sizeof(parsed[count].id), id);
-        copy_text(parsed[count].name, sizeof(parsed[count].name), text_of(item, "name"));
-        copy_text(parsed[count].text, sizeof(parsed[count].text), text_of(item, "text"));
-        copy_text(parsed[count].sub, sizeof(parsed[count].sub), text_of(item, "sub"));
+        copy_text(parsed[count].name, sizeof(parsed[count].name), text_of(item, "n"));
+        copy_text(parsed[count].project, sizeof(parsed[count].project), text_of(item, "p"));
+        copy_text(parsed[count].text, sizeof(parsed[count].text), text_of(item, "x"));
         copy_text(parsed[count].at, sizeof(parsed[count].at), text_of(item, "at"));
-        const cJSON *asks = cJSON_GetObjectItemCaseSensitive(item, "q");
-        parsed[count].asks = cJSON_IsNumber(asks) && asks->valueint == 1;
-        parsed[count].state = !strcmp(state, "waiting") ? DECK_AGENT_WAITING :
-                              !strcmp(state, "working") ? DECK_AGENT_WORKING : DECK_AGENT_IDLE;
+        parsed[count].state = t3_state_of(text_of(item, "s"));
         ++count;
     }
+    char problem[sizeof(s_t3_problem)] = "";
+    copy_text(problem, sizeof(problem), text_of(json, "e"));
+    const cJSON *auth = cJSON_GetObjectItemCaseSensitive(json, "auth");
+    const bool needs_sign_in = cJSON_IsNumber(auth) && auth->valueint == 1;
     cJSON_Delete(json);
     if (!valid) return false;
     model_lock();
-    if (count != s_agent_count || memcmp(parsed, s_agents, sizeof(parsed)) != 0) {
-        memcpy(s_agents, parsed, sizeof(parsed));
-        s_agent_count = count;
-        ++s_agents_version;
+    if (count != s_t3_count || memcmp(parsed, s_t3, sizeof(parsed)) != 0 || strcmp(problem, s_t3_problem) != 0
+        || needs_sign_in != s_t3_auth) {
+        memcpy(s_t3, parsed, sizeof(parsed));
+        s_t3_count = count;
+        memcpy(s_t3_problem, problem, sizeof(problem));
+        s_t3_auth = needs_sign_in;
+        ++s_t3_version;
     }
     model_unlock();
     return true;
+}
+
+int deck_model_t3(deck_t3_lane_t *out, int max_out)
+{
+    if (!out) return 0;
+    model_lock();
+    int count = s_t3_count < max_out ? s_t3_count : max_out;
+    if (count > 0) memcpy(out, s_t3, sizeof(deck_t3_lane_t) * (size_t)count);
+    model_unlock();
+    return count;
+}
+
+void deck_model_t3_problem(char *out, size_t size, bool *needs_sign_in)
+{
+    model_lock();
+    if (out && size) copy_text(out, size, s_t3_problem);
+    if (needs_sign_in) *needs_sign_in = s_t3_auth;
+    model_unlock();
+}
+
+uint32_t deck_model_t3_version(void) { return s_t3_version; }
+
+bool deck_model_t3_detail_from_json(const char *json_text)
+{
+    cJSON *json = json_text ? cJSON_Parse(json_text) : NULL;
+    if (!cJSON_IsObject(json) || !t3_id_is_safe(text_of(json, "id"))) {
+        cJSON_Delete(json);
+        return false;
+    }
+    deck_t3_detail_t *parsed = calloc(1, sizeof(*parsed));
+    if (!parsed) {
+        cJSON_Delete(json);
+        return false;
+    }
+    bool valid = true;
+    copy_text(parsed->id, sizeof(parsed->id), text_of(json, "id"));
+    copy_text(parsed->name, sizeof(parsed->name), text_of(json, "n"));
+    copy_text(parsed->project, sizeof(parsed->project), text_of(json, "p"));
+    parsed->state = t3_state_of(text_of(json, "s"));
+    const cJSON *questions = cJSON_GetObjectItemCaseSensitive(json, "q");
+    if (questions && (!cJSON_IsArray(questions) || cJSON_GetArraySize(questions) > DECK_T3_QUESTIONS_MAX)) valid = false;
+    for (const cJSON *item = questions ? questions->child : NULL; valid && item; item = item->next) {
+        deck_t3_question_t *question = &parsed->questions[parsed->question_count++];
+        copy_text(question->header, sizeof(question->header), text_of(item, "h"));
+        copy_text(question->text, sizeof(question->text), text_of(item, "t"));
+        const cJSON *multi = cJSON_GetObjectItemCaseSensitive(item, "m");
+        question->multi = cJSON_IsNumber(multi) && multi->valueint == 1;
+        const cJSON *options = cJSON_GetObjectItemCaseSensitive(item, "o");
+        if (!cJSON_IsArray(options) || cJSON_GetArraySize(options) < 1 || cJSON_GetArraySize(options) > DECK_T3_OPTIONS_MAX) {
+            valid = false;
+            break;
+        }
+        for (const cJSON *option = options->child; option; option = option->next) {
+            if (!cJSON_IsString(option)) { valid = false; break; }
+            copy_text(question->options[question->option_count++], sizeof(question->options[0]), option->valuestring);
+        }
+    }
+    const cJSON *replies = cJSON_GetObjectItemCaseSensitive(json, "r");
+    if (replies && (!cJSON_IsArray(replies) || cJSON_GetArraySize(replies) > DECK_T3_REPLIES_MAX)) valid = false;
+    for (const cJSON *reply = replies ? replies->child : NULL; valid && reply; reply = reply->next) {
+        if (!cJSON_IsString(reply)) { valid = false; break; }
+        copy_text(parsed->replies[parsed->reply_count++], sizeof(parsed->replies[0]), reply->valuestring);
+    }
+    cJSON_Delete(json);
+    if (valid) {
+        model_lock();
+        s_t3_detail = *parsed;
+        s_t3_open = true;
+        ++s_t3_detail_version;
+        model_unlock();
+    }
+    free(parsed);
+    return valid;
+}
+
+bool deck_model_t3_detail(deck_t3_detail_t *out)
+{
+    model_lock();
+    const bool open = s_t3_open;
+    if (open && out) *out = s_t3_detail;
+    model_unlock();
+    return open;
+}
+
+void deck_model_t3_detail_clear(void)
+{
+    model_lock();
+    s_t3_open = false;
+    s_t3_text_done = false;
+    s_t3_text_pieces = 0;
+    ++s_t3_detail_version;
+    ++s_t3_text_version;
+    model_unlock();
+}
+
+uint32_t deck_model_t3_detail_version(void) { return s_t3_detail_version; }
+
+bool deck_model_t3_text_from_json(const char *json_text)
+{
+    cJSON *json = json_text ? cJSON_Parse(json_text) : NULL;
+    const cJSON *index = json ? cJSON_GetObjectItemCaseSensitive(json, "i") : NULL;
+    const cJSON *pieces = json ? cJSON_GetObjectItemCaseSensitive(json, "n") : NULL;
+    const cJSON *text = json ? cJSON_GetObjectItemCaseSensitive(json, "t") : NULL;
+    const char *id = json ? text_of(json, "id") : "";
+    if (!cJSON_IsNumber(index) || !cJSON_IsNumber(pieces) || !cJSON_IsString(text) || !t3_id_is_safe(id)
+        || pieces->valueint < 1 || pieces->valueint > 64 || index->valueint < 0 || index->valueint >= pieces->valueint) {
+        cJSON_Delete(json);
+        return false;
+    }
+    if (!s_t3_text) s_t3_text = malloc(DECK_T3_TEXT_MAX);  /* over the internal-RAM limit: lands in PSRAM */
+    if (!s_t3_text) {
+        cJSON_Delete(json);
+        return false;
+    }
+    model_lock();
+    if (index->valueint == 0) {  /* a new message starts: the UI stops reading the old one until this one is whole */
+        s_t3_text_done = false;
+        s_t3_text_used = 0;
+        s_t3_text_next = 0;
+        s_t3_text_pieces = pieces->valueint;
+        copy_text(s_t3_text_id, sizeof(s_t3_text_id), id);
+    }
+    bool ok = index->valueint == s_t3_text_next && pieces->valueint == s_t3_text_pieces && !strcmp(id, s_t3_text_id);
+    if (ok) {
+        size_t length = strlen(text->valuestring);
+        if (s_t3_text_used + length >= DECK_T3_TEXT_MAX) {  /* the host caps the message; cut on a character */
+            length = DECK_T3_TEXT_MAX - 1 - s_t3_text_used;
+            while (length > 0 && ((unsigned char)text->valuestring[length] & 0xC0) == 0x80) --length;
+        }
+        for (size_t i = 0; i < length; ++i) {  /* keep line breaks for the reader; other control characters go */
+            const unsigned char c = (unsigned char)text->valuestring[i];
+            s_t3_text[s_t3_text_used + i] = c < 0x20 && c != '\n' ? ' ' : (char)c;
+        }
+        s_t3_text_used += length;
+        s_t3_text[s_t3_text_used] = '\0';
+        if (++s_t3_text_next == s_t3_text_pieces) {
+            s_t3_text_done = true;
+            ++s_t3_text_version;
+        }
+    }
+    model_unlock();
+    cJSON_Delete(json);
+    return ok;
+}
+
+int deck_model_t3_text(const char *id, char *out, size_t size, uint32_t *version)
+{
+    int length = -1;
+    model_lock();
+    if (version) *version = s_t3_text_version;
+    if (out && size && id && s_t3_text_done && s_t3_open && !strcmp(s_t3_text_id, id)) {
+        length = (int)(s_t3_text_used < size - 1 ? s_t3_text_used : size - 1);
+        memcpy(out, s_t3_text, (size_t)length);
+        out[length] = '\0';
+    }
+    model_unlock();
+    return length;
 }
 
 bool deck_model_faders_from_json(const char *json_text)
@@ -874,16 +1073,6 @@ bool deck_model_stats_from_json(const char *json_text)
     return true;
 }
 
-int deck_model_agents(deck_agent_t *out, int max_out)
-{
-    if (!out) return 0;
-    model_lock();
-    int count = s_agent_count < max_out ? s_agent_count : max_out;
-    if (count > 0) memcpy(out, s_agents, sizeof(deck_agent_t) * (size_t)count);
-    model_unlock();
-    return count;
-}
-
 int deck_model_faders(deck_fader_t *out, int max_out)
 {
     if (!out) return 0;
@@ -904,7 +1093,6 @@ int deck_model_stats(deck_stat_t *out, int max_out)
     return count;
 }
 
-uint32_t deck_model_agents_version(void) { return s_agents_version; }
 uint32_t deck_model_faders_version(void) { return s_faders_version; }
 uint32_t deck_model_stats_version(void) { return s_stats_version; }
 
@@ -1001,13 +1189,14 @@ bool deck_model_rail_from_json(const char *json_text)
     if (!json) return false;
     deck_rail_item_t parsed[DECK_RAIL_MAX];
     memset(parsed, 0, sizeof(parsed));
-    static const char *const kinds[] = {"keys", "agents", "mixer", "status", "page", "act"};
+    static const char *const kinds[] = {"keys", "t3", "mixer", "status", "page", "act", "agents"};
     int count = 0;
     bool valid = true;
     for (const cJSON *item = list->child; item; item = item->next) {
         const char *kind = text_of(item, "k");
         int found = -1;
-        for (int i = 0; i < 6; ++i) if (!strcmp(kind, kinds[i])) found = i;
+        for (int i = 0; i < 7; ++i) if (!strcmp(kind, kinds[i])) found = i;
+        if (found == 6) found = 1;  /* "agents": an older host's name for the screen the T3 screen replaced */
         if (found < 0) { valid = false; break; }
         parsed[count].kind = (uint8_t)found;
         if (found == 5) {  /* a shortcut that runs steps on the PC: only its icon is drawn */

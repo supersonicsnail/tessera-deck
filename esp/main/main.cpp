@@ -508,7 +508,7 @@ static void usb_console_task(void *)
             printf("{\"type\":\"screen\",\"name\":\"deck\",\"by\":\"touch\"}\n");
             fflush(stdout);
         }
-        /* Touches on the agents and mixer screens: the UI wrote each one as a finished JSON line. */
+        /* Touches on the T3 and mixer screens: the UI wrote each one as a finished JSON line. */
         char touched[128];
         while (deck_model_take_line(touched, sizeof(touched))) {
             printf("%s\n", touched);
@@ -584,7 +584,7 @@ static void usb_console_task(void *)
                 /* Sizes the host would otherwise assume (docs/GRID.md); the 1280 x 800 layout raises some of them. */
                 cJSON_AddNumberToObject(reply,"layoutMax",LAYOUT_MAX);cJSON_AddNumberToObject(reply,"imgSize",72);
                 cJSON_AddNumberToObject(reply,"railMax",DECK_RAIL_MAX);cJSON_AddNumberToObject(reply,"fadersMax",DECK_FADERS_MAX);
-                cJSON_AddNumberToObject(reply,"agentsMax",DECK_AGENTS_MAX);
+                cJSON_AddNumberToObject(reply,"t3Max",DECK_T3_MAX);  /* the T3 screen; the host sends AD_T3 only to a panel that has it */
                 cJSON_AddNumberToObject(reply,"layoutSaved",static_cast<double>(s_layout_saved_unix));
                 cJSON_AddNumberToObject(reply,"draws",s_draws.exchange(0));
                 cJSON_AddNumberToObject(reply,"drawMaxMs",s_draw_max_us.exchange(0)/1000.0);
@@ -598,9 +598,18 @@ static void usb_console_task(void *)
             overflow = false;
             continue;
         }
-        /* Cockpit screens (protocol 4): one JSON line each for the agents, the mixer and the PC's readings. */
-        if (!overflow && strncmp(line, "AD_AGENTS ", 10) == 0) {
-            printf("AD_AGENTS %s\n", deck_model_agents_from_json(line + 10) ? "OK" : "INVALID");
+        /* Cockpit screens (protocol 4): one JSON line each for the mixer and the PC's readings. The T3 screen has
+         * three: its lanes, the opened thread, and that thread's message in pieces (host/t3_link.py). */
+        if (!overflow && strncmp(line, "AD_T3 ", 6) == 0) {
+            printf("AD_T3 %s\n", deck_model_t3_from_json(line + 6) ? "OK" : "INVALID");
+            fflush(stdout);
+        }
+        if (!overflow && strncmp(line, "AD_T3_DETAIL ", 13) == 0) {
+            printf("AD_T3_DETAIL %s\n", deck_model_t3_detail_from_json(line + 13) ? "OK" : "INVALID");
+            fflush(stdout);
+        }
+        if (!overflow && strncmp(line, "AD_T3_TEXT ", 11) == 0) {
+            printf("AD_T3_TEXT %s\n", deck_model_t3_text_from_json(line + 11) ? "OK" : "INVALID");
             fflush(stdout);
         }
         if (!overflow && strncmp(line, "AD_RAIL ", 8) == 0) {
@@ -608,9 +617,10 @@ static void usb_console_task(void *)
             fflush(stdout);
         }
         if (!overflow && strncmp(line, "AD_VIEW ", 8) == 0) {
-            static const char *const names[] = {"keys", "agents", "mixer", "status"};
+            static const char *const names[] = {"keys", "t3", "mixer", "status"};
             int view = -1;
             for (int i = 0; i < 4; ++i) if (!strcmp(line + 8, names[i])) view = i;
+            if (!strcmp(line + 8, "agents")) view = 1;  /* an older host's name for the T3 screen */
             if (view >= 0) deck_model_request_view(view);
             printf("AD_VIEW %s\n", view >= 0 ? "OK" : "INVALID");
             fflush(stdout);
@@ -853,11 +863,12 @@ extern "C" void app_main(void)
     cfg.lvgl_port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
     // The PPA and the panel's DMA share DW-GDMA's private interrupt group: keep LVGL on core 0 with them.
     cfg.lvgl_port_cfg.task_affinity = 0;
-    /* Two 32-line draw buffers of the landscape screen (80 KB each) in internal RAM: LVGL draws the next stripe while the
-     * PPA turns the last one into the back frame buffer. Internal RAM, not PSRAM: the CPU draws several times faster
-     * there, and the PPA turns a stripe read from internal RAM about 4x faster (22 vs 86 ns a pixel, lvgl/lvgl#9590).
-     * frame_pipe falls back to PSRAM, with a warning, if internal RAM is short. */
-    cfg.buffer_size = BSP_SCREEN_W * 32;
+    /* Two 64-line draw buffers of the landscape screen (160 KB each) in internal RAM: LVGL draws the next stripe while
+     * the last one is copied into the back frame buffer. Internal RAM, not PSRAM: the CPU draws several times faster
+     * there, and the PPA reads it about 4x faster (22 vs 86 ns a pixel, lvgl/lvgl#9590). 64 lines: half the passes
+     * over the widgets of 32, and turned stripes land as 128-byte rows, one PSRAM cache line. frame_pipe tries 48 and
+     * then 32 lines if internal RAM is short, and falls back to PSRAM, with a warning, after that. */
+    cfg.buffer_size = BSP_SCREEN_W * 64;
     cfg.flags.buff_dma = true;
     cfg.flags.buff_spiram = false;
     cfg.lvgl_port_cfg.task_stack = 65536;
@@ -911,7 +922,12 @@ extern "C" void app_main(void)
         ESP_LOGW(TAG, "Backlight not set: %s", esp_err_to_name(err));  /* the panel still runs dark */
 
     ESP_LOGI(TAG, "Tessera UI running");
-    if (xTaskCreatePinnedToCore(usb_console_task, "ad_usb_console", 24576, nullptr, 1, nullptr, 0) != pdPASS)
+    /* Above LVGL's task (4) and its drawing threads (CONFIG_LV_DRAW_THREAD_PRIO, 3), on the same core: a key press is
+     * recorded by the LVGL task, which then draws the pressed key at once. At priority 1 the deck_event waited for that
+     * whole frame to be drawn before it could go to the PC. The console mostly sleeps in its 5 ms UART reads, so it
+     * takes little from the drawing. */
+    constexpr UBaseType_t CONSOLE_TASK_PRIORITY = 5;
+    if (xTaskCreatePinnedToCore(usb_console_task, "ad_usb_console", 24576, nullptr, CONSOLE_TASK_PRIORITY, nullptr, 0) != pdPASS)
         ESP_LOGW(TAG, "USB console unavailable");
 
     while (true) {

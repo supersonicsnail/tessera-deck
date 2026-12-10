@@ -7,11 +7,20 @@
  * end of the panel's current scan, so the glass only ever shows whole frames: no tearing, and no page that appears
  * stripe by stripe.
  *
- * The two frame buffers take turns, so the back one holds the frame before last. Before the first stripe of a frame
- * is written, the areas the last frame changed are copied from the front buffer, unless this frame redraws them anyway.
+ * The two frame buffers take turns, so the back one holds the frame before last. The areas the last frame changed are
+ * copied into it from the front buffer ahead of time, a band of rows at a time, while nothing is being drawn (after a
+ * whole new screen that is the whole 2 MB, which the PPA needs tens of milliseconds for: done at the start of the next
+ * frame, as it used to be, the first tap after a page change waited for it). Whatever is still owed when a frame starts
+ * is copied then, unless the frame redraws it anyway.
  *
  * Nothing here waits for the panel unless it must: the swap is requested at the end of a frame and only the next
  * frame, which needs the old front buffer back, waits for the scan to finish (at most one refresh, 16.7 ms at 60 Hz).
+ *
+ * Frames are paced by the panel, not by LVGL's free-running 15 ms timer (a timer that drifts against the scan makes
+ * motion uneven even when every frame is fast). Right after each end of scan the LVGL task reads the touch, moves the
+ * animations to the time of that scan (LVGL's vsync mode for animations) and draws what changed, so every frame shown
+ * is one scan later than the last and its animations moved by exactly one scan's time. If the panel stops scanning, a
+ * fallback keeps the UI going at 20 Hz.
  */
 #include "frame_pipe.h"
 
@@ -36,6 +45,17 @@ static const char *TAG = "frame";
  * freezing the UI for good. */
 #define PPA_TIMEOUT_MS   100
 #define SCAN_TIMEOUT_MS  100
+/* The pacer looks for a new end of scan this often (the LVGL task's own loop adds a tick), and draws anyway after
+ * PACE_FALLBACK_MS without one. */
+#define PACE_POLL_MS      1
+#define PACE_FALLBACK_MS  50
+/* Rows of the panel copied ahead per step: 64 x 800 pixels, about 4 ms of PPA time from PSRAM (86 ns a pixel,
+ * lvgl/lvgl#9590), so a frame that becomes due waits at most that long. */
+#define SYNC_STEP_ROWS    64
+/* Internal RAM the draw buffers must leave free (the blend tiles, task stacks, drivers and every small allocation the
+ * application makes later). Taller stripes are tried first and given up for shorter ones if they would leave less. */
+#define INTERNAL_RESERVE  (128 * 1024)
+#define MIN_STRIPE_LINES  32
 
 typedef struct {
     lv_display_t *display;
@@ -55,6 +75,17 @@ typedef struct {
     int drawing_n;
     frame_pipe_stats_t stats;
     volatile bool dry_run;           /* speed tests: draw, but keep the frame buffers out of it */
+
+    /* Pacing (see the top of this file). */
+    volatile uint32_t scans;         /* ends of scan so far, counted by the interrupt */
+    volatile uint32_t scan_at_us;    /* when the last one happened, low 32 bits of the µs clock: one store, so
+                                      * pace() never reads half of an update (a 64-bit value takes two) */
+    uint32_t paced_scan;             /* the end of scan the pacer last acted on */
+    int64_t paced_at_us;
+    lv_timer_t *pacer;
+    bool frame_clock;                /* LVGL's clock reads frame_ms while the animations move */
+    uint32_t frame_ms;
+    uint32_t last_tick;              /* LVGL's clock never runs backwards */
 } pipe_t;
 
 static pipe_t s_pipe;
@@ -80,6 +111,8 @@ static IRAM_ATTR bool on_scan_done(esp_lcd_panel_handle_t panel, esp_lcd_dpi_pan
     (void)panel;
     (void)event;
     pipe_t *pipe = (pipe_t *)user;
+    pipe->scan_at_us = (uint32_t)esp_timer_get_time();
+    pipe->scans = pipe->scans + 1;
     if (!pipe->swap_pending) {
         return false;
     }
@@ -131,6 +164,30 @@ static void copy_from_front(pipe_t *pipe, const lv_area_t *area)
         return;
     }
     pipe->stats.synced_px += (uint64_t)lv_area_get_size(area);
+}
+
+/* One step of bringing the back buffer up to date ahead of time: only while the panel no longer shows it, no frame is
+ * being drawn and nothing waits to be drawn. */
+static void sync_ahead(pipe_t *pipe)
+{
+    if (pipe->dry_run || pipe->swap_pending || pipe->in_frame || pipe->changed_n == 0) {
+        return;
+    }
+    if (pipe->changed_n < 0) {
+        const lv_area_t whole = {0, 0, pipe->fb_w - 1, pipe->fb_h - 1};
+        pipe->changed[0] = whole;
+        pipe->changed_n = 1;
+    }
+    lv_area_t *owed = &pipe->changed[pipe->changed_n - 1];
+    lv_area_t step = *owed;
+    step.y2 = LV_MIN(owed->y2, owed->y1 + SYNC_STEP_ROWS - 1);
+    copy_from_front(pipe, &step);
+    pipe->stats.synced_ahead_px += (uint64_t)lv_area_get_size(&step);
+    if (step.y2 == owed->y2) {
+        --pipe->changed_n;
+    } else {
+        owed->y1 = step.y2 + 1;
+    }
 }
 
 /* The first stripe of a frame: wait until the back buffer is off the glass, then bring it up to date. */
@@ -271,6 +328,85 @@ static void wait(lv_display_t *display)
     }
 }
 
+/* ---------------------------------------------------------------------------------------------------- pacing */
+
+/* LVGL's clock, in milliseconds. While the animations move it reads the time of the end of scan they are drawn for,
+ * so each frame moves them by exactly one scan, however late the LVGL task woke up. It never runs backwards: an
+ * animation started a moment after that end of scan must not see a negative age. */
+static uint32_t tick_ms(void)
+{
+    pipe_t *pipe = &s_pipe;
+    uint32_t now = pipe->frame_clock ? pipe->frame_ms : (uint32_t)(esp_timer_get_time() / 1000);
+    if ((int32_t)(now - pipe->last_tick) < 0) {
+        now = pipe->last_tick;
+    }
+    pipe->last_tick = now;
+    return now;
+}
+
+/* An LVGL timer, so it runs in the LVGL task with LVGL locked. */
+static void pace(lv_timer_t *timer)
+{
+    (void)timer;
+    pipe_t *pipe = &s_pipe;
+    const uint32_t scans = pipe->scans;
+    const int64_t now = esp_timer_get_time();
+    const bool new_scan = scans != pipe->paced_scan;
+    lv_timer_t *refresh = lv_display_get_refr_timer(pipe->display);
+    const bool clean = !refresh || refresh->paused;  /* LVGL pauses it while nothing is invalid */
+    if (!new_scan && now - pipe->paced_at_us < PACE_FALLBACK_MS * 1000) {
+        if (clean) {
+            sync_ahead(pipe);
+        }
+        return;
+    }
+    if (new_scan && scans - pipe->paced_scan > 1 && pipe->paced_scan) {
+        pipe->stats.scans_missed += scans - pipe->paced_scan - 1;
+    }
+    if (!new_scan) {
+        ++pipe->stats.pace_fallbacks;
+    }
+    pipe->paced_scan = scans;
+    pipe->paced_at_us = now;
+
+    /* 1. The touch, read once a frame just before it is drawn (instead of on a timer of its own). */
+    for (lv_indev_t *indev = lv_indev_get_next(NULL); indev; indev = lv_indev_get_next(indev)) {
+        lv_timer_t *own = lv_indev_get_read_timer(indev);
+        if (own) {
+            lv_timer_pause(own);
+        }
+        lv_indev_read(indev);
+    }
+
+    /* 2. Animations, moved to the time of this end of scan. */
+    const int64_t scan_at = now - (uint32_t)((uint32_t)now - pipe->scan_at_us);  /* the last scan, in the past */
+    pipe->frame_ms = (uint32_t)((new_scan ? scan_at : now) / 1000);
+    pipe->frame_clock = true;
+    lv_display_send_vsync_event(pipe->display, NULL);
+    pipe->frame_clock = false;
+
+    /* 3. Draw what changed, or else use the idle time to bring the back buffer up to date. */
+    if (refresh) {
+        if (!refresh->paused) {
+            lv_display_refr_timer(refresh);
+        } else {
+            sync_ahead(pipe);
+        }
+        lv_timer_reset(refresh);  /* its own period is only a fallback: it must not fire between ends of scan */
+    }
+}
+
+static void pace_start(pipe_t *pipe, lv_display_t *display)
+{
+    lv_tick_set_cb(tick_ms);
+    lv_anim_enable_vsync_mode(true);
+    lv_timer_t *refresh = lv_display_get_refr_timer(display);
+    if (refresh) {
+        lv_timer_set_period(refresh, 1000);
+    }
+    pipe->pacer = lv_timer_create(pace, PACE_POLL_MS, NULL);
+}
+
 /* ----------------------------------------------------------------------------------------------------- start */
 
 esp_err_t frame_pipe_start(esp_lcd_panel_handle_t panel, int32_t panel_w, int32_t panel_h, lv_display_rotation_t rotation,
@@ -309,17 +445,37 @@ esp_err_t frame_pipe_start(esp_lcd_panel_handle_t panel, int32_t panel_w, int32_
     ESP_RETURN_ON_ERROR(esp_lcd_dpi_panel_register_event_callbacks(panel, &panel_callbacks, pipe), TAG,
                         "panel callback not set");
 
-    /* Landscape stripes, full width. RGB565: two bytes a pixel. */
+    /* Landscape stripes, full width. RGB565: two bytes a pixel. Taller stripes mean fewer passes over the widgets per
+     * frame (LVGL walks the whole tree for each stripe) and, drawn turned, longer rows in the frame buffer: a 64-line
+     * stripe lands as rows of 128 bytes, one PSRAM cache line, where a 32-line one writes half lines. They are tried
+     * in internal RAM from `stripe_lines` down to 32 lines, keeping INTERNAL_RESERVE free above 32; else PSRAM at 32 lines. */
     const int32_t screen_w = (rotation == LV_DISPLAY_ROTATION_90 || rotation == LV_DISPLAY_ROTATION_270) ? panel_h : panel_w;
-    const size_t buffer_bytes = (size_t)screen_w * stripe_lines * sizeof(uint16_t);
-    void *first = heap_caps_aligned_calloc(64, 1, buffer_bytes, buffer_caps);
-    void *second = heap_caps_aligned_calloc(64, 1, buffer_bytes, buffer_caps);
-    bool internal = (buffer_caps & MALLOC_CAP_SPIRAM) == 0;
-    if (!first || !second) {
-        internal = false;
+    const bool want_internal = (buffer_caps & MALLOC_CAP_SPIRAM) == 0;
+    void *first = NULL, *second = NULL;
+    bool internal = false;
+    size_t buffer_bytes = 0;
+    for (int32_t lines = (int32_t)stripe_lines; want_internal && lines > 0 && (lines == (int32_t)stripe_lines || lines >= MIN_STRIPE_LINES);
+         lines -= 16) {
+        buffer_bytes = (size_t)screen_w * lines * sizeof(uint16_t);
+        first = heap_caps_aligned_calloc(64, 1, buffer_bytes, buffer_caps);
+        second = first ? heap_caps_aligned_calloc(64, 1, buffer_bytes, buffer_caps) : NULL;
+        /* The reserve guards the taller stripes only: 32 lines in internal RAM are taken whenever they fit, as
+         * before taller stripes, since PSRAM stripes are much slower to draw. */
+        if (first && second && (lines <= MIN_STRIPE_LINES || heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >= INTERNAL_RESERVE)) {
+            stripe_lines = (uint32_t)lines;
+            internal = true;
+            break;
+        }
         heap_caps_free(first);
         heap_caps_free(second);
-        ESP_LOGW(TAG, "draw buffers not in the asked memory (caps 0x%x); using PSRAM", (unsigned)buffer_caps);
+        first = second = NULL;
+    }
+    if (!internal) {
+        if (want_internal) {
+            ESP_LOGW(TAG, "no room for draw buffers in internal RAM (caps 0x%x); using PSRAM", (unsigned)buffer_caps);
+        }
+        stripe_lines = MIN_STRIPE_LINES;
+        buffer_bytes = (size_t)screen_w * stripe_lines * sizeof(uint16_t);
         first = heap_caps_aligned_calloc(64, 1, buffer_bytes, MALLOC_CAP_SPIRAM);
         second = heap_caps_aligned_calloc(64, 1, buffer_bytes, MALLOC_CAP_SPIRAM);
         ESP_RETURN_ON_FALSE(first && second, ESP_ERR_NO_MEM, TAG, "no memory for draw buffers");
@@ -334,6 +490,7 @@ esp_err_t frame_pipe_start(esp_lcd_panel_handle_t panel, int32_t panel_w, int32_
     lv_display_set_rotation(display, rotation);
     turned_draw_start(display);
     pipe->display = display;
+    pace_start(pipe, display);
     pipe->stats.stripe_lines = stripe_lines;
     pipe->stats.draw_internal = internal;
     ESP_LOGI(TAG, "two frame buffers, %u-line stripes in %s, %s", (unsigned)stripe_lines,

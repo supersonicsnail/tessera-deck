@@ -6,10 +6,12 @@
   --accent:#58E09B;--cyan:#4DD0E1;--purple:#B388FF;--amber:#FFB74D;--red:#FF7070;
   --panel:#12191D;--mint-dark:#16372A;--orange:#FFB74D;
   --brand:linear-gradient(135deg,#58E09B,#4DD0E1 55%,#B388FF);
-  /* the width of the deck column: as wide as it fits, but never taller than the window (the deck is 1.7 times as wide
-     as it is high; 250 px is the app bar, the title, the page tabs and the line under the deck) */
-  --col:calc((100vh / var(--z,1) - 250px) * 1.7);
-  font-family:'DejaVu Sans',Verdana,'Segoe UI',system-ui,sans-serif;font-size:14px;color-scheme:dark;
+  /* the width of the deck column: as wide as it fits, but never taller than the window (the deck is the panel's
+     1120 x 706 key area, 1.586 times as wide as it is high; 250 px is the app bar, the title, the page tabs and the line
+     under the deck). The toolbar, the page tabs and the line under the deck share this one width. */
+  --col:calc((100vh / var(--z,1) - 250px) * 1.586);
+  /* Windows' own type for the app; the deck itself uses the panel's DejaVu (Verdana has the same widths) below. */
+  font-family:'Segoe UI Variable Text','Segoe UI',system-ui,sans-serif;font-size:14px;color-scheme:dark;
 }
 html body{background:var(--bg);color:var(--text);font-family:inherit}
 html body *{scrollbar-width:thin;scrollbar-color:#2a3840 transparent}
@@ -247,7 +249,7 @@ html body .toolbar{margin-bottom:10px}
 html body .deck-key.wide .key-label{left:9px;right:9px;width:auto}
 html body .deck-key.wide .key-live{text-align:center;bottom:auto;top:10px;color:var(--muted)}
 html body #new-page{margin-left:0;background:var(--card);border-radius:999px;width:32px;height:32px}
-html body .deck-key.wide .key-live{text-align:left;top:9px;left:12px;font-size:10px}
+html body .deck-key.wide .key-live{text-align:left;top:10px;left:14px;font-size:14px;font-weight:550}
 
 /* The action list: four tabs, then a few groups. */
 html body .library-tabs{display:flex;gap:3px;padding:4px;margin:10px 0 8px;background:var(--card);border:1px solid var(--line);border-radius:14px}
@@ -321,13 +323,14 @@ html body #inspector .prop-value>label>select{width:100%;max-width:100%}
 .status-bar::before{content:'';width:8px;height:8px;border-radius:50%;background:var(--amber);flex-shrink:0}
 .status-bar .outline{padding:7px 14px;font-size:13px;border-color:var(--amber)}
 body.has-status-bar #toast{bottom:76px}
-body.has-status-bar{padding-bottom:calc(52px * var(--z))}
-body.has-status-bar{padding-bottom:52px}
+/* The bar sits over the bottom of the window: the columns end above it (--sb, in the zoomed units of .shell), so the
+   rail, the key's settings and the action list never hide under it. */
+body.has-status-bar{--sb:54px}
+body.has-status-bar:has(#status-bar-detail:not([hidden])){--sb:72px}
 /* The host's raw error goes on a second, quieter line under the advice. */
 .status-bar-message{display:flex;flex-direction:column;gap:3px;min-width:0;max-width:760px}
 #status-bar-detail{color:var(--muted);font-size:11px;overflow-wrap:anywhere}
 .status-bar .quiet{padding:7px 10px;font-size:12px;text-decoration:underline}
-body.has-status-bar:has(#status-bar-detail:not([hidden])){padding-bottom:70px}
 /* The LED and connection text open the panel status. */
 .connection-button{display:flex;gap:8px;align-items:center;min-width:0;padding:0;background:transparent;color:inherit;font-size:inherit;border-radius:999px}
 .connection-button:hover #connection{text-decoration:underline}
@@ -375,12 +378,12 @@ html body .library{order:2;min-width:0;box-sizing:border-box;padding:13px 0 18px
 @media(min-width:901px){
   html,html body{height:100vh;overflow:hidden}
   /* Inside the zoomed .shell a length is zoomed too, so the window height is divided by the zoom first. */
-  html body .shell,html body .rail,html body .screens,html body #deck-view{height:calc(100vh / var(--z) - 64px);min-height:0}
+  html body .shell,html body .rail,html body .screens,html body #deck-view{height:calc(100vh / var(--z) - 64px - var(--sb,0px));min-height:0}
   html body .rail{top:0;box-sizing:border-box;padding-bottom:20px}
   html body #deck-view{display:grid;grid-template-columns:minmax(0,1fr) var(--lib);grid-template-areas:"work library" "inspector library";grid-template-rows:auto 1fr;align-items:start;overflow-x:hidden;overflow-y:auto}
   html body .workspace{grid-area:work;overflow:visible;height:auto}
   html body #inspector{grid-area:inspector;overflow:visible;height:auto}
-  html body .library{grid-area:library;position:sticky;top:0;align-self:start;height:calc(100vh / var(--z) - 64px)}
+  html body .library{grid-area:library;position:sticky;top:0;align-self:start;height:calc(100vh / var(--z) - 64px - var(--sb,0px))}
 }
 @media(min-width:1280px){
   /* The deck, the key's settings and the action list each scroll on their own. */
@@ -449,3 +452,166 @@ html body #deck-grid .deck-key.key-outlined{border:3px solid var(--key-border) !
 
 html body .context-menu [role=menuitem][hidden]{display:none}
 .auto-days{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;flex:1 1 100%}.auto-days label{display:flex;align-items:center;gap:4px}.auto-when .auto-days input{flex:none;height:auto}
+/* The deck is the key area of the 10.1" 1280 x 800 panel (1120 x 706): keys keep the panel's proportions, 147 x 165 at 7 x 4. */
+html body .device-frame{aspect-ratio:1120/706 !important;width:100% !important;max-width:none !important}
+html body .device-screen,html body .prop-preview{font-family:'DejaVu Sans',Verdana,sans-serif}
+html body .device-screen{width:1120px !important;height:706px !important}
+html body .deck-grid{width:1120px !important;height:706px !important}
+html body #deck-grid .deck-key :is(.key-symbol,.gauge-icon,.gauge-badge,.gauge-value,.empty-plus){translate:0 var(--tile-dy,0px)}
+
+/* Key settings, tidied (Windows app review, 2026-12-10). The preview has the panel key's shape; Title and Icon sit
+   beside it, every other row takes the full width (placed by class, not by position, so a widget key lines up too). */
+html body #inspector .prop-card{grid-template-columns:100px minmax(0,1fr) !important}
+html body #inspector .prop-preview{width:88px !important;height:auto !important;aspect-ratio:147/165;justify-self:center;align-self:start;grid-row:2 / span 2 !important}
+html body #inspector .prop-preview .prop-icon{width:40px;height:40px;font-size:34px;line-height:40px}
+html body #inspector .prop-row:nth-child(1),html body #inspector .prop-row:nth-child(2){grid-column:1 / -1;grid-row:auto}
+html body #inspector .prop-row.prop-row-title{grid-column:2;grid-row:2}
+html body #inspector .prop-row.prop-row-icon{grid-column:2;grid-row:3}
+html body #inspector .prop-preview:is(.span-2,.span-3){grid-column:1 / -1 !important;grid-row:2 !important;width:100% !important;flex-direction:row;gap:16px}
+html body #inspector .prop-preview.span-2{aspect-ratio:309/165;max-height:150px}
+html body #inspector .prop-preview.span-3{aspect-ratio:471/165;max-height:130px}
+html body #inspector .prop-card:has(.prop-preview:is(.span-2,.span-3)) .prop-row:is(.prop-row-title,.prop-row-icon){grid-column:1 / -1;grid-row:auto}
+html body #inspector .prop-row-icon .prop-value{flex-wrap:nowrap}
+html body #inspector .prop-row-icon .prop-value>.prop-field{flex:1 1 auto !important;min-width:0}
+html body #inspector .prop-row-icon .prop-value>button:not(.prop-field){flex:none}
+html body #inspector .prop-icon-pick{gap:8px}
+html body #inspector .prop-icon-mini{width:20px;height:20px;font-size:18px;line-height:20px;flex:none;object-fit:contain}
+/* Key colors: three columns, each a name, its swatch and a Reset link. */
+html body #inspector .prop-row-colors .prop-value{display:grid !important;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+html body #inspector .appearance-row{display:flex;flex-direction:column;align-items:flex-start;gap:4px;margin:0;min-width:0}
+html body #inspector .appearance-row .hint{font-size:13px;white-space:nowrap}
+html body #inspector .prop-value button.text-button{background:transparent !important;border:0 !important;color:var(--accent) !important;height:auto !important;min-height:0 !important;padding:0 !important;font-size:13px;width:auto}
+html body #inspector .prop-value button.text-button:hover{text-decoration:underline}
+html body #inspector .inspector-tools button{font-size:13px !important;height:32px;padding:0 12px}
+html body #inspector .prop-row-colors .prop-value>.appearance-row{height:auto !important}
+html body #inspector .appearance-row input[type=color]{height:32px !important;width:44px !important}
+html body #inspector .prop-row-icon .prop-value>button{padding:0 10px !important}
+html body #inspector .prop-row-icon .prop-value>.prop-field{overflow:hidden;white-space:nowrap}
+html body #inspector .prop-row-icon .prop-value>button{flex:1 1 0 !important;min-width:0;justify-content:center}
+/* --col again on body, where --sb is known: with the status bar showing, the deck gets that much shorter too. */
+html body{--col:calc((100vh / var(--z,1) - 250px - var(--sb,0px)) * 1.586)}
+
+/* Dialogs: one header style (topic, title, ✕), the fields scroll, and Cancel / Save stay in view however long the list. */
+html body #form-dialog[open]{display:flex;flex-direction:column;max-height:88vh;overflow:hidden}
+html body #form-dialog[open]>form{display:flex;flex-direction:column;min-height:0;flex:1 1 auto}
+html body #dialog-fields{overflow:auto;min-height:0;flex:1 1 auto;padding-right:6px}
+html body #form-dialog .dialog-buttons{flex:none;margin-top:12px;padding-top:14px;border-top:1px solid var(--line)}
+html body #form-dialog .program-header{margin-bottom:6px}
+html body #form-dialog .program-header>.outline,html body dialog .program-header>.outline{flex:none;width:34px;height:34px;padding:0;border-radius:10px}
+html body #plugins-dialog[open]{display:flex;flex-direction:column;max-height:88vh}
+html body #plugins-list{overflow:auto;min-height:0}
+html body .form-field.color-field input[type=color]{display:block;width:56px !important;height:36px;padding:3px !important;margin-top:6px;border-radius:10px;cursor:pointer}
+html body .check-option strong{font-size:14px}
+html body .check-option small{font-size:13px;line-height:1.45;color:var(--muted)}
+html body #dialog-fields .check-option{cursor:pointer}
+
+/* Getting started: one row of numbered steps and the step to do now, so the 7 x 4 deck stays in view at 1366 x 768. */
+html body .welcome-card{padding:12px 16px}
+html body .welcome-head h2{font-size:16px}
+html body .welcome-steps{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 0}
+html body .welcome-steps li{flex:1 1 auto;align-items:center;gap:8px;padding:6px 12px 6px 6px;border-radius:999px;font-size:13px;cursor:default}
+html body .welcome-steps li b{font-weight:600;white-space:nowrap}
+html body .welcome-steps li.done{opacity:.6}
+html body .welcome-now{display:flex;align-items:center;gap:14px;margin-top:10px;padding:10px 12px;border-radius:12px;background:var(--card2);color:var(--soft);font-size:13px;line-height:1.45}
+html body .welcome-now[hidden]{display:none}
+html body .welcome-now span{flex:1;min-width:0}
+html body .welcome-now .primary{flex:none;padding:8px 14px;font-size:13px}
+/* The profile name and its ▾ stay together (WebView2 sizes the select to the chosen name). */
+html body .toolbar .profile-select select{field-sizing:content}
+html body .toolbar .who,html body .toolbar .profile-select{min-width:0}
+html body .welcome-card>.welcome-head .section-label,html body .welcome-intro{display:none}
+html body .welcome-steps{flex-wrap:nowrap;margin-top:8px}
+html body .welcome-steps li{flex:0 1 auto;min-width:0;padding:5px 10px 5px 5px;font-size:12.5px}
+html body .welcome-steps li b{overflow:hidden;text-overflow:ellipsis}
+html body .welcome-mark{width:20px;height:20px;font-size:11px}
+html body .welcome-now{margin-top:8px;padding:8px 10px}
+html body .welcome-foot{margin-top:6px}
+/* the steps still to do show their number; the one to do now also its name (every step's text is in its tooltip) */
+html body .welcome-steps li:not(.active) b{display:none}
+html body .welcome-steps li:not(.active){padding:5px}
+html body .welcome-steps li.active{flex:0 1 auto}
+/* The new-page ＋ follows the last page tab instead of sitting at the far right. */
+html body .page-pill .page-tabs{flex:0 1 auto}
+/* Slot numbers only where they help: on the key under the pointer and the selected one. */
+html body #deck-grid .deck-key .slot-number{opacity:0;transition:opacity .12s;font-size:12px}
+html body #deck-grid .deck-key:is(:hover,.selected,:focus-visible) .slot-number{opacity:1}
+/* Plugins: one card per plugin, its switch on top (no card inside a card). */
+html body #plugins-list .plugin-row{padding:12px 14px}
+html body #plugins-list .plugin-row>.check-option:first-child{border:0;background:transparent;padding:0;margin:0 0 4px !important}
+/* Two time fields (Quiet hours From / To) sit side by side. */
+html body #dialog-fields{display:flex;flex-wrap:wrap;column-gap:12px;align-content:flex-start}
+html body #dialog-fields>*{flex:1 1 100%;min-width:0}
+html body #dialog-fields>.form-field:has(input[type=time]){flex:1 1 calc(50% - 6px)}
+html body .page-pill{justify-content:flex-start}
+/* Menus: the item's name reads first, its note under it in a quieter line. */
+html body .more-menu [role=menuitem]{font-size:14px;font-weight:600;color:var(--text);line-height:1.35}
+html body .more-menu [role=menuitem] small{display:block;margin-top:2px;font-size:12.5px;font-weight:400;color:var(--muted)}
+html body .more-menu [role=menuitem].danger{color:var(--red)}
+
+/* Review round 2 (2026-12-10) */
+/* While Getting started shows, the deck gets that much shorter, so all four rows stay in view; steps keep their names. */
+html body:has(#welcome:not([hidden])){--col:calc((100vh / var(--z,1) - 250px - 215px - var(--sb,0px)) * 1.586)}
+html body .welcome-steps li:not(.active) b{display:inline;max-width:14ch}
+html body .welcome-steps li:not(.active){padding:5px 10px 5px 5px}
+/* Key settings: fields wrapped in a label had a 7 px top margin, so the button under them touched the field. */
+html body #inspector .prop-value>label>input,html body #inspector .prop-value>label>select{margin-top:0}
+html body #inspector .prop-value{row-gap:8px}
+html body #inspector .prop-value>.text-button{align-self:center}
+html body #inspector .prop-row-icon .prop-value>button:not(.prop-field){flex:none !important;min-width:auto}
+html body #inspector .prop-row-icon .prop-value>.prop-field{flex:1 1 auto !important;min-width:0}
+html body #inspector .prop-preview:is(.span-2,.span-3){flex-direction:column;gap:6px}
+html body #inspector .prop-preview .prop-label{font-size:12px;font-weight:400;max-width:92%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+html body #inspector .prop-card{row-gap:14px}
+html body #inspector .prop-row-text select{flex:1 1 80px !important;min-width:0}
+html body #inspector .prop-row-text .prop-value{flex-wrap:nowrap}
+html body #inspector .prop-row-text .prop-value>button{flex:none;padding:0 10px !important}
+/* Templates: keys with their icons, the name above its description, and the dialog fits the window. */
+html body .gallery-key{flex-direction:column;align-items:center;justify-content:flex-end;gap:4px}
+html body .gallery-key .gallery-icon{width:22px;height:22px;font-size:18px;line-height:22px;object-fit:contain;flex:none}
+html body .gallery-title{flex-direction:column;align-items:flex-start;gap:2px}
+html body #gallery-dialog[open]{max-height:88vh;display:flex;flex-direction:column}
+html body #gallery-dialog .gallery{min-height:0;flex:1 1 auto}
+html body #gallery-dialog .gallery-list{overflow:auto}
+html body #gallery-dialog .gallery-main{overflow:auto}
+/* The button row lines up with the scrolled fields above it. */
+html body #form-dialog .dialog-buttons{padding-right:6px}
+html body .empty-note{margin:12px 0;padding:12px 14px;border-radius:12px;background:var(--card2);color:var(--muted)}
+html body .welcome-steps li.active{flex:none}
+html body .welcome-steps li.active b{max-width:none;overflow:visible}
+html body .welcome-steps li:not(.active){min-width:44px}
+/* Panel status: three buttons (log, firmware, the fix) fit side by side. */
+html body #panel-status{width:min(580px,94vw)}
+html body #panel-status .dialog-buttons{flex-wrap:wrap;justify-content:flex-end}
+
+/* Review round 3 (2026-12-10) */
+/* Key settings: one rhythm. A row's name sits close to its field; rows stand clearly apart. */
+html body #inspector .prop-card{row-gap:18px}
+html body #inspector .prop-row{row-gap:6px}
+html body #inspector .prop-row-colors .prop-value{justify-content:flex-start;gap:16px}
+html body #inspector .appearance-row input[type=color]{width:52px !important;height:36px !important}
+html body #inspector .prop-value>.steps-button{flex:none;padding:0 14px !important}
+html body #inspector .inspector-note{font-size:12.5px;margin-top:4px}
+/* Getting started: the two shortcuts under the steps read as buttons. */
+html body .welcome-foot{display:flex;gap:8px;margin-top:10px}
+html body .welcome-foot .text-button{padding:6px 12px !important;border:1px solid var(--line2);border-radius:999px;font-size:12.5px;color:var(--soft);background:var(--card2)}
+html body .welcome-foot .text-button:hover{color:var(--text);border-color:var(--accent)}
+
+/* Review round 4 (2026-12-10) */
+/* Checkboxes in the app's own look, not the grey system box. */
+html body input[type=checkbox]{appearance:none;-webkit-appearance:none;width:18px;height:18px;margin:0;flex:none;display:inline-grid;place-content:center;border:1.5px solid var(--line2);border-radius:5px;background:var(--card);cursor:pointer;vertical-align:middle}
+html body input[type=checkbox]:hover{border-color:var(--accent)}
+html body input[type=checkbox]:checked{background:var(--accent);border-color:var(--accent)}
+html body input[type=checkbox]:checked::after{content:'';width:9px;height:5px;margin-top:-2px;border:2px solid #12251a;border-top:0;border-right:0;transform:rotate(-45deg)}
+html body .form-field input[type=checkbox]{margin:8px 0 4px}
+/* Long dialogs: a soft fade shows there is more below the fold. */
+html body #dialog-fields.more-below{mask-image:linear-gradient(to bottom,#000 calc(100% - 28px),transparent);-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 28px),transparent)}
+html body input[type=checkbox]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+html body input[type=checkbox]:disabled{opacity:.5;cursor:default}
+/* Getting started on a short window: the step to do now and the two shortcuts share one line, and the deck keeps that room. */
+@media (max-height:900px){
+  html body #welcome{display:flex;flex-wrap:wrap;align-items:center;column-gap:8px}
+  html body #welcome>*{flex:1 1 100%;min-width:0}
+  html body #welcome>.welcome-now{flex:1 1 0}
+  html body #welcome>.welcome-foot{flex:none;margin-top:10px;flex-direction:column;gap:6px}
+  html body:has(#welcome:not([hidden])){--col:calc((100vh / var(--z,1) - 250px - 215px - var(--sb,0px)) * 1.586)}
+}

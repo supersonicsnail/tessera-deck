@@ -1,8 +1,8 @@
 """Connect Claude Code to the panel: install or remove Tessera's hooks in ~/.claude/settings.json.
 
-Two independent parts, both explicit and reversible:
-  events      the state hooks (working, waiting for you, idle) that feed the agents screen
-  permission  the PermissionRequest hook that lets Allow and Deny on the panel answer Claude's questions
+  events      the state hooks (working, waiting for you, idle) that set $(var:claude) for keys
+  permission  only ever removed: the panel no longer answers Claude's permission questions (the T3 screen took
+              over the agents screen), so an old PermissionRequest hook of Tessera's is taken out and never added
 
 Only entries whose command runs deckctl.py are ever added or removed. Everything else in the file is left as it is,
 a backup is written before every change, and a file Tessera cannot read as JSON is never touched.
@@ -17,7 +17,6 @@ import time
 from pathlib import Path
 
 import adapters
-import permission
 
 MARKER = 'deckctl.py'
 EVENTS = adapters.CLAUDE_EVENTS
@@ -65,6 +64,8 @@ def update(events: bool, allow: bool, python: Path, deckctl: Path, home: Path | 
     that copy is still in use."""
     if type(events) is not bool or type(allow) is not bool:
         raise ValueError('Choose on or off for each part.')
+    if allow:
+        raise ValueError('The panel no longer answers permission questions: T3 Code agents are answered on its T3 screen.')
     path = settings_path(home)
     original = _read(path)
     document = copy.deepcopy(original)
@@ -81,12 +82,7 @@ def update(events: bool, allow: bool, python: Path, deckctl: Path, home: Path | 
                     continue
             kept.append(entry)
         if present:
-            if event == 'PermissionRequest':
-                entry = {'matcher': '', 'hooks': [{'type': 'command', 'timeout': permission.WAIT_SECONDS + 5,
-                                                   'command': command.removesuffix('adapter claude') + 'permission'}]}
-            else:
-                entry = adapters.claude_hooks(command)['hooks'][event][0]
-            kept.append(entry)
+            kept.append(adapters.claude_hooks(command)['hooks'][event][0])
         if kept:
             hooks[event] = kept
         else:

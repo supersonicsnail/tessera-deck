@@ -14,9 +14,10 @@ WIDGETS = {
     'ram': ('Memory', 'lc:e445', 2),
     'network': ('Network', 'lc:e046', 2),
     'volume': ('Volume', 'lc:e1ab', 2),
-    'agents': ('AI agents', 'lc:e1bb', 3),
+    't3': ('T3 Code', 'lc:e1bb', 3),  # was 'agents' before the T3 screen: see OLD_WIDGETS
     'calendar': ('Next meeting', 'lc:e304', 3),  # filled by calendar_feed from the address in Program settings
 }
+OLD_WIDGETS = {'agents': 't3'}  # a key saved with the old AI agents widget shows T3 Code
 
 
 def _percent(value) -> int:
@@ -48,7 +49,7 @@ def clock_text(now: datetime, twelve: bool = False) -> str:
     return f'{now.hour % 12 or 12}:{now.minute:02d} {"AM" if now.hour < 12 else "PM"}'
 
 
-def content(kind: str, now: datetime, raw: dict, audio: dict, agents: dict, twelve: bool = False) -> dict:
+def content(kind: str, now: datetime, raw: dict, audio: dict, t3: dict, twelve: bool = False) -> dict:
     """The fields a wide key gets for this widget; an unknown kind gives nothing."""
     if kind == 'clock':
         day = (now.hour * 3600 + now.minute * 60 + now.second) / 864
@@ -72,12 +73,15 @@ def content(kind: str, now: datetime, raw: dict, audio: dict, agents: dict, twel
             return {'label': 'Volume', 'sub': 'No sound device'}
         return {'label': 'Muted' if audio.get('speaker_muted') else f'{level}%',
                 'sub': 'Volume · mic off' if audio.get('mic_muted') else 'Volume · mic on', 'progress': _percent(level)}
-    if kind == 'agents':
-        waiting = [name for name, state in agents.items() if state == 'waiting']
-        working = [name for name, state in agents.items() if state == 'working']
+    if kind == 't3':  # t3: T3Service.state, the lanes the panel's T3 screen shows
+        lanes = t3.get('lanes') or []
+        waiting = [lane.get('n', '') for lane in lanes if lane.get('s') == 'w']
+        working = [lane.get('n', '') for lane in lanes if lane.get('s') == 'r']
+        if t3.get('problem') and not lanes:
+            return {'label': 'T3 Code', 'sub': str(t3['problem'])[:40]}
         if waiting:
             return {'label': f'{len(waiting)} waiting for you', 'sub': ', '.join(waiting)[:40]}
         if working:
             return {'label': f'{len(working)} working', 'sub': ', '.join(working)[:40]}
-        return {'label': 'Agents idle', 'sub': 'Nothing is running'}
+        return {'label': 'T3 idle', 'sub': 'No thread is running'}
     return {}

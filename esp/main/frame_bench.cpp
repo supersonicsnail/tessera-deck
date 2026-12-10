@@ -79,7 +79,10 @@ void settle()
 std::string frame_bench_run()
 {
     cJSON *report = cJSON_CreateObject();
-    cJSON_AddNumberToObject(report, "budgetMs", 1000.0 / 60);
+    /* One scan of the panel: the time a frame may take for a locked frame rate. */
+    const float hz = bsp_display_refresh_hz();
+    cJSON_AddNumberToObject(report, "budgetMs", 1000.0 / (hz > 0 ? hz : 60));
+    cJSON_AddNumberToObject(report, "refreshHz", hz);
     const bool turned = bsp_display_draws_turned();
     cJSON_AddBoolToObject(report, "turned", turned);
 
@@ -87,8 +90,8 @@ std::string frame_bench_run()
         const char *name;
         int view;            // rail screen, or -1 for the ambient clock
     };
-    // Not the agents screen: the UI only keeps it up while an agent asks something (it goes back to the screen before
-    // otherwise), and it is to be replaced. The status screen covers a text-heavy screen.
+    // The T3 screen is left out: without the host it shows only its empty state. The status screen covers a
+    // text-heavy screen.
     static const Scene scenes[] = {{"keys", 0}, {"mixer", 2}, {"status", 3}, {"ambient", -1}};
     cJSON *screens = cJSON_AddArrayToObject(report, "screens");
     for (const Scene &scene : scenes) {
@@ -138,7 +141,7 @@ std::string frame_bench_run()
     settle();
 
     // The PPA, DMA and CPU tests run with LVGL stopped, so nothing else uses the PPA or draws meanwhile.
-    static char memory[1024];
+    static char memory[1536];
     if (bsp_display_lock(2000)) {
         (void)bsp_display_bench_memory(memory, sizeof(memory));
         bsp_display_unlock();

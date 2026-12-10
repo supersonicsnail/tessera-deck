@@ -340,31 +340,45 @@ class PlacePageTests(unittest.TestCase):
 
 
 class ShippedPagesTests(unittest.TestCase):
-    """Default profiles and page templates are reused as they are on the larger grids (phase 0, decisions 30 and 31)."""
+    """Default profiles (laid out for the 7 x 4 panel) and page templates (6 x 3) are reused as they are on every grid
+    at least as large as their own (phase 0, decisions 30 and 31)."""
 
     def shipped_pages(self):
         for name in ('profiles.default.json', 'profiles.default.linux.json'):
             config = json.loads((ROOT / 'host' / name).read_text(encoding='utf-8'))
             for profile_name, profile in config['profiles'].items():
-                yield f'{name} {profile_name} pinned', profile.get('pinned', []), []
+                pinned_grid = grid.grid_of_pinned(profile)
+                yield f'{name} {profile_name} pinned', profile.get('pinned', []), pinned_grid, [], pinned_grid
                 for page_name, page in profile['pages'].items():
-                    yield f'{name} {profile_name}/{page_name}', page, profile.get('pinned', [])
+                    yield (f'{name} {profile_name}/{page_name}', page, grid.grid_of_page(profile, page_name),
+                           profile.get('pinned', []), pinned_grid)
         catalog = json.loads((ROOT / 'host/action_packs.json').read_text(encoding='utf-8'))
         for template in catalog['page_templates']:
-            yield f'template {template["name"]}', template['page'], []
+            yield f'template {template["name"]}', template['page'], grid.DEFAULT, [], grid.DEFAULT
 
     def test_the_shipped_pages_show_whole_and_unmoved_on_every_larger_grid(self):
         pages = list(self.shipped_pages())
         self.assertGreater(len(pages), 10)
-        for name, page, pinned in pages:
+        for name, page, own, pinned, pinned_grid in pages:
             for panel in GRIDS:
-                placed = grid.place_page(page, grid.DEFAULT, pinned, grid.DEFAULT, panel)
-                today = grid.place_page(page, grid.DEFAULT, pinned, grid.DEFAULT, grid.DEFAULT)
+                if panel.cols < own.cols or panel.rows < own.rows:
+                    continue
+                placed = grid.place_page(page, own, pinned, pinned_grid, panel)
+                today = grid.place_page(page, own, pinned, pinned_grid, own)
                 self.assertEqual(placed.hidden, today.hidden, f'{name} on {panel}')
                 for b in today.buttons:
-                    moved = grid.slot_at(*grid.cell(b['id'], grid.DEFAULT), panel)
+                    moved = grid.slot_at(*grid.cell(b['id'], own), panel)
                     self.assertIn(dict(b, id=moved), placed.buttons, f'{name} on {panel}')
 
+    def test_the_default_profiles_are_laid_out_for_the_seven_by_four_panel(self):
+        for name in ('profiles.default.json', 'profiles.default.linux.json'):
+            config = json.loads((ROOT / 'host' / name).read_text(encoding='utf-8'))
+            for profile_name, profile in config['profiles'].items():
+                self.assertEqual(grid.grid_of_pinned(profile), grid.PANEL_DEFAULT, f'{name} {profile_name}')
+                for page_name in profile['pages']:
+                    self.assertEqual(grid.grid_of_page(profile, page_name), grid.PANEL_DEFAULT, f'{name} {profile_name}/{page_name}')
+                    self.assertFalse(grid.place_profile_page(profile, page_name, grid.PANEL_DEFAULT).hidden,
+                                     f'{name} {profile_name}/{page_name}')
 
 if __name__ == '__main__':
     unittest.main()

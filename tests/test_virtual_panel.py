@@ -145,8 +145,24 @@ class BringUp(PanelCase):
     def test_display_timing_and_link_budget(self):
         dsi = self.panel.state()['dsi']
         self.assertEqual((dsi['lanes'], dsi['lane_mbps']), (2, 1500))
-        self.assertGreater(dsi['refresh_hz'], 55)
+        # Waveshare's "60 Hz" timing really scans at 68.66 Hz; Tessera stretches the vertical blanking to 60.0 Hz.
+        self.assertAlmostEqual(dsi['refresh_hz'], 60.0, delta=0.1)
         self.assertLess(dsi['load'], 0.8, 'DSI lanes near saturation')
+
+    def test_the_console_outranks_drawing(self):
+        """The console task sends key presses to the PC. On the board it shares core 0 with LVGL's task and drawing
+        threads; below them, a press waited for the whole frame that draws the pressed key."""
+        tasks = {t['name']: t for t in self.panel.state()['tasks']}
+        lvgl = self.panel.trace('lvgl_port', boot=-1)[0]['prio']
+        self.assertGreater(tasks['ad_usb_console']['prio'], lvgl)
+        self.assertGreater(lvgl, 3, 'LVGL drawing threads run at CONFIG_LV_DRAW_THREAD_PRIO 3')
+
+    def test_draw_buffers_are_64_line_stripes(self):
+        """Two 64-line stripes (fewer passes over the widgets, 128-byte rows in the frame buffer). The virtual panel
+        does not model internal RAM, so the 48 and 32-line fallbacks only run on a board that is short of it."""
+        display = self.panel.state()['display']
+        self.assertTrue(display['double_buffer'])
+        self.assertEqual(display['draw_buffer_px'], 1280 * 64)
 
     def test_get_info(self):
         info = self.link.info()
@@ -196,6 +212,36 @@ class Touch(PanelCase):
         self.assertEqual(event['label'], 'Build')
         latency = self.panel.stats()['touch_to_frame_us']
         self.assertGreater(latency['n'], 0, 'the press was never drawn')
+
+    def test_frames_are_paced_by_the_panel(self):
+        """Frames start right after an end of scan, at most one a scan (frame_pipe.c, pacing), instead of on LVGL's
+        15 ms timer, which drifts against the scan and makes motion uneven. A pressed key pulses while the PC works."""
+        self.panel.tap_text('Build')
+        self.link.json('deck_event')
+        self.panel.stats(reset=True)
+        self.panel.sleep(800)
+        stats = self.panel.stats()
+        self.assertGreater(stats['frames'], 10, stats)
+        self.assertLessEqual(stats['frames'], stats['scans'] + 1, stats)
+        # A free-running timer would start frames anywhere in the scan (median about half a scan, ~7 ms).
+        self.assertLess(stats['start_after_scan_us']['p50'], 3000, stats)
+
+    def test_a_tap_after_a_new_screen_does_not_wait_for_a_copy(self):
+        """A new screen leaves the back frame buffer owing most of the 2 MB. frame_pipe.c copies it while the deck is
+        idle, so the next small change (a tap) only copies around its own key (on the board the whole copy costs the
+        PPA tens of milliseconds, which the first tap after a page change used to wait for)."""
+        self.link.send('AD_VIEW mixer')
+        self.panel.sleep(400)
+        self.link.send('AD_VIEW keys')
+        self.panel.sleep(600)
+        self.panel.reset_counters()
+        self.panel.tap_text('Build')
+        self.link.json('deck_event')
+        self.panel.sleep(100)
+        counters = self.panel.state()['counters']
+        self.assertGreater(counters.get('flush_pixels', 0), 0, counters)
+        key_px = (1280 // 7) * (800 // 4)
+        self.assertLess(counters.get('fb_sync_pixels_in_frame', 0), 4 * key_px, counters)
 
     def test_every_key_on_the_page_reports_its_own_label(self):
         tree = self.panel.ui_tree()
@@ -275,7 +321,7 @@ class Display(PanelCase):
         self.link.send('AD_SCREEN deck')
         self.panel.sleep(400)
         self.assertEqual(json.loads(self.panel.ui_text()['text'])['screen'], 'deck')
-        for command in ['AD_VIEW agents', 'AD_VIEW keys', f'AD_TIME {time.strftime("%Y-%m-%dT%H:%M:%S")} 0']:
+        for command in ['AD_VIEW t3', 'AD_VIEW agents', 'AD_VIEW keys', f'AD_TIME {time.strftime("%Y-%m-%dT%H:%M:%S")} 0']:
             self.link.send(command)
             self.panel.sleep(300)
         self.assertEqual(self.link.request('AD_NOTIFY info 3 Build finished', 'AD_NOTIFY '), 'AD_NOTIFY OK')
@@ -422,12 +468,14 @@ class Robustness(PanelCase):
     def test_protocol_fuzz(self):
         """Random and half-valid commands: the panel must answer get_info afterwards and never restart."""
         rng = random.Random(int(os.environ.get('FUZZ_SEED', '7')))
-        verbs = ['AD_AGENTS', 'AD_AMBIENT', 'AD_BRIGHTNESS', 'AD_CFG_BEGIN', 'AD_CFG_DATA', 'AD_CFG_END', 'AD_CONTEXT',
+        verbs = ['AD_T3', 'AD_T3_DETAIL', 'AD_T3_TEXT', 'AD_AMBIENT', 'AD_BRIGHTNESS', 'AD_CFG_BEGIN', 'AD_CFG_DATA', 'AD_CFG_END', 'AD_CONTEXT',
                  'AD_DISPLAY_DIM', 'AD_DISPLAY_WAKE', 'AD_FEEDBACK', 'AD_GRID', 'AD_IMG_BEGIN', 'AD_IMG_DATA',
                  'AD_IMG_END', 'AD_MIXER', 'AD_NOTIFY', 'AD_PANEL_LOCK', 'AD_PRESS', 'AD_RAIL', 'AD_SCREEN', 'AD_STATS',
                  'AD_TIME', 'AD_VIEW', 'AD_OTA_DATA', 'AD_OTA_END', 'AD_OTA_ABORT', 'FQ_UI_STATUS', '{"cmd":"get_info"}']
         args = ['', '0', '-1', '99999999999', 'abc', '{}', '[]', '{"buttons":[{"id":0}]}', '{"grid":"0x0"}', 'é' * 50,
-                '\x00\x01', '{' * 200, 'info 0', 'deck', 'ambient', 'agents', '7x4', '6x3', '8x4', '0 ' + 'zz' * 300,
+                '\x00\x01', '{' * 200, 'info 0', 'deck', 'ambient', 'agents', 't3', '7x4', '6x3', '8x4', '0 ' + 'zz' * 300,
+                '{"t3":[{"id":"0123abcd","n":"x","s":"w"}]}', '{"id":"0123abcd","q":[{"t":"?","o":["a","b"]}]}',
+                '{"id":"0123abcd","i":0,"n":2,"t":"half"}', '{"id":"0123abcd","i":5,"n":2,"t":"x"}',
                 json.dumps({'buttons': [{'id': i, 'label': 'k' * 40} for i in range(40)]})]
         count = int(os.environ.get('FUZZ_LINES', '400'))
         for _ in range(count):
@@ -437,6 +485,127 @@ class Robustness(PanelCase):
                 self.panel.tap(rng.randrange(1280), rng.randrange(800), hold_ms=20)
         self.panel.sleep(500)
         self.assertAlive()
+
+
+T3_LANES = json.dumps({'t3': [
+    {'id': '0000000a', 'n': 'Pick the scroll approach', 'p': 'tessera-deck', 's': 'w', 'x': '', 'at': '11:05'},
+    {'id': '0000000b', 'n': 'Port the touch driver', 'p': 'tessera-deck', 's': 'r', 'x': 'Running tests', 'at': '11:02'},
+    {'id': '0000000c', 'n': 'Nightly build', 'p': 'tessera-deck', 's': 'f', 'x': 'dram0 overflowed', 'at': '08:15'}]})
+T3_QUESTION = json.dumps({'id': '0000000a', 'n': 'Pick the scroll approach', 'p': 'tessera-deck', 's': 'w',
+                          'q': [{'h': 'Scrolling', 't': 'How should long messages scroll?', 'o': ['Snapshot', 'Label']},
+                                {'h': 'Fonts', 't': 'Which sizes?', 'o': ['24', '30', '34'], 'm': 1}],
+                          'r': ['Continue', 'Looks good, carry on', 'Stop and summarize where you are']})
+T3_LONG = '\n\n'.join(f'Paragraph {n}: ' + 'words that wrap over the card ' * 8 for n in range(30))
+
+
+def t3_text_lines(tag, text, size=600):
+    pieces = [text[i:i + size] for i in range(0, len(text), size)] or ['']
+    return ['AD_T3_TEXT ' + json.dumps({'id': tag, 'i': i, 'n': len(pieces), 't': piece}) for i, piece in enumerate(pieces)]
+
+
+@needs_panel
+class T3Screen(PanelCase):
+    """The T3 Code screen (host/t3_link.py on the host side): lanes, an opened thread, answers, scrolling."""
+
+    def setUp(self):
+        super().setUp()
+        self.link.heartbeat()
+        self.assertEqual(self.link.request('AD_T3 ' + T3_LANES, 'AD_T3 '), 'AD_T3 OK')
+
+    def view(self):
+        return json.loads(self.panel.ui_text()['text'])
+
+    def open_question(self):
+        self.link.send('AD_VIEW t3')
+        self.panel.sleep(200)
+        self.panel.tap_text('Pick the scroll approach')
+        opened = self.link.json('t3')
+        self.assertEqual(opened, {'type': 't3', 'do': 'open', 'id': '0000000a'})
+        self.assertEqual(self.link.request('AD_T3_DETAIL ' + T3_QUESTION, 'AD_T3_DETAIL '), 'AD_T3_DETAIL OK')
+        for line in t3_text_lines('0000000a', T3_LONG):
+            self.assertEqual(self.link.request(line, 'AD_T3_TEXT '), 'AD_T3_TEXT OK')
+        self.panel.sleep(300)
+
+    def test_a_waiting_thread_lights_the_rail_dot_but_never_takes_the_screen(self):
+        self.panel.sleep(300)
+        self.assertEqual(self.view()['view'], 'keys')
+
+    def test_open_answer_two_questions_and_close(self):
+        self.open_question()
+        self.assertEqual(self.view()['t3'], '0000000a')
+        self.link.heartbeat()
+        self.panel.tap_text('Label')  # question 1 of 2: one pick moves on
+        self.panel.sleep(150)
+        for pick in ('24', '34'):  # question 2 takes several, then Send answer
+            self.panel.tap_text(pick)
+            self.panel.sleep(150)
+        self.link.heartbeat()
+        self.panel.tap_text('Send answer')
+        self.assertEqual(self.link.json('t3'), {'type': 't3', 'do': 'answer', 'id': '0000000a', 'a': [1, [0, 2]]})
+        self.panel.sleep(150)
+        self.assertIsNotNone(self.panel.find('Sent') or self.panel.find('Your answers'))
+        back = next(item['box'] for item in self.panel.ui_tree()
+                    if item.get('clickable') and item['box'][0] < 200 and item['box'][3] < 80 and item['box'][0] > 104)
+        self.panel.tap((back[0] + back[2]) / 2, (back[1] + back[3]) / 2)
+        self.assertEqual(self.link.json('t3'), {'type': 't3', 'do': 'close', 'id': '0000000a'})
+        self.panel.sleep(150)
+        self.assertEqual(self.view()['t3'], '')
+        self.assertIsNotNone(self.panel.find('Port the touch driver'))
+        self.assertAlive()
+
+    def test_reply_and_stop_on_a_working_thread(self):
+        self.link.send('AD_VIEW t3')
+        self.panel.sleep(200)
+        self.panel.tap_text('Port the touch driver')
+        self.link.json('t3')
+        detail = json.loads(T3_QUESTION)
+        detail.update(id='0000000b', n='Port the touch driver', s='r')
+        del detail['q']
+        self.link.request('AD_T3_DETAIL ' + json.dumps(detail), 'AD_T3_DETAIL ')
+        self.panel.sleep(200)
+        self.link.heartbeat()
+        self.panel.tap_text('Looks good, carry on')
+        self.assertEqual(self.link.json('t3'), {'type': 't3', 'do': 'reply', 'id': '0000000b', 'r': 1})
+        self.link.request('AD_T3_DETAIL ' + json.dumps(dict(detail, n='Port the touch driver (2)')), 'AD_T3_DETAIL ')
+        self.panel.sleep(200)  # the same state and no questions: the column keeps saying it was sent
+        self.assertIsNotNone(self.panel.find('Sent'))
+
+    def test_a_locked_panel_answers_nothing(self):
+        self.open_question()
+        self.assertEqual(self.link.request('AD_PANEL_LOCK 1', 'AD_PANEL_LOCK '), 'AD_PANEL_LOCK OK 1')
+        self.link.heartbeat()
+        self.panel.tap_text('Snapshot')
+        with self.assertRaises(TimeoutError):
+            self.link.json('t3', seconds=0.5)
+
+    def test_the_message_scrolls_and_keeps_its_place_when_sent_again(self):
+        self.open_question()
+        before = self.panel.screenshot()
+        self.panel.swipe(450, 650, 450, 250, ms=300)
+        self.panel.sleep(800)
+        scrolled = self.panel.screenshot()
+        self.assertNotEqual(before.tobytes(), scrolled.tobytes(), 'the message did not move')
+        for line in t3_text_lines('0000000a', T3_LONG):  # the host sends the same words again on every poll
+            self.link.request(line, 'AD_T3_TEXT ')
+        self.panel.sleep(300)
+        self.assertEqual(scrolled.tobytes(), self.panel.screenshot().tobytes(), 'the same words moved the message')
+        self.assertAlive()
+
+    def test_text_pieces_out_of_order_or_for_another_thread_are_refused(self):
+        self.open_question()
+        first, second = t3_text_lines('0000000a', 'x' * 900)
+        self.assertEqual(self.link.request(second, 'AD_T3_TEXT '), 'AD_T3_TEXT INVALID')
+        self.assertEqual(self.link.request(first, 'AD_T3_TEXT '), 'AD_T3_TEXT OK')
+        self.assertEqual(self.link.request(second.replace('0000000a', '0000000b'), 'AD_T3_TEXT '), 'AD_T3_TEXT INVALID')
+        self.assertAlive()
+
+    def test_a_host_that_starts_again_is_told_which_thread_is_open(self):
+        self.open_question()
+        self.panel.advance(4000)  # no heartbeat: the host is gone
+        self.panel.sleep(100)
+        self.link.heartbeat()
+        self.assertEqual(self.link.json('t3'), {'type': 't3', 'do': 'open', 'id': '0000000a'})
+
 
 
 @needs_panel
@@ -469,7 +638,7 @@ class UiQuality(PanelCase):
     def test_page_flips_never_draw_on_the_buffer_being_shown(self):
         """The frame pipeline draws into the hidden frame buffer and swaps: no tearing, no refused PPA jobs."""
         self.panel.reset_counters()
-        for command in ['AD_VIEW agents', 'AD_VIEW mixer', 'AD_VIEW status', 'AD_VIEW keys', 'AD_SCREEN ambient',
+        for command in ['AD_VIEW t3', 'AD_VIEW mixer', 'AD_VIEW status', 'AD_VIEW keys', 'AD_SCREEN ambient',
                         'AD_SCREEN deck']:
             self.link.send(command)
             self.panel.sleep(250)
@@ -542,7 +711,8 @@ class DrawPath(PanelCase):
     def test_turned_stripes_match_the_ppa_on_every_screen(self):
         self.assertTrue(self.panel.ctl('draw_path')['turned'], 'turned drawing is not the default')
         scenes = [('keys', ['AD_SCREEN deck', 'AD_VIEW keys']), ('mixer', ['AD_VIEW mixer']),
-                  ('status', ['AD_VIEW status']), ('agents', ['AD_VIEW agents']), ('ambient', ['AD_SCREEN ambient']),
+                  ('status', ['AD_VIEW status']), ('t3', ['AD_T3 ' + T3_LANES, 'AD_VIEW t3']),
+                  ('ambient', ['AD_SCREEN ambient']),
                   ('toast', ['AD_SCREEN deck', 'AD_VIEW keys', 'AD_NOTIFY info 9 Build finished'])]
         for name, commands in scenes:
             with self.subTest(screen=name):
