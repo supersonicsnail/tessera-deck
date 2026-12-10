@@ -13,15 +13,18 @@ async def check():
         path = Path(directory) / 'profiles.json'
         config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
         config['profiles']['main']['pages']['main'][0]['icon'] = 'lc:e064'
+        # Free the last slot of the full 7 x 4 home page so the editor can add a key there.
+        config['profiles']['main']['pages']['main'] = [
+            button for button in config['profiles']['main']['pages']['main'] if button['id'] != 27]
         config['profiles']['main']['pinned'] = [
-            {'id': 17, 'label': 'Pinned button', 'icon': 'home', 'color': '#35D07F', 'actions': []}]
+            {'id': 28, 'label': 'Pinned button', 'icon': 'home', 'color': '#35D07F', 'actions': []}]
         path.write_text(json.dumps(config), encoding='utf-8')
         app = TesseraApp(controller=Mock(), profile_path=path)
         async with app.run_test(size=(140, 48)) as pilot:
             await pilot.pause(.3)
             assert app.query_one('#pages', TabbedContent).active == 'deck-editor'
-            assert '◆' in str(app.query_one('#deck-slot-17').label)
-            await pilot.click('#deck-slot-17')
+            assert '◆' in str(app.query_one('#deck-slot-28').label)
+            await pilot.click('#deck-slot-28')
             await pilot.pause(.1)
             app.screen.query_one('#button-label', Input).value = 'Pinned changed'
             await pilot.click('#button-save')
@@ -53,12 +56,12 @@ async def check():
             await pilot.press('escape')
             await pilot.pause(.1)
             assert path.read_bytes() == accepted
-            await pilot.click('#deck-slot-18')
+            await pilot.click('#deck-slot-27')
             await pilot.pause(.1)
             app.screen.query_one('#button-label', Input).value = 'Last slot'
             await pilot.click('#button-save')
             await pilot.pause(.1)
-            assert json.loads(path.read_text(encoding='utf-8'))['profiles']['main']['pages']['main'][-1]['id'] == 18
+            assert json.loads(path.read_text(encoding='utf-8'))['profiles']['main']['pages']['main'][-1]['id'] == 27
             await pilot.click('#page-add')
             await pilot.pause(.1)
             app.screen.query_one('#field-name', Input).value = 'Test page'
@@ -101,4 +104,4 @@ async def check():
             await pilot.pause(.2)
             assert app.query_one('#deck-slot-18')
             await pilot.press('q')
-    print('Terminal check passed: navigation, edit, multi actions, cancel, slot 18, empty pages, rename, delete and narrow layout. No USB or actions executed.')
+    print('Terminal check passed: navigation, edit, multi actions, cancel, slot 27, empty pages, rename, delete and narrow layout. No USB or actions executed.')
