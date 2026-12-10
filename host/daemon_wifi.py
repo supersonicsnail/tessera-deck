@@ -8,9 +8,14 @@ import socket
 import threading
 from pathlib import Path
 
-import panel_link
 
 ANSWER_SECONDS = 5
+
+
+def _link():
+    """panel_link, imported when Wi-Fi is first used: it needs the cryptography package, the rest of the host doesn't."""
+    import panel_link
+    return panel_link
 PANEL_NAME_MAX = 24
 
 
@@ -25,8 +30,15 @@ class WifiMixin:
 
     wifi_lock = threading.Lock()  # one exchange at a time: the answers queue has one reader
 
-    def link_settings(self) -> panel_link.LinkSettings:
-        return panel_link.LinkSettings(Path(self.args.profiles).parent)
+    def link_settings(self):
+        return _link().LinkSettings(Path(self.args.profiles).parent)
+
+    def wifi_paired(self) -> bool:
+        """Whether this computer has a key for the panel; False without the cryptography package."""
+        try:
+            return self.link_settings().paired()
+        except ImportError:
+            return False
 
     def on_wifi_link(self) -> bool:
         return str(getattr(self, 'port', '') or '').startswith('wifi:')
@@ -112,7 +124,7 @@ class WifiMixin:
 
     def wifi_add_server(self, name: str = 'Zima server') -> dict:
         """A key for the Zima server's T3 bridge (role server). Returns the setup string to paste into its container."""
-        device_id, key = panel_link.noise_link.new_device_id(), panel_link.noise_link.new_key()
+        device_id, key = _link().noise_link.new_device_id(), _link().noise_link.new_key()
         pair = {'id': device_id.hex(), 'name': name[:PANEL_NAME_MAX], 'role': 'server', 'key': key.hex()}
         with self.wifi_lock:
             answer = self.wifi_ask('AD_LINK_PAIR ' + json.dumps(pair), 'AD_LINK_PAIR')
@@ -152,4 +164,4 @@ class WifiMixin:
 
     def open_wifi(self):
         """(panel, 'wifi:<address>') when this computer is paired and the panel answers on the network."""
-        return panel_link.open_wifi(Path(self.args.profiles).parent, self.log)
+        return _link().open_wifi(Path(self.args.profiles).parent, self.log)

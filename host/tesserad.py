@@ -1187,7 +1187,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
         try:
             return self.open_usb()
         except OSError as usb:
-            if pinned_port(self.device_state_path.parent) or self.args.port or not self.link_settings().paired():
+            if pinned_port(self.device_state_path.parent) or self.args.port or not self.wifi_paired():
                 raise
             try:
                 return self.open_wifi()
