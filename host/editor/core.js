@@ -542,6 +542,19 @@ async function mergeFromDisk() {
   for(const key of taken)merged[key]=theirs[key];
   config=merged;savedBase=clone(disk.config);revision=disk.revision;renderAll();return true;
 }
+/* The server merged this save with a tray change (brightness, notifications) made while it was being written: the
+   file holds the tray's value now. Take it wherever the editor has not changed that value since sending, in the undo
+   steps too, or the next save (which the server no longer needs to merge) would send the old value back. */
+function adoptTray(sent,saved) {
+  const fields=[[c=>c?.display?.brightness,(c,v)=>{if(v===undefined){if(c.display)delete c.display.brightness;}else c.display={...(c.display||{}),brightness:v};}],
+    [c=>c?.notifications,(c,v)=>{if(v===undefined)delete c.notifications;else c.notifications=v;}]];
+  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+  for(const [get,put] of fields){
+    const before=get(sent),after=get(saved);
+    if(same(before,after))continue;
+    for(const target of [config,...history,...future])if(target&&same(get(target),before))put(target,clone(after));
+  }
+}
 async function save() {
   clearTimeout(saveTimer);
   // A save refused because the file changed elsewhere merges and sends again by itself: a second caller that got
@@ -552,7 +565,7 @@ async function save() {
   saving=true;const sentVersion=version;
   try {
     const sent=savable(toStored(config));saveInFlight=api('config',{config:sent,revision});
-    const result=await saveInFlight;revision=result.revision;savedBase=sent;if(configError){configError='';renderStatusBar();}  // the file is whole again
+    const result=await saveInFlight;revision=result.revision;savedBase=result.config?clone(result.config):sent;if(result.config)adoptTray(sent,result.config);if(configError){configError='';renderStatusBar();}  // the file is whole again
     if(version===sentVersion){dirty=false;const same=dashboard.device?.profile===profile&&dashboard.device?.page===page;
       const onPanel=same&&dashboard.device?.connected;
       setSaveState(onPanel?'✓ On the panel':'✓ Saved on the PC',dashboard.device?.connected?(same?'This page is up to date on the panel.':(dashboard.device.profile?`The panel shows ${dashboard.device.profile} / ${dashboard.device.page}.`:'Waiting for the panel to report which page it shows.')):'Connect the panel and start the host to synchronize.');

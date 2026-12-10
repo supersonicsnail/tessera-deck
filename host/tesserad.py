@@ -1303,6 +1303,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
             if self.plugins is not None:
                 self.plugins.stop_all()
             self.api.stop()
+            self.t3.stop(wait=2)
             self.pc.stop()
             self.live.flush()
             self.publish_runtime(False, 'The host has stopped', force=True)

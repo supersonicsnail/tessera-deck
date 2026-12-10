@@ -246,6 +246,9 @@ static void end_frame(pipe_t *pipe)
         bottom = pipe->fb_h;
     }
     esp_lcd_panel_draw_bitmap(pipe->panel, 0, top, pipe->fb_w, bottom, pipe->fb[pipe->back]);
+    /* No swap is pending here, so a signal still in the semaphore is stale: an end of scan that raced a timed-out wait in
+     * begin_frame. Left in, it would let the next begin_frame draw into the buffer still on the glass (a torn frame). */
+    xSemaphoreTake(pipe->scan_done, 0);
     /* Set after the call: an end of scan between the two then costs one extra refresh of waiting, never a torn frame. */
     pipe->swap_pending = true;
 

@@ -46,6 +46,24 @@ class ServiceTest(unittest.TestCase):
         self.assertNotIn('secret-token', json.dumps(saved))
         self.assertTrue(self.service.signed_in())
 
+    def test_a_cancelled_sign_in_cannot_finish(self):
+        self.service.set_url('http://zima:3773')
+        self.service.pending_login = {'base': 'http://zima:3773', 'started': time.time()}
+        self.service.cancel_login()
+        self.assertFalse(self.service.login_waiting())
+        with self.assertRaises(t3_link.T3AuthError):
+            self.service.finish_login('http://127.0.0.1/cb?code=x&state=y')
+
+    def test_stop_ends_the_thread(self):
+        self.service.start()
+        self.service.stop(wait=5)
+        self.assertFalse(self.service.thread.is_alive())
+
+    def test_without_notify_a_waiting_thread_is_only_shown(self):
+        quiet = t3_service.T3Service(self.folder, log=lambda text: None)
+        quiet._note({'t3': [{'id': 'a', 's': 'w', 'n': 'Port'}]})
+        self.assertEqual(quiet.state['waiting'], 1)
+
     def test_an_old_approval_page_does_not_sign_in(self):
         self.service.pending_login = {'base': 'http://zima:3773', 'started': time.time() - t3_service.LOGIN_SECONDS - 1}
         with self.assertRaises(t3_link.T3AuthError):

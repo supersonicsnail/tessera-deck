@@ -2,16 +2,20 @@
 import argparse
 import json
 from pathlib import Path
+import sys
 import time
 
 import serial
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'host'))
+from host_runtime import port_baud  # noqa: E402 - the speed the host itself uses for this port
 
 
 class Panel:
-    def __init__(self, port):
-        self.ser = serial.Serial(port=port, baudrate=115200, timeout=.05, write_timeout=2,
+    def __init__(self, port, baud=None):
+        # 921600 behind the board's CH343 USB-UART bridge, as the firmware's console runs; the P4's own USB ignores it.
+        self.ser = serial.Serial(port=port, baudrate=baud or port_baud(port), timeout=.05, write_timeout=2,
                                  dsrdtr=False, rtscts=False)
         self.ser.dtr = self.ser.rts = False
         self.buffer = bytearray()
@@ -77,8 +81,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', default='COM4')
     parser.add_argument('--soak-seconds', type=int, default=20)
+    parser.add_argument('--baud', type=int, default=None, help='the port speed (default: what the host picks for this port)')
     args = parser.parse_args()
-    panel = Panel(args.port)
+    panel = Panel(args.port, args.baud)
     # profiles.json exists only after the host has run once; a fresh clone has the defaults.
     path = ROOT / 'host/profiles.json'
     if not path.exists():

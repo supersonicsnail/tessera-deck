@@ -431,7 +431,7 @@ async function keepBackup(item) {
 async function restoreBackup(item) {
   if (!await confirmDialog('Restore this backup?', `The current configuration is replaced by the backup from ${item.saved}. The current one is kept as a backup.`, {ok: 'Restore'})) return;
   const state = await api('command/restore-backup', {name: item.name});
-  config = state.config; revision = state.revision; savedBase = clone(state.config);  // a later merge compares against the restored file
+  config = toEditing(state.config); revision = state.revision; savedBase = clone(state.config);  // edited in the panel's grid, like every load; a later merge compares against the restored file
   dirty = false; conflicted = false; configError = ''; history = []; future = [];
   renderStatusBar();
   $('#reload').hidden = true;
