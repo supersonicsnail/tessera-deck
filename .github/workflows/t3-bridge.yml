@@ -1,0 +1,101 @@
+name: T3 bridge image
+
+# Tessera's T3 bridge for a home server (docs/WIFI.md, "The Zima server"). A pull request builds both
+# architectures and checks the image starts; main publishes ghcr.io/<owner>/tessera-t3-bridge.
+on:
+  push:
+    branches: [main]
+    paths:
+      - docker/t3-bridge/**
+      - host/config_store.py
+      - host/import_review.py
+      - host/key_grid.py
+      - host/noise_link.py
+      - host/panel_link.py
+      - host/panel_serial.py
+      - host/platform_support.py
+      - host/platform_linux/__init__.py
+      - host/platform_linux/files.py
+      - host/platform_linux/labels.py
+      - host/program_name.py
+      - host/secrets_store.py
+      - host/substitution.py
+      - host/t3_link.py
+      - host/t3_service.py
+      - host/requirements.lock
+      - .github/workflows/t3-bridge.yml
+  pull_request:
+    paths:
+      - docker/t3-bridge/**
+      - host/config_store.py
+      - host/import_review.py
+      - host/key_grid.py
+      - host/noise_link.py
+      - host/panel_link.py
+      - host/panel_serial.py
+      - host/platform_support.py
+      - host/platform_linux/__init__.py
+      - host/platform_linux/files.py
+      - host/platform_linux/labels.py
+      - host/program_name.py
+      - host/secrets_store.py
+      - host/substitution.py
+      - host/t3_link.py
+      - host/t3_service.py
+      - host/requirements.lock
+      - .github/workflows/t3-bridge.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: t3-bridge-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    name: Build (amd64, arm64) and publish from main
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write  # only used on main
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/tessera-t3-bridge
+      PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Emulate arm64 and set up buildx
+        run: |
+          # QEMU for arm64 from the binfmt image (the runner's apt no longer has qemu-user-static), pinned by digest
+          docker run --privileged --rm tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install arm64
+          docker buildx create --name bridge --driver docker-container --use
+          docker buildx inspect --bootstrap
+      - name: Build both architectures
+        run: |
+          docker buildx build --platform linux/amd64,linux/arm64 -f docker/t3-bridge/Dockerfile \
+            --tag "${IMAGE,,}:ci" .
+      - name: The image starts and finds its modules (amd64 and arm64)
+        run: |
+          for arch in amd64 arm64; do
+            docker buildx build --platform "linux/$arch" -f docker/t3-bridge/Dockerfile --load --tag "bridge-$arch" .
+            docker run --rm --platform "linux/$arch" "bridge-$arch" --help
+            # with no setup the bridge says so and stops (exit 2), instead of crashing
+            status=0; docker run --rm --platform "linux/$arch" "bridge-$arch" run || status=$?
+            test "$status" = 2
+          done
+      - name: No secrets in the image
+        run: |
+          # the data folder is empty and no setup or sign-in file was baked in
+          docker run --rm --entrypoint sh bridge-amd64 -c \
+            'test -z "$(ls -A /data)" && test -z "$(find / -xdev \( -name bridge.json -o -name t3.local.json -o -name link.local.json \) -print -quit)"'
+      - name: Publish
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          image="${IMAGE,,}"
+          docker buildx build --platform linux/amd64,linux/arm64 -f docker/t3-bridge/Dockerfile \
+            --tag "$image:latest" --tag "$image:sha-${GITHUB_SHA::12}" --push .
+          echo "Published $image:latest and $image:sha-${GITHUB_SHA::12}" >> "$GITHUB_STEP_SUMMARY"

@@ -33,7 +33,7 @@ jobs:
           firmware=true
           if [ "${{ github.event_name }}" = pull_request ]; then
             files=$(git diff --name-only HEAD^1 HEAD)
-            grep -qE '^(esp/|tests/native/|tests/sim/|tests/(test_)?virtual_panel\.py$|tests/hardware_smoke\.py$|host/panel_serial\.py$|host/host_runtime\.py$|host/(panel_link|noise_link)\.py$|tests/test_wifi_link\.py$|tools/fw_check\.py$|tests/cache_bench\.py$|tools/package_firmware\.py$|vendor/|VERSION$|\.github/workflows/)' <<< "$files" || firmware=false
+            grep -qE '^(esp/|tests/native/|tests/sim/|tests/(test_)?virtual_panel\.py$|tests/hardware_smoke\.py$|host/panel_serial\.py$|host/host_runtime\.py$|host/(panel_link|noise_link|t3_service|t3_link)\.py$|tests/(test_wifi_link|test_t3_bridge|fake_t3_server)\.py$|docker/t3-bridge/|tools/fw_check\.py$|tests/cache_bench\.py$|tools/package_firmware\.py$|vendor/|VERSION$|\.github/workflows/)' <<< "$files" || firmware=false
           fi
           echo "firmware=$firmware" >> "$GITHUB_OUTPUT"
 
@@ -221,7 +221,7 @@ jobs:
           cmake -S tests/sim -B build/sim-asan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSIM_SANITIZE=ON
           cmake --build build/sim-asan --parallel
           ls -l build/sim-asan/virtual_panel
-      - name: Protocol, persistence, restarts, OTA, tearing and Wi-Fi link tests
+      - name: Protocol, persistence, restarts, OTA, tearing, Wi-Fi link and T3 bridge tests
         if: needs.changes.outputs.firmware == 'true'
         shell: bash
         env:
@@ -229,5 +229,5 @@ jobs:
         run: |
           python3 -m venv /tmp/vp
           /tmp/vp/bin/pip install --quiet pyserial==3.5 psutil==7.2.2 Pillow==13.0.0 cryptography==50.0.2  # the versions in host/requirements.lock
-          /tmp/vp/bin/python -m unittest -v tests.test_virtual_panel tests.test_wifi_link 2>&1 | tee vp.log
+          /tmp/vp/bin/python -m unittest -v tests.test_virtual_panel tests.test_wifi_link tests.test_t3_bridge 2>&1 | tee vp.log
           ! grep -q "skipped '" vp.log  # a missing panel or firmware image must fail here, not pass as skipped
