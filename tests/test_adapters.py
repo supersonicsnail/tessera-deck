@@ -3,6 +3,7 @@ import io
 import json
 from pathlib import Path
 import sys
+import threading
 import tempfile
 import types
 import unittest
@@ -102,6 +103,7 @@ class BatchRouteTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.daemon = Mock()
+        self.daemon.state_lock, self.daemon.slow_lock = threading.RLock(), threading.Lock()  # real locks: the API takes them
         self.daemon.config = {'profiles': {}}
         self.daemon.jobs.qsize.return_value = 0
         self.api = ControlServer(self.daemon, Path(self.temp.name) / 'api.json')
