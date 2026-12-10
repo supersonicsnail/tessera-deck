@@ -27,7 +27,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-HOST = Path(os.environ.get('TESSERA_HOST_DIR', Path(__file__).resolve().parents[2] / 'host'))
+# In the image the host modules sit in /app/host (TESSERA_HOST_DIR); in the repository, two folders up.
+HOST = Path(os.environ.get('TESSERA_HOST_DIR') or Path(__file__).resolve().parents[2] / 'host')
 sys.path.insert(0, str(HOST))
 
 import panel_link  # noqa: E402
