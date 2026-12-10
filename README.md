@@ -135,6 +135,7 @@ The host is the only owner of the USB port. It sends the page to the panel, rece
 | [Using Tessera](docs/USING.md) | Actions, gauges, sensors, scripts, troubleshooting |
 | [Plugins](docs/PLUGINS.md) | Write your own integration |
 | [Serial protocol](docs/PROTOCOL.md) | What the host and the panel say to each other |
+| [Wi-Fi link](docs/WIFI.md) | Plan: the panel over Wi-Fi, pairing, encryption, the Zima T3 bridge |
 | [Development](docs/DEVELOPMENT.md) | Project layout, tests and tools |
 | [Contributing](CONTRIBUTING.md) | Reporting bugs and sending changes |
 | [Security](SECURITY.md) | Imported profiles, tokens and network use |
