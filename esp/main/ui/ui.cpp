@@ -504,8 +504,8 @@ void build_keys_now() {
         for(int extra=1;extra<value.span&&value.id-1+extra<Slots&&(value.id-1)%Cols+extra<Cols;++extra)covered[value.id-1+extra]=true;}
     /* Out with what does not stay, before anything new is made. */
     for(int slot=0;slot<DECK_MAX_BUTTONS;++slot){
-        const bool keep_key=keys[slot]&&slot<Slots&&has[slot]&&shown_plain[slot]&&plain_key(next[slot])&&same_shape(shown_key[slot],next[slot]);
-        const bool keep_blank=blank[slot]&&slot<Slots&&!has[slot]&&!covered[slot];
+        const bool keep_key=slot<Slots&&keys[slot]&&has[slot]&&shown_plain[slot]&&plain_key(next[slot])&&same_shape(shown_key[slot],next[slot]);
+        const bool keep_blank=slot<Slots&&blank[slot]&&!has[slot]&&!covered[slot];
         if(!keep_key&&!keep_blank&&(keys[slot]||blank[slot]))drop_key(slot);
     }
     for(int slot=0;slot<Slots;++slot){
