@@ -393,7 +393,7 @@ class MarkupTests(unittest.TestCase):
         self.assertIn('id="delete-profile"', menu('profile-menu'))
         more = menu('more-menu')
         self.assertNotIn('shortcuts-open', more, 'the app bar has the shortcuts')
-        self.assertLess(more.index('id="welcome-open"'), more.index('id="claude-open"'))
+        self.assertLess(more.index('id="welcome-open"'), more.index('id="t3-open"'))
         self.assertIn('id="auto-open"', more, 'automatic actions run in every profile, so they sit in More')
         self.assertIn('Nothing runs in the editor. Keys run only when you press them on the panel.', html)
 

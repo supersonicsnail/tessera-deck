@@ -9,17 +9,20 @@ goes into profiles.json, so exporting or sharing a profile can't leak it.
 from __future__ import annotations
 
 import json
-import os
 import queue
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 
+import config_store
 import secrets_store
 import t3_link
+from platform_support import load
 
 FILE_NAME = 't3.local.json'
 TICK_SECONDS = 0.5
+RETRY_SECONDS = 30
 LOGIN_SECONDS = 600  # an approval page left open longer than this has to be started again
 
 
@@ -37,6 +40,8 @@ class T3Service:
         self.pending_login: dict | None = None
         self.state = {'connected': False, 'waiting': 0, 'working': 0, 'problem': '', 'lanes': []}
         self.waiting_seen: set[str] = set()
+        self.retry_at = 0.0  # when a missing set-up or sign-in is looked for again (a keyring read on Linux)
+        self.seen_file = self._stamp()  # the editor signs in from its own process: a changed file is read again
 
     # --- settings --------------------------------------------------------------------------------------------------
 
@@ -48,21 +53,27 @@ class T3Service:
             return {}
 
     def _save(self, data: dict) -> None:
-        temp = self.path.with_suffix('.tmp')
-        temp.write_text(json.dumps(data), 'utf-8')
+        # In one step, so the host never reads half a file, and private to this account (an ACL on Windows).
+        config_store.write_atomic(self.path, json.dumps(data).encode('utf-8'))
         try:
-            os.chmod(temp, 0o600)
+            load('files').make_private(self.path)
         except OSError:
-            pass
-        os.replace(temp, self.path)
+            pass  # a file system without permissions; the token itself is sealed anyway
+        self.seen_file = self._stamp()
+
+    def _stamp(self):
+        try:
+            info = self.path.stat()
+            return info.st_mtime_ns, info.st_size
+        except OSError:
+            return None
 
     def url(self) -> str:
         return str(self.settings().get('url') or '').rstrip('/')
 
     def set_url(self, url: str) -> None:
-        url = url.strip().rstrip('/')
-        if url and not url.startswith(('http://', 'https://')):
-            url = 'http://' + url
+        url = clean_url(url)
+        self.pending_login = None  # an approval started for another address can't finish here
         data = self.settings()
         if url != data.get('url'):
             data = {'url': url}  # another server: the old sign-in belongs to the old one
@@ -75,6 +86,8 @@ class T3Service:
         return bool(data.get('token')) and not (isinstance(expires, (int, float)) and expires < time.time())
 
     def sign_out(self) -> None:
+        self.pending_login = None
+        self._forget(self.settings().get('token'))
         self._save({'url': self.url()})
         self._reset()
 
@@ -93,18 +106,32 @@ class T3Service:
             raise t3_link.T3AuthError('The sign-in took too long; start it again')
         token = t3_link.finish_login(pending, redirected_to)
         self.pending_login = None
-        self._save({'url': pending['base'], 'token': secrets_store.protect(token['token']),
-                    'expires_at': token['expires_at']})
+        try:
+            sealed = secrets_store.protect(token['token'])
+        except OSError as error:  # Linux without a running keyring: nothing is stored in plain text
+            raise t3_link.T3Error(f'The sign-in could not be stored safely: {error}') from None
+        self._forget(self.settings().get('token'))
+        self._save({'url': pending['base'], 'token': sealed, 'expires_at': token['expires_at']})
         self._reset()
         self.log('T3 Code: signed in')
+
+    @staticmethod
+    def _forget(sealed) -> None:
+        """Take an old token out of the Linux keyring (a DPAPI token lives only in the file)."""
+        if isinstance(sealed, str) and sealed.startswith(secrets_store.KEYRING_PREFIX) and sealed.endswith(secrets_store.SUFFIX):
+            forget = getattr(load('secrets'), 'forget', None)
+            if forget:
+                forget(sealed[len(secrets_store.KEYRING_PREFIX):-len(secrets_store.SUFFIX)])
 
     # --- running ----------------------------------------------------------------------------------------------------
 
     def _reset(self) -> None:
         with self.lock:
             self.link = None
+            self.retry_at = 0.0
         self.told = False
-        self.state.update(connected=False, problem='')
+        self.state.update(connected=False, problem='', lanes=[], waiting=0, working=0)
+        self.waiting_seen = set()
 
     def _make_link(self) -> t3_link.T3Link | None:
         data = self.settings()
@@ -179,9 +206,15 @@ class T3Service:
                 message = self.jobs.get(timeout=TICK_SECONDS)
             except queue.Empty:
                 message = None
+            stamp = self._stamp()
+            if stamp != self.seen_file:  # signed in, out or to another address from the editor
+                self.seen_file = stamp
+                self._reset()
             with self.lock:
-                if self.link is None:
+                if self.link is None and time.monotonic() >= self.retry_at:
                     self.link = self._make_link()
+                    if self.link is None:  # not set up or signed in: the file change above starts it again at once
+                        self.retry_at = time.monotonic() + RETRY_SECONDS
                 link = self.link
             if link is None:
                 # Not set up or not signed in: tell a newly attached panel at once (its screen would otherwise say
@@ -203,3 +236,23 @@ class T3Service:
             except Exception as error:  # noqa: BLE001 - this thread must outlive any surprise from the network
                 self.log(f'T3 Code: {error!r}')
                 time.sleep(2)
+
+
+def clean_url(url: str) -> str:
+    """The T3 Code address as typed ("zima:3773/") made whole ("http://zima:3773"); '' clears it. Anything that is not
+    a plain web address of a server is refused."""
+    url = str(url or '').strip().rstrip('/')
+    if not url:
+        return ''
+    if len(url) > 300 or any(ord(char) < 33 or ord(char) == 127 for char in url):
+        raise ValueError('Enter the T3 Code address, for example http://zima:3773')
+    if '://' not in url:
+        url = 'http://' + url
+    try:
+        parts = urllib.parse.urlsplit(url)
+        parts.port  # noqa: B018 - raises on a port that is not a number
+    except ValueError:
+        raise ValueError('Enter the T3 Code address, for example http://zima:3773') from None
+    if parts.scheme not in ('http', 'https') or not parts.hostname or '@' in parts.netloc or parts.query or parts.fragment:
+        raise ValueError('Enter the T3 Code address, for example http://zima:3773')
+    return url

@@ -32,11 +32,13 @@ The host and the panel talk over UART0 of the ESP32-P4 at 921600 baud, through t
 | `AD_SCREEN deck` or `AD_SCREEN ambient` | `{"type":"screen","queued":true}` | Shows the keys or the ambient clock (protocol 3). |
 | `AD_AMBIENT <text>` | `AD_AMBIENT OK` | The line under the ambient clock, for example the weather (protocol 3). |
 | `AD_NOTIFY <info\|ok\|warn\|error> <1-30> <text>` | `AD_NOTIFY OK` or `INVALID` | A short message in a banner over whatever screen is open, for that many seconds. A tap on the banner closes it, a new message replaces it, and one that arrives during the boot screen waits for it to end. The text is shortened to two lines. Sent only to a panel with `"notify":1`; without it the host shows a Windows notification. |
-| `AD_AGENTS {"agents":[…]}` | `AD_AGENTS OK` or `INVALID` | The agents screen, up to 3 lanes (protocol 4). |
+| `AD_T3 {"t3":[…]}` | `AD_T3 OK` or `INVALID` | The T3 screen: your T3 Code threads, up to `t3Max` (6) lanes. Sent only to a panel with `t3Max`. See [T3 screen](#t3-screen). |
+| `AD_T3_DETAIL {…}` | `AD_T3_DETAIL OK` or `INVALID` | The thread the panel has open: its question(s) and the quick replies. |
+| `AD_T3_TEXT {"id":"…","i":N,"n":N,"t":"…"}` | `AD_T3_TEXT OK` or `INVALID` | Piece `i` of `n` of the open thread's latest message. |
 | `AD_MIXER {"faders":[…]}` | `AD_MIXER OK` or `INVALID` | The mixer screen, up to 5 faders (protocol 4). |
 | `AD_STATS {"stats":[…]}` | `AD_STATS OK` or `INVALID` | The status screen, up to `statsMax` readings, 8 when the panel does not send it (protocol 4). |
 | `AD_RAIL {"rail":[…]}` | `AD_RAIL OK` or `INVALID` | The rail's buttons, at most 7 (protocol 4). |
-| `AD_VIEW keys`, `agents`, `mixer` or `status` | `AD_VIEW OK` or `INVALID` | Brings one screen forward, for example for a permission question (protocol 4). |
+| `AD_VIEW keys`, `t3`, `mixer` or `status` | `AD_VIEW OK` or `INVALID` | Brings one screen forward (protocol 4). |
 | `AD_OTA_BEGIN <bytes> <sha256>`, `AD_OTA_DATA <offset> <hex>`, `AD_OTA_END`, `AD_OTA_ABORT` | see [Firmware update](#firmware-update) | Updates the firmware over USB. |
 | `AD_PRESS <id>` | `AD_PRESS OK` or `UNKNOWN` | A synthetic key press. Only `tests/hardware_smoke.py` uses it. |
 | `FQ_UI_STATUS` | `FQ_UI_STATUS {"screen":N,"labels":"…"}` | A debug dump of the visible text. The host never sends it. |
@@ -70,10 +72,10 @@ Each list is a JSON object with one array. Text fields are shortened to fit; ids
 
 | Message | Array entries |
 |---|---|
-| `AD_AGENTS` | `id`, `name` (needed), `state` (`idle`, `working` or `waiting`), `text`, `sub`, `q` (`1` when the lane asks a question), `at` (`HH:MM` the agent started working or waiting; older firmware ignores it). |
+| `AD_T3` | `id` (a short handle of the thread), `n` (title), `p` (project), `s` (`w` waiting for you, `r` working, `d` done, `f` failed, `s` stopped, `i` idle), `x` (its latest line of work), `at` (`HH:MM`). Beside the array, `e` is a problem to show instead (for example *Sign in to T3 Code*) and `auth` is `1` when signing in in the editor fixes it. |
 | `AD_MIXER` | `id` (the host's audio target: `speaker`, `mic`, `app:NAME` or, for a device paired with KDE Connect, `remote:` and ten characters of the hash of its id), `name`, `level` (0-100), `muted`, `mic`, `color`. |
 | `AD_STATS` | `name`, `value`, `unit`, `p` (0-100), `color`, `warn`. A missing `p` is 0 and a missing `warn` is false, so the host sends `warn` only when it is true. |
-| `AD_RAIL` | `k` is `keys`, `agents`, `mixer`, `status`, `page` or `act`. A `page` entry also needs `p` (profile) and `g` (page) and may carry `i` (icon). An `act` entry (firmware 0.6.3) carries only `i`. |
+| `AD_RAIL` | `k` is `keys`, `t3`, `mixer`, `status`, `page` or `act` (an older host's `agents` means `t3`). A `page` entry also needs `p` (profile) and `g` (page) and may carry `i` (icon). An `act` entry (firmware 0.6.3) carries only `i`. |
 
 A color is a hex string. A wrong color, an unknown `k` or a missing name makes the whole message `INVALID`.
 
@@ -81,14 +83,14 @@ A color is a hex string. A wrong color, an unknown `k` or a missing name makes t
 
 | Message | When | What the host does |
 |---|---|---|
-| `{"type":"info","boardId":"tessera-p4-ws10","firmwareVersion":"…","protocol":5,"bootId":N,"uptime":N,"heap":N,"psramFree":N,"w":N,"h":N,"imgCache":N,"reset":"…","ota":1,"imgAck":1,"notify":1,"statsMax":12,"layoutMax":N,"imgSize":72,"railMax":7,"fadersMax":5,"agentsMax":3,"layoutSaved":N,"draws":N,"drawMaxMs":N,"cols":7,"rows":4,"grids":[[6,3],[7,4],[8,4]]}` | The answer to `get_info` | Accepts a board id from `BOARD_IDS` in `host/panel_serial.py` and a supported protocol. See [Handshake fields](#handshake-fields). |
+| `{"type":"info","boardId":"tessera-p4-ws10","firmwareVersion":"…","protocol":5,"bootId":N,"uptime":N,"heap":N,"psramFree":N,"w":N,"h":N,"imgCache":N,"reset":"…","ota":1,"imgAck":1,"notify":1,"statsMax":12,"layoutMax":N,"imgSize":72,"railMax":7,"fadersMax":5,"t3Max":6,"layoutSaved":N,"draws":N,"drawMaxMs":N,"cols":7,"rows":4,"grids":[[6,3],[7,4],[8,4]]}` | The answer to `get_info` | Accepts a board id from `BOARD_IDS` in `host/panel_serial.py` and a supported protocol. See [Handshake fields](#handshake-fields). |
 | `{"type":"deck_event","id":N,"button":N,"label":"…","hold":true}` | A key was pressed. `hold` is present for a long press. `button` is the key's slot in the panel's grid. | Runs the key's actions. |
 | `{"type":"wake"}` | A touch woke the dimmed panel. | Resets the idle timer. No key is pressed. |
 | `{"type":"brightness","level":N}` | The brightness slider was released. | Stores the level (1 to 100). |
 | `{"type":"screen","name":"deck","by":"touch"}` | A touch left the ambient screen (protocol 3). | Stops showing the ambient clock. |
-| `{"type":"view","v":N}` | The rail opened a screen: 0 keys, 1 agents, 2 mixer, 3 status. | Counts the tap as activity and reads the sound devices when the mixer opens. |
+| `{"type":"view","v":N}` | The rail opened a screen: 0 keys, 1 T3, 2 mixer, 3 status. | Counts the tap as activity and reads the sound devices when the mixer opens. |
 | `{"type":"rail","i":N}` | Rail button N was touched. | Switches to the page shortcut or runs the steps of an `act` shortcut. |
-| `{"type":"agent","id":"claude","do":"allow\|deny\|stop\|open"}` | A lane button was touched. | Answers the question, stops the agent or opens its window. |
+| `{"type":"t3","do":"open\|close\|answer\|reply\|stop","id":"…"}` | A thread was opened or closed, or a button on it touched. `answer` carries `a` (the option picked per question, a list for a multi-select one), `reply` carries `r` (the quick reply's number). | Asks T3 Code: answers the question, sends the reply or stops the thread. |
 | `{"type":"fader","id":"…","level":0-100}` | A fader was dragged. | Sets that audio target's volume. |
 | `{"type":"mute","id":"…"}` | A mute button was touched. | Toggles mute. |
 | `{"type":"image","id":"im:…"}` | The panel needs an image it no longer has. | Sends the image again. |
@@ -110,10 +112,15 @@ A color is a hex string. A wrong color, an unknown `k` or a missing name makes t
 | `statsMax` | How many readings one `AD_STATS` list may hold (12). The panel refuses a longer list as a whole. Missing on older firmware, which shows 8; the host then sends at most 8. |
 | `cols`, `rows`, `grids` | Protocol 5 only: the panel's key grid, and every grid `AD_GRID` can switch to, as `[[6,3],[7,4],[8,4]]`. A panel without them is 6 × 3. See [Key grids](GRID.md). |
 | `layoutMax` | The largest layout in bytes `AD_CFG` takes. Missing on older firmware, which takes 8,192. |
-| `imgSize`, `railMax`, `fadersMax`, `agentsMax` | The key image size in pixels (72), and how many rail buttons (7), faders (5) and agent lanes (3) the panel shows. Missing on older firmware, which has those values. |
+| `imgSize`, `railMax`, `fadersMax` | The key image size in pixels (72), and how many rail buttons (7) and faders (5) the panel shows. Missing on older firmware, which has those values. |
+| `t3Max` | How many threads the T3 screen shows (6). Only a panel that sends it gets `AD_T3`. |
 | `draws`, `drawMaxMs` | Screen updates since the previous `get_info`, and how long the slowest took to draw and send to the panel, in ms. Reading them starts a new count. Missing on older firmware. |
 
 A pressed key stays highlighted until the host answers with `AD_FEEDBACK`. Without a host it flashes red at once.
+
+## T3 screen
+
+The T3 screen shows your [T3 Code](https://github.com/pingdotgg/t3code) threads. The host reads them over T3 Code's MCP endpoint (`/mcp`) with a token it gets once, when you sign in on the editor's T3 Code page: your browser opens T3 Code's approval page (OAuth with PKCE), and you paste the address it lands on into the editor. The token is sealed (Windows DPAPI, Linux keyring) in `host/t3.local.json`, which never goes into a profile or an export. The host shows the working and waiting threads and those finished in the last three hours, waiting ones first; a thread's delegates are left out.
 
 ## Image upload
 

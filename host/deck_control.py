@@ -282,5 +282,3 @@ class Controller:
         self.stop_path.unlink(missing_ok=True)
         emit('The deck host has stopped. USB is released.')
 
-    def install_adapters(self):
-        return None

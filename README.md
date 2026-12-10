@@ -20,7 +20,7 @@
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue">
 </p>
 
-This is a fork of [Tessera](https://github.com/catorendal-a11y/tessera-deck), built for one hardware setup only: the Waveshare ESP32-P4-WIFI6-DB board with the Waveshare 10.1-inch DSI touchscreen, in landscape at 1280 × 800. It has 28 touch keys per page (7 × 4) for apps, hotkeys and macros, plus widgets, live PC gauges, an AI agents screen and a sound mixer. You set it up in a drag-and-drop editor, and you can switch the panel to 6 × 3 or 8 × 4 keys there at any time. It needs no soldering.
+This is a fork of [Tessera](https://github.com/catorendal-a11y/tessera-deck), built for one hardware setup only: the Waveshare ESP32-P4-WIFI6-DB board with the Waveshare 10.1-inch DSI touchscreen, in landscape at 1280 × 800. It has 28 touch keys per page (7 × 4) for apps, hotkeys and macros, plus widgets, live PC gauges, a T3 Code screen for your AI coding threads and a sound mixer. You set it up in a drag-and-drop editor, and you can switch the panel to 6 × 3 or 8 × 4 keys there at any time. It needs no soldering.
 
 > [!IMPORTANT]
 > You need the [hardware below](#hardware), a USB-C cable that carries data and a PC with Windows 10/11 or Linux (X11, or KDE Plasma or GNOME on Wayland). No other board or screen is supported. Other Wayland desktops are partly supported, macOS not at all.
@@ -36,14 +36,14 @@ The screen connects to the board's MIPI-DSI connector with the flat cable that c
 
 ## In short
 
-- When Claude Code asks for permission, you touch *Allow* or *Deny* on the panel. The agents screen shows what Claude Code, Codex and ZCode are doing and in which project.
+- The T3 Code screen shows your [T3 Code](https://github.com/pingdotgg/t3code) threads: which work, which wait for you, and their questions. You answer, send a quick reply or stop a thread on the panel.
 - There is no account, cloud service or subscription. Your profiles stay on your PC, and the host goes online only for features you turn on. [Security](SECURITY.md#what-tessera-contacts) lists every address.
 - Firmware, host and editor are open source (MIT), with over 1,400 automated tests, a documented serial protocol and a plugin API.
 - You flash the board from the editor without a toolchain.
 
 | The default page on 7 × 4 keys | Answer Claude Code from the panel |
 |---|---|
-| <img src="docs/images/panel-main.png" alt="The main page on 7 by 4 keys: apps, volume, media and page keys, with free slots to fill"> | <img src="docs/images/panel-agents.png" alt="The agents screen: Claude Code asks for permission, with Deny and Allow"> |
+| <img src="docs/images/panel-main.png" alt="The main page on 7 by 4 keys: apps, volume, media and page keys, with free slots to fill"> | <img src="docs/images/panel-t3.png" alt="The T3 Code screen: a thread asks a question, with its options and Stop the thread"> |
 
 | Sound mixer | Live status page |
 |---|---|
@@ -53,7 +53,7 @@ The screen connects to the board's MIPI-DSI connector with the flat cable that c
   <img src="docs/images/editor-widgets.png" alt="The editor: the rail, the keys with their page tabs, the selected key's settings and the action list" width="900">
 </p>
 
-<sub>The panel images are drawn at 1280 × 800 by the firmware UI itself in a native build. The agents and mixer screens show sample data. The editor image is a screenshot of the real editor.</sub>
+<sub>The panel images are drawn at 1280 × 800 by the firmware UI itself in a native build. The mixer screen shows sample data; the T3 Code screen comes from the virtual panel (the firmware built for the PC) with a sample thread. The editor image is a screenshot of the real editor.</sub>
 ## Quick start
 
 ### Quick start on Windows
@@ -97,8 +97,8 @@ Open **Panel → Panel firmware and updates …** and press *Check for updates*.
 
 ## What it does
 
-- Screens: as many pages of keys as you like, the AI agents, a sound mixer and the PC's status. A side bar you arrange yourself switches between them and can hold shortcuts to up to three of your pages. When the panel is idle it shows a clock with the weather.
-- Wide keys and widgets: a key can cover two or three slots and show the clock, the date, CPU, GPU, memory, network, volume, the AI agents, your next meeting, the music that plays or a timer.
+- Screens: as many pages of keys as you like, your T3 Code threads, a sound mixer and the PC's status. A side bar you arrange yourself switches between them and can hold shortcuts to up to three of your pages. When the panel is idle it shows a clock with the weather.
+- Wide keys and widgets: a key can cover two or three slots and show the clock, the date, CPU, GPU, memory, network, volume, your T3 Code threads, your next meeting, the music that plays or a timer.
 - Icons: real app icons from the PC, 1,895 Lucide icons or your own images.
 - Live gauges: CPU, GPU, VRAM, RAM, disk, network, temperatures, voltages, power, fan and FPS. The status screen shows up to 12 of them.
 - Profiles that follow the program in front. Hold Home to stay on the one you are in.

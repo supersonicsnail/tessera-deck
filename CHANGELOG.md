@@ -8,6 +8,10 @@ This fork now runs on one hardware setup only: the Waveshare ESP32-P4-WIFI6-DB w
 - A native 1280 x 800 layout with larger type for every screen.
 - Firmware: the board support for the other boards is gone. The board code is `esp/components/tessera_ws10` (JD9365 panel over two DSI lanes, GT9271 touch, backlight over I2C, landscape through the PPA); the host link is UART0 at 921600 baud through the board's CH343 bridge. One package, `tessera-firmware-<version>.zip`.
 - Host: only the board id `tessera-p4-ws10` and protocol 5 are accepted, and the firmware dialog accepts only an ESP32-P4 of revision v3.x. *Check for updates* looks at this fork's releases.
+- T3 Code screen: the agents screen became a screen for your [T3 Code](https://github.com/pingdotgg/t3code) threads. Answer a thread's question, send a quick reply or stop it on the panel.
+- Editor: a T3 Code page (More → T3 Code …, or T3 Code on the rail) to enter T3 Code's address and sign in once: the browser opens T3 Code's approval page, and you paste the address it lands on. It shows whether the host is connected and the threads the panel shows. The sign-in is sealed for your account and never goes into a profile or an export. The host picks up a sign-in, a sign-out or a new address by itself.
+- Removed: *Connect Claude Code* and the editor's Agents screen. `deckctl hooks claude` and `deckctl adapter` still set `$(var:claude)` for keys, and uninstalling still takes Tessera's old Claude Code hooks out.
+- Editor: the rail and the widget list say T3 Code instead of Agents, and a saved rail with the old agents screen keeps the T3 Code screen when you press Apply. The mixer screen's note says up to five programs, as the panel shows.
 - Removed: the firmware, docs and photos for the GUITION, CrowPanel, Sunton and Waveshare 7-inch boards, the printable consoles, and the project website page.
 
 ## 1.2.13

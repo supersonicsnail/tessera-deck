@@ -68,6 +68,59 @@ try {
   const after = await tabs.evaluateAll(list => list.findIndex(tab => tab.getAttribute('aria-selected') === 'true' && tab === document.activeElement));
   check(after === (before + 1) % await tabs.count(), 'the right arrow moves to the next action tab');
 
+  // The T3 Code page against a stand-in T3 Code: the address, the approval in a browser tab, the pasted address, the
+  // sign-in and sign-out. The threads need the host, which is not running here.
+  const t3 = spawn(process.env.PYTHON || 'python', ['tests/fake_t3_server.py'], {cwd: root});
+  try {
+    const t3Url = await new Promise((done, fail) => {
+      let seen = ''; const timer = setTimeout(() => fail(new Error('the stand-in T3 Code did not start')), 20000);
+      t3.stdout.on('data', chunk => { seen += chunk; const found = /^T3 (http\S+)/m.exec(seen); if (found) { clearTimeout(timer); done(found[1]); } });
+    });
+    await page.click('#more-toggle'); await page.click('#t3-open');
+    await page.locator('#t3-url').waitFor({timeout: 5000});
+    check(await page.locator('.rail-item.on[aria-label="T3 Code"]').count() === 1, 'T3 Code in the More menu opens the T3 screen of the rail');
+    await page.fill('#t3-url', t3Url);
+    await page.getByRole('button', {name: 'Save', exact: true}).click();
+    const signIn = page.getByRole('button', {name: 'Sign in …'});
+    await signIn.waitFor({timeout: 5000});
+    await signIn.click();
+    const approval = page.getByRole('link', {name: 'open the approval page'});
+    await approval.waitFor({timeout: 5000});
+    const tab = await context.newPage();  // the user's browser: T3 Code approves and sends it to the editor's page
+    await tab.goto(await approval.getAttribute('href'));
+    const landed = await tab.locator('textarea').inputValue();
+    check(landed === tab.url() && landed.includes('/t3-callback?code='), 'the approval lands on the editor’s page, which shows the address to copy');
+    await tab.close();
+    await page.fill('#t3-paste', landed);
+    await page.getByRole('button', {name: 'Finish'}).click();
+    const signedIn = await Promise.race([
+      page.getByRole('button', {name: 'Sign out'}).waitFor({timeout: 8000}).then(() => true),
+      page.locator('#toast:visible', {hasText: /stored safely|could not|refused|different/}).waitFor({timeout: 8000}).then(() => false)]);
+    if (!signedIn && process.platform !== 'win32' && /stored safely/.test(await page.locator('#toast').textContent())) {
+      // A Linux container has no keyring, so the token is not stored (never in plain text): the flow got this far
+      check(true, 'pasting the address signs in up to storing the token (no keyring here)');
+      throw Object.assign(new Error('no keyring'), {skip: true});
+    }
+    await page.getByRole('button', {name: 'Sign out'}).waitFor({timeout: 5000});
+    check(/Signed in/.test(await page.locator('#t3-status').textContent()), 'pasting the address signs in');
+    const t3Axe = await new AxeBuilder({page}).include('#screens-view').analyze();
+    for (const v of t3Axe.violations.filter(item => ['serious', 'critical'].includes(item.impact) && item.id !== 'color-contrast'))
+      check(false, `axe on the T3 page ${v.impact} ${v.id}: ${v.help}`);
+    await page.getByRole('button', {name: 'Sign out'}).click();
+    await page.locator('#ask-ok').click();
+    await signIn.waitFor({timeout: 5000});
+    check(true, 'signing out shows Sign in again');
+    await page.click('.rail-item[aria-label="Keys"]');
+  } catch (error) {
+    if (error.skip) { await page.click('.rail-item[aria-label="Keys"]'); } else {
+    const said = await page.locator('#toast:visible').textContent().catch(() => '');
+    if (process.env.SMOKE_SHOTS) await page.screenshot({path: join(process.env.SMOKE_SHOTS, 't3-failed.png')});
+    check(false, `the T3 Code page (${error.message.split('\n')[0]}${said ? '; the editor said: ' + said : ''})`);
+    }
+  } finally {
+    t3.kill();
+  }
+
   // Contrast is listed but not enforced: changing the palette is a design decision, not a smoke test.
   const {violations} = await new AxeBuilder({page}).analyze();
   for (const v of violations.filter(item => ['serious', 'critical'].includes(item.impact))) {

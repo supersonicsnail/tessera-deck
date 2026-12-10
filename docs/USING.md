@@ -10,7 +10,7 @@ The editor is laid out like the panel.
 
 | Area | What it does |
 |---|---|
-| Rail (left) | Switches between **Keys** and the agents, mixer and status screens. The **+** at its foot opens *Rail …*. |
+| Rail (left) | Switches between **Keys** and the T3 Code, mixer and status screens. The **+** at its foot opens *Rail …*. |
 | Action list (right) | Four tabs: **Basics**, **Widgets**, **Ready-made** (Windows, browser, meetings, media) and **Apps** (your installed programs and app packs). The search looks in all of them. A button folds the list into a narrow strip; `/` opens it again. |
 | Deck (middle) | The **Profile** selector, the **Profile**, **Page**, **Panel** and **More** menus, the keys, and the page tabs with **＋** for a new page. |
 | Key settings | A click on a key opens its settings: beside the deck from 1280 px wide, below it on a narrower window. |
@@ -31,7 +31,7 @@ Nothing runs in the editor: keys run only when you press them on the panel, or w
 | **Profile** | New profile, *Profile from a template …*, Duplicate, *Profile settings …*, *Delete this profile* |
 | **Page** | New page, *Page from a template …*, Duplicate, *Page settings …*, *Delete this page* |
 | **Panel** | *Display …*, *Panel firmware and updates …*, *Rail …*, *Key colors …* |
-| **More** | *Getting started*, *Connect Claude Code …*, *Plugins …*, *Automatic actions …*, *Export to a file*, *Import from a file …*, *Restore a backup …*, *Host log …*, *Save diagnostics* |
+| **More** | *Getting started*, *T3 Code …*, *Plugins …*, *Automatic actions …*, *Export to a file*, *Import from a file …*, *Restore a backup …*, *Host log …*, *Save diagnostics* |
 
 **Program settings** in the top bar holds only what the PC does: starting the host at sign-in, Windows notifications, switching profiles by program, and the calendar for the Next meeting widget.
 
@@ -75,7 +75,7 @@ A widget is a wide key that shows something live. Open the **Widgets** tab and d
 | Memory | How much memory is in use |
 | Network | Download and upload speed |
 | Volume | Speaker level, muted or not, and the microphone |
-| AI agents | Which AI tools are working and which wait for you |
+| T3 Code | How many T3 Code threads work and wait for you |
 | Next meeting | Its name, and when it starts or *Now · until 10:30* |
 | Music (under *Shows*) | The track, the artist and how far it is |
 | Timer (under *Shows*) | The time left of a named timer, as a ring |
@@ -128,9 +128,9 @@ To keep the panel on the profile it shows, hold **Home** for about half a second
 
 ### The rail and the panel's screens
 
-The rail on the left of the panel switches between your keys, the AI **agents**, a sound **mixer** and the PC's **status**.
+The rail on the left of the panel switches between your keys, your **T3 Code** threads, a sound **mixer** and the PC's **status**.
 
-- To choose the screens and shortcuts, open **Panel → Rail …** (or **+** in the editor's rail). Turn the agents, mixer and status screens on or off, put them in order and add up to three shortcuts. The panel has room for seven places; the preview shows which are free. Press *Apply*.
+- To choose the screens and shortcuts, open **Panel → Rail …** (or **+** in the editor's rail). Turn the T3 Code, mixer and status screens on or off, put them in order and add up to three shortcuts. The panel has room for seven places; the preview shows which are free. Press *Apply*.
 - A shortcut opens a page of any profile, or runs steps like a key without leaving the screen you are on (copy the steps from one of your keys and give it a name). It can use any icon from the library. After a page shortcut, a tap on Keys takes you back. Step shortcuts need panel firmware 0.6.3 or later.
 - To set what a screen shows, click that screen in the editor's rail.
 
@@ -167,28 +167,20 @@ mixer and be controlled from keys. The host talks to KDE Connect itself, so ther
   from where it was put. On Windows, Tessera joins the D-Bus that KDE Connect starts for itself; it does not start KDE Connect,
   so a device appears a few seconds after KDE Connect starts, or up to a minute when Tessera had just found KDE Connect not running.
 
-### The agents screen and Claude Code
+### The T3 Code screen
 
-**Agents** shows which AI tools work and which wait for you, and ticks *Show on panel* per tool. Working and idle come from the tools' own session files.
+The T3 Code screen shows your [T3 Code](https://github.com/pingdotgg/t3code) threads: the ones that work or wait for you, and the ones that finished in the last three hours, waiting ones first. A thread that starts waiting lights a dot on the T3 button of the rail and gives a Windows notification; the panel never jumps to it.
 
-On the panel, each tool gets a lane with its icon, its state and the time it started (*working since 14:12*, *waiting for you since 14:31*), what it does now and its project folder. The buttons on the right depend on the state:
+Touch a thread to open it. Its latest message scrolls under your finger. Beside it are the thread's question with its options (a question with several answers has *Next* and *Send answer*), the quick replies *Continue*, *Looks good, carry on* and *Stop and summarize where you are*, and *Stop the thread*. A locked panel shows the threads but ignores the buttons.
 
-| State | Buttons |
-|---|---|
-| Asks a permission question | *Deny* and *Allow* |
-| Waits in its own window | *Open* |
-| Working | *Open* and *Stop* |
-| Idle | *Open* |
+To connect Tessera to T3 Code, once:
 
-*Open* brings the tool's window to the front. When no tool runs, the screen says so.
+1. In the editor, open **More → T3 Code …** (or the T3 Code button on the rail).
+2. Enter the address T3 Code runs at, for example `http://zima:3773`, and press *Save*.
+3. Press *Sign in …*. Your browser opens T3 Code's approval page. Approve Tessera there.
+4. The browser then shows a Tessera page with an address that starts with `http://127.0.0.1`. Copy it, paste it into the editor and press *Finish*.
 
-To see what Claude Code is doing, and to answer its permission questions on the panel:
-
-1. Open **More → Connect Claude Code …** (or *Connect …* on the Agents screen).
-2. Tick *Show what Claude Code is doing (working, waiting for you, idle)* and *Answer Claude's permission questions on the panel*. Press *Apply*.
-3. Restart Claude Code.
-
-This adds hooks to `~/.claude/settings.json`, keeps your other hooks and makes a backup first. The question appears on the agents screen, and **Allow** or **Deny** is the answer. If the panel is not connected, nobody answers within 25 seconds, or the request is too long to show in full, Claude Code shows its normal dialog. Tessera never allows anything on its own. To do it by hand, merge the output of `host\.venv\Scripts\python.exe host\deckctl.py hooks claude` and `host\.venv\Scripts\python.exe host\deckctl.py hooks claude-permission`.
+The editor then lists the threads the panel shows. The sign-in is stored sealed for your Windows account (on Linux, in the system keyring) in `host/t3.local.json`, never in a profile or an export. *Sign out* removes it; another address signs you out too. When T3 Code no longer accepts the sign-in, the panel and the editor say so: sign in again.
 
 ### Display settings
 
@@ -206,7 +198,7 @@ Open **Panel → Display …** (or the tray's *Brightness* menu).
 
 The first touch on a dimmed panel only wakes it; it does not press a key. A long press on the panel's logo opens an About sheet with a brightness slider. The panel keeps its brightness across restarts.
 
-Windows notifications (panel connected or disconnected, a host that stopped, an agent waiting or done, a timer that ends, a message from `deckctl say` or a plugin when the panel cannot show it) can be switched off with *Show Windows notifications* in **Program settings** or *Show notifications* in the tray menu. Answers to what you click in the tray still show.
+Windows notifications (panel connected or disconnected, a host that stopped, a T3 Code thread waiting for you, a timer that ends, a message from `deckctl say` or a plugin when the panel cannot show it) can be switched off with *Show Windows notifications* in **Program settings** or *Show notifications* in the tray menu. Answers to what you click in the tray still show.
 
 **Panel → Key colors …** sets the default background, text and outline for every key without colors of its own.
 
@@ -342,7 +334,7 @@ host\.venv\Scripts\python.exe host\deckctl.py status                 # everythin
 
 Each token is limited to 20 calls a second (bursts of 40, then `429`), and every change is logged with the caller's name.
 
-**Claude Code.** *Connect Claude Code …* (above) wires this up. Every hook runs `deckctl adapter claude`, which reads the hook's JSON from stdin and sets `$(var:claude)` (`working`, `waiting`, `idle`, `ended`), `$(var:claude.tool)`, `$(var:claude.project)` and `$(var:claude.message)`. It always exits 0, so a stopped host never disturbs Claude Code.
+**Claude Code.** Merge the output of `host\.venv\Scripts\python.exe host\deckctl.py hooks claude` into `~/.claude/settings.json`. Every hook runs `deckctl adapter claude`, which reads the hook's JSON from stdin and sets `$(var:claude)` (`working`, `waiting`, `idle`, `ended`), `$(var:claude.tool)`, `$(var:claude.project)` and `$(var:claude.message)`. It always exits 0, so a stopped host never disturbs Claude Code.
 
 **Codex.** Codex reports only finished turns through its `notify` setting. Point it at `host\.venv\Scripts\python.exe host\deckctl.py adapter codex` and `$(var:codex)`, `codex.project` and `codex.message` are set when a turn completes. While Codex works, a key still shows `$(agent:codex)` from process detection.
 
