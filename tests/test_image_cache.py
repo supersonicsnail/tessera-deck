@@ -154,7 +154,7 @@ class AssetsTests(unittest.TestCase):
         button = {'icon': 'app', 'actions': [{'type': 'open', 'target': r'E:\laterpp.exe'}]}
         results = iter([None, 'im:cccccccccccc', 'im:dddddddddddd'])
         with patch.object(self.assets, 'rebuild_from_actions', lambda _: next(results)),                 patch.object(deck_assets.time, 'monotonic', side_effect=[0, 1, 100, 101]):
-            self.assertEqual(self.assets.icon_for(button), 'ok')
-            self.assertEqual(self.assets.icon_for(button), 'ok')  # inside the retry window
+            self.assertEqual(self.assets.icon_for(button), deck_assets.FALLBACK_APP_ICON)
+            self.assertEqual(self.assets.icon_for(button), deck_assets.FALLBACK_APP_ICON)  # inside the retry window
             self.assertEqual(self.assets.icon_for(button), 'im:cccccccccccc')
             self.assertEqual(self.assets.icon_for(button), 'im:cccccccccccc')  # a found icon stays cached

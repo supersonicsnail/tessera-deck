@@ -183,9 +183,12 @@ class DaemonBindingTests(unittest.TestCase):
 
     def test_media_labels_use_pc_variables(self):
         daemon = self.daemon(audio(30), media('Blue', 'Eiffel 65', 'PLAYING'))
+        daemon.config['profiles']['main']['pages']['audio'] = [  # the bundled page is full
+            {'id': 22, 'label': '$(pc:track)', 'icon': 'lc:e122', 'color': '#B388FF', 'actions': []},
+            {'id': 23, 'label': 'Vol $(pc:volume)', 'icon': 'lc:e1ab', 'color': '#4DD0E1', 'actions': []}]
         labels = {item['id']: item['label'] for item in daemon.current_buttons()}
-        self.assertEqual(labels[15], 'Blue')
-        self.assertEqual(labels[16], 'Vol 30%')
+        self.assertEqual(labels[22], 'Blue')
+        self.assertEqual(labels[23], 'Vol 30%')
 
     def test_validation_of_bind_and_audio_actions(self):
         config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))

@@ -73,16 +73,22 @@ static int key_x(int id){return rail_w+pad+((id-1)%6)*(key_w+gap)+key_w/2;}
 static int key_y(int id){return top+head_h+((id-1)/6)*(key_h+gap)+key_h/2;}
 /* Rail button n (42, 111 + 60 n), the logo and lock badge (42, 41), an agent lane's right button (912, 145 + 160 lane),
  * the first fader at three quarters (191, 171), its mute (191, 522), the middle of the brightness slider (330, 250). */
-static int rail_x(){return sc(15)+sc(54)/2;}
-static int rail_y(int n){return sc(84)+n*sc(60)+sc(54)/2;}
+/* Rail button centres: 104 px wide rail, buttons sc(76) apart from sc(84) down (five or fewer fit at full pitch). */
+static int rail_x(){return 104/2;}
+static int rail_y(int n){return sc(84)+n*sc(76)+(sc(76)-sc(8))/2;}
 static int logo_y(){return sc(14)+sc(54)/2;}
 static int agent_x(){return rail_w+pad+content_w-sc(20)-sc(132)/2;}
-static int agent_y(int lane){return top+head_h+lane*sc(160)+sc(25)+sc(96)/2;}
+/* ui_init on 1280 x 800: Top 18, HeadH 58; three agent lanes share the height below the header, sc(14) apart, and a lane's
+ * buttons are centred in it. */
+static int lane_h(){return (800-18-58-18-2*sc(14))/3;}
+static int agent_y(int lane){return 18+58+lane*(lane_h()+sc(14))+lane_h()/2;}
 static int fader_x(){return rail_w+pad+fader_w/2;}
 static int fader_y(){return top+sc(64)+track_h/4;}
-static int mute_y(){return top+sc(64)+track_h+sc(20)+sc(36)+sc(80)/2;}
-static int slider_x(){return rail_w+sc(16)+sc(40)+(sc(460)-sc(80))/2;}
-static int slider_y(){return sc(16)+sc(224)+sc(20)/2;}
+/* The mixer's mute pill: sc(68) high, under the track (H - 2 Top - sc(216) high) and the name line. */
+static int mute_y(){return 18+sc(64)+(800-2*18-sc(216))+sc(20)+sc(36)+sc(68)/2;}
+/* The about card is sc(560) x sc(300), centred right of the 104 px rail; the slider runs across it at sc(224). */
+static int slider_x(){const int card=sc(560);return 104+(1280-104-card)/2+sc(40)+(card-sc(80))/2;}
+static int slider_y(){return (800-sc(300))/2+sc(224)+sc(20)/2;}
 static void keep_host(uint32_t ms){for(uint32_t t=0;t<ms;t+=1000){deck_model_note_host();tick+=1000;lv_tick_inc(1000);updates();}}
 
 static deck_button_t parsed[18]{};static int count=0;
@@ -113,8 +119,11 @@ static void test_keys_layout(){
     {deck_button_t twice[1]{};int twice_count=0;assert(deck_model_buttons_from_json(R"({"buttons":[{"id":1,"label":"Tap","double":true}]})",twice,1,&twice_count)&&twice[0].has_double&&!twice[0].has_hold);}
     assert(deck_model_replace_buttons(parsed,count));deck_model_set_context("chrome","main",true);
     ui_set_firmware_version("9.8.7");ui_init();updates();
-    assert(visible("<  Main")&&visible("Chrome")&&visible("New tab")&&visible("Home")&&visible("45%"));
+    assert(visible("Main")&&visible("Chrome")&&visible("New tab")&&visible("Home")&&visible("45%"));
     assert(view_is("keys")&&strstr(status,"\"screen\":\"deck\"")&&strstr(status,"\"pc\":true"));
+    /* A page that can go back shows the Back button left of its name; a tap asks the host for the keys, as the rail does. */
+    {const int bh=sc(38),by=18+(58-bh)/2-sc(2);while(!taken().empty()){}
+     tap(104+28+sc(46)/2,by+bh/2);assert(taken()==R"({"type":"rail","i":0})"&&taken().empty());}
     capture("keys.ppm");
 }
 static void test_titles(){
@@ -794,7 +803,7 @@ static void test_screen_type(){
     ui_show_view(0);updates();
     auto font_of=[](const char* text){auto* found=find(lv_screen_active(),text);assert(found);return lv_obj_get_style_text_font(found,LV_PART_MAIN);};
     deck_button_t keys[DECK_MAX_BUTTONS]{};int n=0;
-    assert(deck_model_buttons_from_json(R"({"buttons":[{"id":1,"label":"Plain"},{"id":2,"label":"Wide","sub":"second line","span":2}]})",keys,DECK_MAX_BUTTONS,&n)&&deck_model_replace_buttons(keys,n));
+    assert(deck_model_buttons_from_json(R"({"buttons":[{"id":1,"label":"Plain","icon":"lc:e038"},{"id":2,"label":"Wide","sub":"second line","span":2}]})",keys,DECK_MAX_BUTTONS,&n)&&deck_model_replace_buttons(keys,n));
     deck_model_set_context("main","type",false);updates();
     assert(font_of("Type")==&fq_font_dejavu_bold_34);  /* the page heading */
     assert(font_of("Plain")==&fq_font_dejavu_20);  /* 6 x 3: 172 x 217 keys on 1280 x 800 */
@@ -802,9 +811,15 @@ static void test_screen_type(){
     auto* tile=lv_obj_get_parent(find(lv_screen_active(),"Plain"));
     {
         assert(lv_obj_get_width(tile)>=140&&lv_obj_get_width(tile)<=150&&lv_obj_get_height(tile)>=155&&lv_obj_get_height(tile)<=165);
+        /* The icon is drawn at the font's own size: a scaled glyph goes through a layer and doubled a page's draw time. */
+        int icons=0;
+        for(uint32_t i=0;i<lv_obj_get_child_count(tile);++i){auto* child=lv_obj_get_child(tile,i);
+            if(lv_obj_check_type(child,&lv_label_class)&&lv_obj_get_style_text_font(child,LV_PART_MAIN)!=lv_obj_get_style_text_font(find(lv_screen_active(),"Plain"),LV_PART_MAIN)){
+                ++icons;assert(lv_obj_get_style_transform_scale_x(child,LV_PART_MAIN)==LV_SCALE_NONE&&lv_obj_get_style_transform_scale_y(child,LV_PART_MAIN)==LV_SCALE_NONE);}}
+        assert(icons==1);
         capture("keys-7x4-type.ppm");
     }
-    assert(font_of("Plain")==&fq_font_dejavu_16&&font_of("Wide")==&fq_font_dejavu_bold_24);  /* 7 x 4 keys: drawn like the design's keys */
+    assert(font_of("Plain")==&fq_font_dejavu_20&&font_of("Wide")==&fq_font_dejavu_bold_24);  /* 7 x 4 keys: the title one size up, read from arm's length */
     assert(deck_model_set_grid(six));const deck_grid_t only_six[]={six};deck_model_offer_grids(only_six,1);
     assert(deck_model_replace_buttons(saved,saved_count));updates();
 }

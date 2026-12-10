@@ -124,6 +124,8 @@ class MixerTests(Case):
              {'id': 'app:a', 'name': 'A', 'level': 1, 'muted': False, 'color': '#1'},
              {'id': 'app:b', 'name': 'B', 'level': 2, 'muted': False, 'color': '#2'},
              {'id': 'app:c', 'name': 'C', 'level': 3, 'muted': False, 'color': '#3'},
+             {'id': 'app:d', 'name': 'D', 'level': 4, 'muted': False, 'color': '#4'},
+             {'id': 'app:e', 'name': 'E', 'level': 5, 'muted': False, 'color': '#5'},
              {'id': 'mic', 'name': 'Mic', 'level': 50, 'muted': False, 'mic': True, 'color': '#4DD0E1'}]
 
     def test_programs_make_room_for_the_remote_devices_and_the_speaker_and_the_microphone_stay(self):
@@ -132,29 +134,29 @@ class MixerTests(Case):
         fitted = cockpit.fit_faders(self.LOCAL, extra)
         self.assertEqual([item['id'] for item in fitted][:1] + [item['id'] for item in fitted][-1:], ['speaker', 'mic'])
         self.assertEqual(len(fitted), cockpit.MAX_FADERS)
-        self.assertEqual([item['name'] for item in fitted if item['id'].startswith('app:')], ['A'])
+        self.assertEqual([item['name'] for item in fitted if item['id'].startswith('app:')], ['A', 'B', 'C'])
         self.assertEqual(len([item for item in fitted if item['id'].startswith('remote:')]), 2)
 
     def test_more_devices_than_places_never_push_out_the_microphone_or_the_speaker(self):
         self.use(devices=(PHONE, LAPTOP))
-        many = [{'id': f'remote:{n:010d}', 'name': f'Device {n}', 'level': n, 'muted': False, 'color': '#FF8A65'} for n in range(6)]
+        many = [{'id': f'remote:{n:010d}', 'name': f'Device {n}', 'level': n, 'muted': False, 'color': '#FF8A65'} for n in range(cockpit.MAX_FADERS + 1)]
         fitted = cockpit.fit_faders(self.LOCAL, many)
         self.assertEqual(len(fitted), cockpit.MAX_FADERS)
         self.assertEqual((fitted[0]['id'], fitted[-1]['id']), ('speaker', 'mic'))
-        self.assertEqual([item['name'] for item in fitted[1:-1]], ['Device 0', 'Device 1', 'Device 2'])
+        self.assertEqual([item['name'] for item in fitted[1:-1]], [f'Device {n}' for n in range(cockpit.MAX_FADERS - 2)])
         without_mic = cockpit.fit_faders([item for item in self.LOCAL if not item.get('mic')], many)
         self.assertEqual([item['id'] for item in without_mic][0], 'speaker')
         self.assertEqual(len(without_mic), cockpit.MAX_FADERS)
 
-    def test_with_one_remote_device_two_programs_stay(self):
+    def test_with_one_remote_device_four_programs_stay(self):
         self.use()
         fitted = cockpit.fit_faders(self.LOCAL, remote.faders({'mode': 'first'}))
-        self.assertEqual([item['id'] for item in fitted], ['speaker', fitted[1]['id'], 'app:a', 'app:b', 'mic'])
+        self.assertEqual([item['id'] for item in fitted], ['speaker', fitted[1]['id'], 'app:a', 'app:b', 'app:c', 'app:d', 'mic'])
 
     def test_read_mixer_adds_the_remote_faders_only_when_the_setting_asks_for_them(self):
         self.use()
         with patch('system_audio.read_mixer', return_value=list(self.LOCAL)):
-            self.assertEqual(len(cockpit.read_mixer(None, True)), 5)
+            self.assertEqual(len(cockpit.read_mixer(None, True)), len(self.LOCAL))
             self.assertEqual([item['id'][:7] for item in cockpit.read_mixer(None, True, {'mode': 'first'})].count('remote:'), 1)
             self.assertEqual(cockpit.read_mixer(None, True, {'mode': 'off'}), self.LOCAL)
 
@@ -508,7 +510,8 @@ class ValidationTests(unittest.TestCase):
             self.assertEqual((pack['group'], pack.get('also')), ('Media', ['Other devices']), pack['name'])
         icons = {pack['name']: pack['icon'] for pack in remote_packs}
         self.assertEqual((icons['Remote previous track'], icons['Remote next track']), ('lc:e15f', 'lc:e160'), 'skip-back and skip-forward')
-        self.assertEqual((icons['Remote volume +'], icons['Remote volume -']), ('plus', 'minus'), 'as the PC volume keys')
+        pc = {pack['name']: pack['icon'] for pack in catalog['packs']}
+        self.assertEqual((icons['Remote volume +'], icons['Remote volume -']), (pc['Volume up'], pc['Volume down']), 'as the PC volume keys')
         self.assertEqual([pack['actions'][0]['op'] for pack in remote_packs[3:]], ['volumeup', 'volumedown'])
         ids = {item['id']: item['name'] for item in json.loads((ROOT / 'vendor/lucide/catalog.json').read_text(encoding='utf-8'))['icons']}
         self.assertEqual((ids['lc:e15f'], ids['lc:e160']), ('skip-back', 'skip-forward'))

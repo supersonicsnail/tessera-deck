@@ -13,8 +13,8 @@ MAX_LINE = 1050
 MAX_ID = 39  # DECK_ID_MAX in esp/main/deck_model.h: the panel refuses a longer id
 AGENTS = (('claude', 'Claude Code', 'claude.exe'), ('codex', 'Codex', 'codex.exe'), ('zcode', 'ZCode', 'zcode.exe'))
 AGENT_ACTIONS = ('allow', 'deny', 'stop', 'open')
-APP_COLORS = ('#B388FF', '#F2B94B', '#7C8CF8')
-MAX_APPS = 3
+APP_COLORS = ('#B388FF', '#F2B94B', '#7C8CF8', '#FF8A80', '#4DB6AC')
+MAX_APPS = 5  # the 10.1" mixer has seven faders: the speaker, five programs and the microphone
 GREEN, BLUE, PURPLE, GREY, AMBER, RED = '#58E09B', '#64B5F6', '#B388FF', '#A3B2BC', '#FFB74D', '#FF7070'
 # (label, sensor key, unit, value that fills the bar, warn from, colour)
 STATS = (('CPU load', 'cpu_load', '%', 100, 95, GREEN), ('CPU temp', 'cpu_temp', 'C', 100, 85, GREEN),
@@ -152,7 +152,7 @@ def app_title(process_name: str) -> str:
 
 
 def read_mixer(pinned: list | None = None, mic: bool = True, remote: dict | None = None) -> list[dict]:
-    """The default speaker, up to three programs and the microphone. Raises OSError without audio.
+    """The default speaker, up to five programs and the microphone. Raises OSError without audio.
 
     `pinned` names the programs to show (those that have a sound session right now); without it the programs that
     play sound are chosen. The sound server of the system answers (platform_windows/audio.py, platform_linux/audio.py)."""
@@ -163,11 +163,11 @@ def read_mixer(pinned: list | None = None, mic: bool = True, remote: dict | None
     return fit_faders(faders, extra) if extra else faders
 
 
-MAX_FADERS = 5  # DECK_FADERS_MAX in the firmware
+MAX_FADERS = 7  # DECK_FADERS_MAX in the firmware
 
 
 def fit_faders(local: list[dict], remote: list[dict]) -> list[dict]:
-    """The speaker, the remote devices, the programs and the microphone, in that order, in the five places the panel has. When
+    """The speaker, the remote devices, the programs and the microphone, in that order, in the seven places the panel has. When
     they do not all fit, programs go first, then the devices that come last: the speaker and the microphone always stay."""
     speaker = [item for item in local if item['id'] == 'speaker']
     mic = [item for item in local if item.get('mic')]

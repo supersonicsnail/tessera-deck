@@ -38,8 +38,9 @@ try {
   const page = await context.newPage();
   page.on('pageerror', error => check(false, `no script error (${error.message})`));
   await page.goto(address);
-  await page.waitForFunction(() => document.querySelectorAll('#deck-grid .deck-key').length === 18, null, {timeout: 20000});
-  check(true, 'the deck renders 18 keys');
+  // the 7 x 4 panel: 28 slots, fewer tiles where a wide key covers more than one; a 6 x 3 deck has 18 at most
+  await page.waitForFunction(() => document.querySelectorAll('#deck-grid .deck-key').length > 18, null, {timeout: 20000});
+  check(true, 'the deck renders the 7 x 4 grid');
   check(await page.locator('#deck-grid .deck-key:not(.empty)').count() > 0, 'the default profile has keys on the deck');
 
   const focused = () => page.evaluate(() => document.activeElement?.id || document.activeElement?.textContent?.trim() || '');

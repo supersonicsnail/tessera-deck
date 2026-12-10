@@ -32,7 +32,8 @@ class LayoutSizeTests(unittest.TestCase):
             daemon.runtime_path = Path(folder) / 'runtime.json'
             daemon.publish_runtime(True, force=True)
             published = json.loads(daemon.runtime_path.read_text(encoding='utf-8'))
-        self.assertEqual(published['layout_bytes'], deck.layout_bytes(daemon.current_buttons()))
+        grid = daemon.grid if daemon.grid != deck.key_grid.DEFAULT else None  # the 7 x 4 panel names its grid in the layout
+        self.assertEqual(published['layout_bytes'], deck.layout_bytes(daemon.current_buttons(), grid))
         import deck_control
         self.assertIn('layout_bytes', Path(deck_control.__file__).read_text(encoding='utf-8'))
 

@@ -64,7 +64,9 @@ def make_grid(cols, rows) -> Grid:
     return Grid(cols, rows)
 
 
-DEFAULT = Grid(6, 3)
+DEFAULT = Grid(6, 3)  # a page or a panel that names no grid
+# The grid the one supported panel (the 10.1" board) starts on: what the editor and new pages use before a panel was seen.
+PANEL_DEFAULT = Grid(7, 4)
 GRID_TEXT = re.compile(r'\s*(\d{1,2})\s*[x×X]\s*(\d{1,2})\s*')
 
 
@@ -339,12 +341,13 @@ LAST_GRID_FILE = 'deck-grid.local.json'
 
 
 def load_last_grid(path) -> Grid:
-    """The grid of the last panel seen, kept beside profiles.json; 6 x 3 on a fresh install or an unreadable file."""
+    """The grid of the last panel seen, kept beside profiles.json; the panel's own 7 x 4 on a fresh install or an
+    unreadable file."""
     try:
         with open(path, encoding='utf-8') as handle:
             return parse_grid(json.load(handle)['grid'])
     except (OSError, ValueError, TypeError, KeyError):
-        return DEFAULT
+        return PANEL_DEFAULT
 
 
 def save_last_grid(path, grid: Grid) -> None:

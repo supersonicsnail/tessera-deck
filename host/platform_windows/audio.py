@@ -128,7 +128,7 @@ def control_audio(target: str, operation: str = 'toggle', value: int | None = No
 
 
 def read_mixer(pinned: list | None = None, mic: bool = True) -> list[dict]:
-    """The default speaker, up to three programs and the microphone. Raises OSError without audio.
+    """The default speaker, up to five programs and the microphone. Raises OSError without audio.
 
     `pinned` names the programs to show (those that have a sound session right now); without it the programs that
     play sound are chosen."""

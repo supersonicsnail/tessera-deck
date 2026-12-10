@@ -4,7 +4,7 @@
     {
       "group": "Windows",
       "name": "Lock PC",
-      "icon": "stop",
+      "icon": "lc:e10b",
       "color": "#FF7070",
       "actions": [
         {
@@ -16,7 +16,7 @@
     {
       "group": "Windows",
       "name": "Show desktop",
-      "icon": "home",
+      "icon": "lc:e11d",
       "actions": [
         {
           "type": "hotkey",
@@ -27,7 +27,7 @@
     {
       "group": "Windows",
       "name": "Task Manager",
-      "icon": "list",
+      "icon": "lc:e038",
       "actions": [
         {
           "type": "hotkey",
@@ -38,7 +38,7 @@
     {
       "group": "Windows",
       "name": "File Explorer",
-      "icon": "folder",
+      "icon": "lc:e247",
       "actions": [
         {
           "type": "open",
@@ -49,7 +49,7 @@
     {
       "group": "Windows",
       "name": "Settings",
-      "icon": "settings",
+      "icon": "lc:e154",
       "actions": [
         {
           "type": "open",
@@ -60,7 +60,7 @@
     {
       "group": "Windows",
       "name": "Calculator",
-      "icon": "plus",
+      "icon": "lc:e1bc",
       "actions": [
         {
           "type": "open",
@@ -71,7 +71,7 @@
     {
       "group": "Windows",
       "name": "Screenshot",
-      "icon": "bolt",
+      "icon": "lc:e064",
       "actions": [
         {
           "type": "hotkey",
@@ -82,7 +82,7 @@
     {
       "group": "Windows",
       "name": "Shut down",
-      "icon": "stop",
+      "icon": "lc:e140",
       "color": "#FF7070",
       "confirm": true,
       "note": "Hold to confirm",
@@ -96,7 +96,7 @@
     {
       "group": "Windows",
       "name": "Restart",
-      "icon": "refresh",
+      "icon": "lc:e148",
       "color": "#FFB74D",
       "confirm": true,
       "note": "Hold to confirm",
@@ -110,7 +110,7 @@
     {
       "group": "Windows",
       "name": "Sleep",
-      "icon": "pause",
+      "icon": "lc:e11e",
       "color": "#7AA2F7",
       "confirm": true,
       "note": "Sleeps, never hibernates",
@@ -124,7 +124,7 @@
     {
       "group": "Windows",
       "name": "Sign out",
-      "icon": "close",
+      "icon": "lc:e10e",
       "color": "#FF7070",
       "confirm": true,
       "note": "Hold to confirm",
@@ -138,7 +138,7 @@
     {
       "group": "Windows",
       "name": "Game Bar",
-      "icon": "play",
+      "icon": "lc:e0df",
       "actions": [
         {
           "type": "hotkey",
@@ -149,7 +149,7 @@
     {
       "group": "Windows",
       "name": "New folder",
-      "icon": "folder",
+      "icon": "lc:e247",
       "note": "In File Explorer",
       "actions": [
         {
@@ -161,7 +161,7 @@
     {
       "group": "Windows",
       "name": "Rename",
-      "icon": "edit",
+      "icon": "lc:e265",
       "note": "Renames the selected file",
       "actions": [
         {
@@ -173,7 +173,7 @@
     {
       "group": "Windows",
       "name": "System info",
-      "icon": "list",
+      "icon": "lc:e0f9",
       "actions": [
         {
           "type": "open",
@@ -184,7 +184,7 @@
     {
       "group": "Browser",
       "name": "New window",
-      "icon": "plus",
+      "icon": "lc:e426",
       "actions": [
         {
           "type": "hotkey",
@@ -195,7 +195,7 @@
     {
       "group": "Browser",
       "name": "Private window",
-      "icon": "lock",
+      "icon": "lc:e0bb",
       "note": "Chrome and Edge",
       "actions": [
         {
@@ -207,7 +207,7 @@
     {
       "group": "Browser",
       "name": "Private (Firefox)",
-      "icon": "lock",
+      "icon": "lc:e0bb",
       "note": "Firefox",
       "actions": [
         {
@@ -219,7 +219,7 @@
     {
       "group": "Media",
       "name": "Shuffle",
-      "icon": "loop",
+      "icon": "lc:e15e",
       "note": "Any player in the Windows media controls",
       "actions": [
         {
@@ -231,7 +231,7 @@
     {
       "group": "Media",
       "name": "Repeat",
-      "icon": "refresh",
+      "icon": "lc:e146",
       "note": "Cycles off, all, one",
       "actions": [
         {
@@ -243,7 +243,7 @@
     {
       "group": "Productivity",
       "name": "Discord message",
-      "icon": "upload",
+      "icon": "lc:e152",
       "note": "Set DISCORD_WEBHOOK_URL in Windows",
       "actions": [
         {
@@ -260,7 +260,7 @@
     {
       "group": "Productivity",
       "name": "Telegram message",
-      "icon": "upload",
+      "icon": "lc:e152",
       "note": "Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in Windows",
       "actions": [
         {
@@ -277,7 +277,7 @@
     {
       "group": "Productivity",
       "name": "ntfy message",
-      "icon": "upload",
+      "icon": "lc:e152",
       "note": "Set NTFY_URL in Windows, for example https://ntfy.sh/your-topic",
       "actions": [
         {
@@ -291,7 +291,7 @@
     {
       "group": "Window management",
       "name": "Always on top",
-      "icon": "upload",
+      "icon": "lc:e259",
       "actions": [
         {
           "type": "window",
@@ -302,7 +302,7 @@
     {
       "group": "Window management",
       "name": "Close window",
-      "icon": "close",
+      "icon": "lc:e1b2",
       "actions": [
         {
           "type": "window",
@@ -313,7 +313,7 @@
     {
       "group": "Windows",
       "name": "Paste date",
-      "icon": "download",
+      "icon": "lc:e063",
       "actions": [
         {
           "type": "clipboard",
@@ -325,7 +325,7 @@
     {
       "group": "Browser",
       "name": "New tab",
-      "icon": "plus",
+      "icon": "lc:e13d",
       "actions": [
         {
           "type": "hotkey",
@@ -336,7 +336,7 @@
     {
       "group": "Browser",
       "name": "Close tab",
-      "icon": "close",
+      "icon": "lc:e1b2",
       "actions": [
         {
           "type": "hotkey",
@@ -347,7 +347,7 @@
     {
       "group": "Browser",
       "name": "Reopen tab",
-      "icon": "refresh",
+      "icon": "lc:e148",
       "actions": [
         {
           "type": "hotkey",
@@ -358,7 +358,7 @@
     {
       "group": "Browser",
       "name": "Next tab",
-      "icon": "download",
+      "icon": "lc:e049",
       "actions": [
         {
           "type": "hotkey",
@@ -369,7 +369,7 @@
     {
       "group": "Browser",
       "name": "Previous tab",
-      "icon": "upload",
+      "icon": "lc:e048",
       "actions": [
         {
           "type": "hotkey",
@@ -380,7 +380,7 @@
     {
       "group": "Browser",
       "name": "Address bar",
-      "icon": "edit",
+      "icon": "lc:e102",
       "actions": [
         {
           "type": "hotkey",
@@ -391,7 +391,7 @@
     {
       "group": "Browser",
       "name": "Refresh page",
-      "icon": "refresh",
+      "icon": "lc:e145",
       "actions": [
         {
           "type": "hotkey",
@@ -402,7 +402,7 @@
     {
       "group": "Meetings",
       "name": "Teams · microphone",
-      "icon": "wifi",
+      "icon": "lc:e118",
       "actions": [
         {
           "type": "hotkey",
@@ -413,7 +413,7 @@
     {
       "group": "Meetings",
       "name": "Teams · camera",
-      "icon": "bolt",
+      "icon": "lc:e1a5",
       "actions": [
         {
           "type": "hotkey",
@@ -424,7 +424,7 @@
     {
       "group": "Meetings",
       "name": "Zoom · microphone",
-      "icon": "wifi",
+      "icon": "lc:e118",
       "actions": [
         {
           "type": "hotkey",
@@ -435,7 +435,7 @@
     {
       "group": "Meetings",
       "name": "Zoom · camera",
-      "icon": "bolt",
+      "icon": "lc:e1a5",
       "actions": [
         {
           "type": "hotkey",
@@ -446,7 +446,7 @@
     {
       "group": "Meetings",
       "name": "Discord · microphone",
-      "icon": "wifi",
+      "icon": "lc:e118",
       "actions": [
         {
           "type": "hotkey",
@@ -457,7 +457,7 @@
     {
       "group": "Meetings",
       "name": "Discord · mute audio",
-      "icon": "minus",
+      "icon": "lc:e0f1",
       "actions": [
         {
           "type": "hotkey",
@@ -468,7 +468,7 @@
     {
       "group": "Media",
       "name": "Mute / unmute",
-      "icon": "minus",
+      "icon": "lc:e1ac",
       "actions": [
         {
           "type": "hotkey",
@@ -479,7 +479,7 @@
     {
       "group": "Media",
       "name": "Volume down",
-      "icon": "minus",
+      "icon": "lc:e1aa",
       "actions": [
         {
           "type": "hotkey",
@@ -490,7 +490,7 @@
     {
       "group": "Media",
       "name": "Volume up",
-      "icon": "plus",
+      "icon": "lc:e1ab",
       "actions": [
         {
           "type": "hotkey",
@@ -501,7 +501,7 @@
     {
       "group": "Media",
       "name": "Play / pause",
-      "icon": "play",
+      "icon": "lc:e13c",
       "actions": [
         {
           "type": "hotkey",
@@ -512,7 +512,7 @@
     {
       "group": "Media",
       "name": "Next track",
-      "icon": "refresh",
+      "icon": "lc:e160",
       "actions": [
         {
           "type": "hotkey",
@@ -523,7 +523,7 @@
     {
       "group": "Media",
       "name": "Previous track",
-      "icon": "loop",
+      "icon": "lc:e15f",
       "actions": [
         {
           "type": "hotkey",
@@ -614,7 +614,7 @@
         "Other devices"
       ],
       "name": "Remote volume +",
-      "icon": "plus",
+      "icon": "lc:e1ab",
       "label": "Remote vol +",
       "note": "A paired device (KDE Connect)",
       "actions": [
@@ -631,7 +631,7 @@
         "Other devices"
       ],
       "name": "Remote volume -",
-      "icon": "minus",
+      "icon": "lc:e1aa",
       "label": "Remote vol -",
       "note": "A paired device (KDE Connect)",
       "actions": [
@@ -645,7 +645,7 @@
     {
       "group": "Editing",
       "name": "Save",
-      "icon": "download",
+      "icon": "lc:e14d",
       "actions": [
         {
           "type": "hotkey",
@@ -656,7 +656,7 @@
     {
       "group": "Editing",
       "name": "Undo",
-      "icon": "loop",
+      "icon": "lc:e2a1",
       "actions": [
         {
           "type": "hotkey",
@@ -667,7 +667,7 @@
     {
       "group": "Editing",
       "name": "Redo",
-      "icon": "refresh",
+      "icon": "lc:e2a0",
       "actions": [
         {
           "type": "hotkey",
@@ -678,7 +678,7 @@
     {
       "group": "Editing",
       "name": "Cut",
-      "icon": "close",
+      "icon": "lc:e14e",
       "actions": [
         {
           "type": "hotkey",
@@ -689,7 +689,7 @@
     {
       "group": "Editing",
       "name": "Copy",
-      "icon": "list",
+      "icon": "lc:e09e",
       "actions": [
         {
           "type": "hotkey",
@@ -700,7 +700,7 @@
     {
       "group": "Editing",
       "name": "Paste",
-      "icon": "download",
+      "icon": "lc:e3e8",
       "actions": [
         {
           "type": "hotkey",
@@ -711,7 +711,7 @@
     {
       "group": "Codex",
       "name": "Start Codex",
-      "icon": "play",
+      "icon": "lc:e1bb",
       "color": "#35D07F",
       "actions": [
         {
@@ -723,7 +723,7 @@
     {
       "group": "Codex",
       "name": "Continue last Codex chat",
-      "icon": "refresh",
+      "icon": "lc:e13c",
       "color": "#35D07F",
       "actions": [
         {
@@ -735,7 +735,7 @@
     {
       "group": "Codex",
       "name": "New chat",
-      "icon": "plus",
+      "icon": "lc:e40c",
       "color": "#35D07F",
       "actions": [
         {
@@ -751,7 +751,7 @@
     {
       "group": "Codex",
       "name": "Resume chat",
-      "icon": "refresh",
+      "icon": "lc:e1f5",
       "color": "#35D07F",
       "actions": [
         {
@@ -767,7 +767,7 @@
     {
       "group": "Codex",
       "name": "Code review",
-      "icon": "ok",
+      "icon": "lc:e4aa",
       "color": "#35D07F",
       "actions": [
         {
@@ -783,7 +783,7 @@
     {
       "group": "Codex",
       "name": "Show diff",
-      "icon": "list",
+      "icon": "lc:e317",
       "color": "#35D07F",
       "actions": [
         {
@@ -799,7 +799,7 @@
     {
       "group": "Codex",
       "name": "Choose model",
-      "icon": "settings",
+      "icon": "lc:e0a9",
       "color": "#35D07F",
       "actions": [
         {
@@ -815,7 +815,7 @@
     {
       "group": "Codex",
       "name": "Choose reasoning",
-      "icon": "bolt",
+      "icon": "lc:e3c6",
       "color": "#35D07F",
       "actions": [
         {
@@ -831,7 +831,7 @@
     {
       "group": "Codex",
       "name": "Plan mode",
-      "icon": "list",
+      "icon": "lc:e1d0",
       "color": "#35D07F",
       "actions": [
         {
@@ -847,7 +847,7 @@
     {
       "group": "Codex",
       "name": "Status and usage",
-      "icon": "wifi",
+      "icon": "lc:e1bf",
       "color": "#35D07F",
       "actions": [
         {
@@ -863,7 +863,7 @@
     {
       "group": "Codex",
       "name": "Set goal",
-      "icon": "target",
+      "icon": "lc:e180",
       "color": "#35D07F",
       "actions": [
         {
@@ -875,7 +875,7 @@
     {
       "group": "Codex",
       "name": "Cancel run",
-      "icon": "stop",
+      "icon": "lc:e167",
       "color": "#FF7070",
       "actions": [
         {
@@ -887,7 +887,7 @@
     {
       "group": "Claude Code",
       "name": "Start Claude Code",
-      "icon": "play",
+      "icon": "lc:e1bb",
       "color": "#E69A62",
       "actions": [
         {
@@ -899,7 +899,7 @@
     {
       "group": "Claude Code",
       "name": "Continue Claude chat",
-      "icon": "refresh",
+      "icon": "lc:e1bb",
       "color": "#E69A62",
       "actions": [
         {
@@ -911,7 +911,7 @@
     {
       "group": "Claude Code",
       "name": "Resume Claude chat",
-      "icon": "folder",
+      "icon": "lc:e1bb",
       "color": "#E69A62",
       "actions": [
         {
@@ -923,7 +923,7 @@
     {
       "group": "Claude Code",
       "name": "Clear context",
-      "icon": "close",
+      "icon": "lc:e28f",
       "color": "#E69A62",
       "actions": [
         {
@@ -939,7 +939,7 @@
     {
       "group": "Claude Code",
       "name": "Compact context",
-      "icon": "download",
+      "icon": "lc:e11b",
       "color": "#E69A62",
       "actions": [
         {
@@ -955,7 +955,7 @@
     {
       "group": "Claude Code",
       "name": "Show context",
-      "icon": "list",
+      "icon": "lc:e529",
       "color": "#E69A62",
       "actions": [
         {
@@ -971,7 +971,7 @@
     {
       "group": "Claude Code",
       "name": "Choose model",
-      "icon": "settings",
+      "icon": "lc:e0a9",
       "color": "#E69A62",
       "actions": [
         {
@@ -987,7 +987,7 @@
     {
       "group": "Claude Code",
       "name": "Permissions",
-      "icon": "lock",
+      "icon": "lc:e158",
       "color": "#E69A62",
       "actions": [
         {
@@ -1003,7 +1003,7 @@
     {
       "group": "Claude Code",
       "name": "Plan mode",
-      "icon": "list",
+      "icon": "lc:e1d0",
       "color": "#E69A62",
       "actions": [
         {
@@ -1019,7 +1019,7 @@
     {
       "group": "Claude Code",
       "name": "Status",
-      "icon": "wifi",
+      "icon": "lc:e1bf",
       "color": "#E69A62",
       "actions": [
         {
@@ -1035,7 +1035,7 @@
     {
       "group": "Claude Code",
       "name": "Set goal",
-      "icon": "target",
+      "icon": "lc:e180",
       "color": "#E69A62",
       "actions": [
         {
@@ -1047,7 +1047,7 @@
     {
       "group": "Claude Code",
       "name": "Cancel run",
-      "icon": "stop",
+      "icon": "lc:e167",
       "color": "#FF7070",
       "actions": [
         {
@@ -1059,7 +1059,7 @@
     {
       "group": "ZCode",
       "name": "Open ZCode",
-      "icon": "play",
+      "icon": "lc:e1bb",
       "color": "#8B7CFF",
       "actions": [
         {
@@ -1071,7 +1071,7 @@
     {
       "group": "ZCode",
       "name": "New task",
-      "icon": "plus",
+      "icon": "lc:e40c",
       "color": "#8B7CFF",
       "actions": [
         {
@@ -1083,7 +1083,7 @@
     {
       "group": "ZCode",
       "name": "Command center",
-      "icon": "settings",
+      "icon": "lc:e29a",
       "color": "#8B7CFF",
       "actions": [
         {
@@ -1095,7 +1095,7 @@
     {
       "group": "ZCode",
       "name": "Choose model",
-      "icon": "settings",
+      "icon": "lc:e0a9",
       "color": "#8B7CFF",
       "actions": [
         {
@@ -1107,7 +1107,7 @@
     {
       "group": "ZCode",
       "name": "Choose thinking level",
-      "icon": "bolt",
+      "icon": "lc:e3c6",
       "color": "#8B7CFF",
       "actions": [
         {
@@ -1119,7 +1119,7 @@
     {
       "group": "ZCode",
       "name": "Change run mode",
-      "icon": "loop",
+      "icon": "lc:e146",
       "color": "#8B7CFF",
       "actions": [
         {
@@ -1131,7 +1131,7 @@
     {
       "group": "ZCode",
       "name": "Terminal panel",
-      "icon": "list",
+      "icon": "lc:e20a",
       "color": "#8B7CFF",
       "actions": [
         {
@@ -1143,7 +1143,7 @@
     {
       "group": "ZCode",
       "name": "Side panel",
-      "icon": "folder",
+      "icon": "lc:e12a",
       "color": "#8B7CFF",
       "actions": [
         {
@@ -1155,7 +1155,7 @@
     {
       "group": "ZCode",
       "name": "Right panel",
-      "icon": "folder",
+      "icon": "lc:e431",
       "color": "#8B7CFF",
       "actions": [
         {
@@ -1167,7 +1167,7 @@
     {
       "group": "ZCode",
       "name": "Find in conversation",
-      "icon": "search",
+      "icon": "lc:e151",
       "color": "#8B7CFF",
       "actions": [
         {
@@ -1179,7 +1179,7 @@
     {
       "group": "ZCode",
       "name": "Set goal",
-      "icon": "target",
+      "icon": "lc:e180",
       "color": "#8B7CFF",
       "actions": [
         {
@@ -1191,7 +1191,7 @@
     {
       "group": "ZCode",
       "name": "Compact context",
-      "icon": "download",
+      "icon": "lc:e11b",
       "color": "#8B7CFF",
       "actions": [
         {
@@ -1207,7 +1207,7 @@
     {
       "group": "Windows",
       "name": "Clipboard history",
-      "icon": "list",
+      "icon": "lc:e086",
       "color": "#35D07F",
       "actions": [
         {
@@ -1219,7 +1219,7 @@
     {
       "group": "Windows",
       "name": "Task view",
-      "icon": "list",
+      "icon": "lc:e0ff",
       "color": "#35D07F",
       "actions": [
         {
@@ -1231,7 +1231,7 @@
     {
       "group": "Windows",
       "name": "New virtual desktop",
-      "icon": "plus",
+      "icon": "lc:e173",
       "color": "#35D07F",
       "actions": [
         {
@@ -1243,7 +1243,7 @@
     {
       "group": "Windows",
       "name": "Previous desktop",
-      "icon": "upload",
+      "icon": "lc:e048",
       "color": "#35D07F",
       "actions": [
         {
@@ -1255,7 +1255,7 @@
     {
       "group": "Windows",
       "name": "Next desktop",
-      "icon": "download",
+      "icon": "lc:e049",
       "color": "#35D07F",
       "actions": [
         {
@@ -1267,7 +1267,7 @@
     {
       "group": "Windows",
       "name": "Close virtual desktop",
-      "icon": "close",
+      "icon": "lc:e1b2",
       "color": "#35D07F",
       "actions": [
         {
@@ -1279,7 +1279,7 @@
     {
       "group": "Windows",
       "name": "Snap window left",
-      "icon": "upload",
+      "icon": "lc:e12a",
       "color": "#35D07F",
       "actions": [
         {
@@ -1291,7 +1291,7 @@
     {
       "group": "Windows",
       "name": "Snap window right",
-      "icon": "download",
+      "icon": "lc:e431",
       "color": "#35D07F",
       "actions": [
         {
@@ -1303,7 +1303,7 @@
     {
       "group": "Windows",
       "name": "Quick settings",
-      "icon": "settings",
+      "icon": "lc:e29a",
       "color": "#35D07F",
       "actions": [
         {
@@ -1315,7 +1315,7 @@
     {
       "group": "Windows",
       "name": "Notification center",
-      "icon": "list",
+      "icon": "lc:e059",
       "color": "#35D07F",
       "actions": [
         {
@@ -1327,7 +1327,7 @@
     {
       "group": "Windows",
       "name": "Emoji and symbols",
-      "icon": "edit",
+      "icon": "lc:e164",
       "color": "#35D07F",
       "actions": [
         {
@@ -1339,7 +1339,7 @@
     {
       "group": "Windows",
       "name": "Microphone on / off",
-      "icon": "wifi",
+      "icon": "lc:e118",
       "color": "#35D07F",
       "actions": [
         {
@@ -1437,7 +1437,7 @@
     {
       "group": "Productivity",
       "name": "Start work session",
-      "icon": "play",
+      "icon": "lc:e1e0",
       "color": "#35D07F",
       "actions": [
         {
@@ -1465,7 +1465,7 @@
     {
       "group": "Window management",
       "name": "Window to left monitor",
-      "icon": "upload",
+      "icon": "lc:e12a",
       "color": "#64B5F6",
       "actions": [
         {
@@ -1477,7 +1477,7 @@
     {
       "group": "Window management",
       "name": "Window to right monitor",
-      "icon": "download",
+      "icon": "lc:e431",
       "color": "#64B5F6",
       "actions": [
         {
@@ -1489,7 +1489,7 @@
     {
       "group": "Window management",
       "name": "Show snap layouts",
-      "icon": "list",
+      "icon": "lc:e1c1",
       "color": "#64B5F6",
       "actions": [
         {
@@ -1501,7 +1501,7 @@
     {
       "group": "Window management",
       "name": "Maximize window",
-      "icon": "plus",
+      "icon": "lc:e113",
       "color": "#64B5F6",
       "actions": [
         {
@@ -1513,7 +1513,7 @@
     {
       "group": "Window management",
       "name": "Minimize window",
-      "icon": "minus",
+      "icon": "lc:e11b",
       "color": "#64B5F6",
       "actions": [
         {
@@ -1525,7 +1525,7 @@
     {
       "group": "PowerToys",
       "name": "Always on top",
-      "icon": "upload",
+      "icon": "lc:e259",
       "color": "#A78BFA",
       "actions": [
         {
@@ -1537,7 +1537,7 @@
     {
       "group": "PowerToys",
       "name": "Color picker",
-      "icon": "target",
+      "icon": "lc:e13b",
       "color": "#A78BFA",
       "actions": [
         {
@@ -1549,7 +1549,7 @@
     {
       "group": "PowerToys",
       "name": "Extract text (OCR)",
-      "icon": "search",
+      "icon": "lc:e538",
       "color": "#A78BFA",
       "actions": [
         {
@@ -1561,7 +1561,7 @@
     {
       "group": "PowerToys",
       "name": "Paste special",
-      "icon": "edit",
+      "icon": "lc:e309",
       "color": "#A78BFA",
       "actions": [
         {
@@ -1573,7 +1573,7 @@
     {
       "group": "PowerToys",
       "name": "Paste plain text",
-      "icon": "edit",
+      "icon": "lc:e309",
       "color": "#A78BFA",
       "actions": [
         {
@@ -1585,7 +1585,7 @@
     {
       "group": "PowerToys",
       "name": "Command palette",
-      "icon": "search",
+      "icon": "lc:e09a",
       "color": "#A78BFA",
       "actions": [
         {
@@ -1597,7 +1597,7 @@
     {
       "group": "PowerToys",
       "name": "Workspaces",
-      "icon": "folder",
+      "icon": "lc:e470",
       "color": "#A78BFA",
       "actions": [
         {
@@ -1609,7 +1609,7 @@
     {
       "group": "Meetings",
       "name": "Teams · share content",
-      "icon": "upload",
+      "icon": "lc:e14f",
       "color": "#5B5FC7",
       "actions": [
         {
@@ -1621,7 +1621,7 @@
     {
       "group": "Meetings",
       "name": "Teams · raise hand",
-      "icon": "upload",
+      "icon": "lc:e1d7",
       "color": "#5B5FC7",
       "actions": [
         {
@@ -1633,7 +1633,7 @@
     {
       "group": "Meetings",
       "name": "Teams · leave call",
-      "icon": "close",
+      "icon": "lc:e138",
       "color": "#F06A6A",
       "actions": [
         {
@@ -1645,7 +1645,7 @@
     {
       "group": "Meetings",
       "name": "Zoom · share screen",
-      "icon": "upload",
+      "icon": "lc:e14f",
       "color": "#2D8CFF",
       "actions": [
         {
@@ -1657,7 +1657,7 @@
     {
       "group": "Meetings",
       "name": "Zoom · raise hand",
-      "icon": "upload",
+      "icon": "lc:e1d7",
       "color": "#2D8CFF",
       "actions": [
         {
@@ -1669,7 +1669,7 @@
     {
       "group": "Meetings",
       "name": "Zoom · chat",
-      "icon": "edit",
+      "icon": "lc:e117",
       "color": "#2D8CFF",
       "actions": [
         {
@@ -1681,7 +1681,7 @@
     {
       "group": "Meetings",
       "name": "Zoom · end / leave",
-      "icon": "close",
+      "icon": "lc:e138",
       "color": "#F06A6A",
       "actions": [
         {
@@ -1693,7 +1693,7 @@
     {
       "group": "VS Code",
       "name": "Command palette",
-      "icon": "search",
+      "icon": "lc:e09a",
       "color": "#23A8F2",
       "actions": [
         {
@@ -1705,7 +1705,7 @@
     {
       "group": "VS Code",
       "name": "Quick open file",
-      "icon": "search",
+      "icon": "lc:e09a",
       "color": "#23A8F2",
       "actions": [
         {
@@ -1717,7 +1717,7 @@
     {
       "group": "VS Code",
       "name": "Integrated terminal",
-      "icon": "list",
+      "icon": "lc:e20a",
       "color": "#23A8F2",
       "actions": [
         {
@@ -1729,7 +1729,7 @@
     {
       "group": "VS Code",
       "name": "Source control",
-      "icon": "refresh",
+      "icon": "lc:e0e2",
       "color": "#23A8F2",
       "actions": [
         {
@@ -1741,7 +1741,7 @@
     {
       "group": "VS Code",
       "name": "Run build task",
-      "icon": "play",
+      "icon": "lc:e0ec",
       "color": "#23A8F2",
       "actions": [
         {
@@ -1753,7 +1753,7 @@
     {
       "group": "VS Code",
       "name": "Show problems",
-      "icon": "target",
+      "icon": "lc:e193",
       "color": "#23A8F2",
       "actions": [
         {
@@ -1765,7 +1765,7 @@
     {
       "group": "VS Code",
       "name": "Start debugging",
-      "icon": "play",
+      "icon": "lc:e20c",
       "color": "#23A8F2",
       "actions": [
         {
@@ -1777,7 +1777,7 @@
     {
       "group": "VS Code",
       "name": "Format document",
-      "icon": "ok",
+      "icon": "lc:e357",
       "color": "#23A8F2",
       "actions": [
         {
@@ -1789,7 +1789,7 @@
     {
       "group": "GitHub Desktop",
       "name": "Show changes",
-      "icon": "edit",
+      "icon": "lc:e317",
       "color": "#8B7CFF",
       "actions": [
         {
@@ -1801,7 +1801,7 @@
     {
       "group": "GitHub Desktop",
       "name": "Show history",
-      "icon": "list",
+      "icon": "lc:e1f5",
       "color": "#8B7CFF",
       "actions": [
         {
@@ -1813,7 +1813,7 @@
     {
       "group": "GitHub Desktop",
       "name": "Switch branch",
-      "icon": "refresh",
+      "icon": "lc:e0e2",
       "color": "#8B7CFF",
       "actions": [
         {
@@ -1825,7 +1825,7 @@
     {
       "group": "GitHub Desktop",
       "name": "Pull",
-      "icon": "download",
+      "icon": "lc:e0b2",
       "color": "#8B7CFF",
       "actions": [
         {
@@ -1837,7 +1837,7 @@
     {
       "group": "GitHub Desktop",
       "name": "Push",
-      "icon": "upload",
+      "icon": "lc:e19e",
       "color": "#8B7CFF",
       "actions": [
         {
@@ -1849,7 +1849,7 @@
     {
       "group": "GitHub Desktop",
       "name": "Open terminal",
-      "icon": "list",
+      "icon": "lc:e20a",
       "color": "#8B7CFF",
       "actions": [
         {
@@ -1861,7 +1861,7 @@
     {
       "group": "GitHub Desktop",
       "name": "Open in Explorer",
-      "icon": "folder",
+      "icon": "lc:e247",
       "color": "#8B7CFF",
       "actions": [
         {
@@ -1873,7 +1873,7 @@
     {
       "group": "GitHub Desktop",
       "name": "Open in editor",
-      "icon": "edit",
+      "icon": "lc:e093",
       "color": "#8B7CFF",
       "actions": [
         {
@@ -1885,7 +1885,7 @@
     {
       "group": "GitHub Desktop",
       "name": "Show pull request",
-      "icon": "upload",
+      "icon": "lc:e0e5",
       "color": "#8B7CFF",
       "actions": [
         {
@@ -1897,7 +1897,7 @@
     {
       "group": "GitHub Desktop",
       "name": "Update from main branch",
-      "icon": "refresh",
+      "icon": "lc:e0e2",
       "color": "#8B7CFF",
       "actions": [
         {
@@ -1909,7 +1909,7 @@
     {
       "group": "GitHub Desktop",
       "name": "Stash changes",
-      "icon": "download",
+      "icon": "lc:e317",
       "color": "#8B7CFF",
       "actions": [
         {
@@ -1930,7 +1930,7 @@
             {
               "id": 1,
               "label": "Mute / unmute",
-              "icon": "minus",
+              "icon": "lc:e1ac",
               "color": "#35D07F",
               "actions": [
                 {
@@ -1942,7 +1942,7 @@
             {
               "id": 2,
               "label": "Volume -",
-              "icon": "minus",
+              "icon": "lc:e1aa",
               "color": "#35D07F",
               "actions": [
                 {
@@ -1954,7 +1954,7 @@
             {
               "id": 3,
               "label": "Volume +",
-              "icon": "plus",
+              "icon": "lc:e1ab",
               "color": "#35D07F",
               "actions": [
                 {
@@ -1966,7 +1966,7 @@
             {
               "id": 4,
               "label": "Play / pause",
-              "icon": "play",
+              "icon": "lc:e13c",
               "color": "#35D07F",
               "actions": [
                 {
@@ -1978,7 +1978,7 @@
             {
               "id": 5,
               "label": "System",
-              "icon": "settings",
+              "icon": "lc:e603",
               "color": "#64B5F6",
               "actions": [
                 {
@@ -1990,7 +1990,7 @@
             {
               "id": 6,
               "label": "Apps",
-              "icon": "folder",
+              "icon": "lc:e0ff",
               "color": "#64B5F6",
               "actions": [
                 {
@@ -2002,7 +2002,7 @@
             {
               "id": 7,
               "label": "Start Codex",
-              "icon": "target",
+              "icon": "lc:e1bb",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2014,7 +2014,7 @@
             {
               "id": 8,
               "label": "Start Claude",
-              "icon": "bolt",
+              "icon": "lc:e1bb",
               "color": "#E69A62",
               "actions": [
                 {
@@ -2026,7 +2026,7 @@
             {
               "id": 9,
               "label": "Open ZCode",
-              "icon": "play",
+              "icon": "lc:e1bb",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -2038,7 +2038,7 @@
             {
               "id": 10,
               "label": "VS Code",
-              "icon": "edit",
+              "icon": "lc:e093",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2050,7 +2050,7 @@
             {
               "id": 11,
               "label": "Terminal",
-              "icon": "list",
+              "icon": "lc:e20a",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2062,7 +2062,7 @@
             {
               "id": 12,
               "label": "Explorer",
-              "icon": "folder",
+              "icon": "lc:e247",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2074,7 +2074,7 @@
             {
               "id": 13,
               "label": "Screenshot",
-              "icon": "bolt",
+              "icon": "lc:e064",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2086,7 +2086,7 @@
             {
               "id": 14,
               "label": "Clipboard history",
-              "icon": "list",
+              "icon": "lc:e086",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2098,7 +2098,7 @@
             {
               "id": 15,
               "label": "Task view",
-              "icon": "list",
+              "icon": "lc:e0ff",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2110,7 +2110,7 @@
             {
               "id": 16,
               "label": "Prev desktop",
-              "icon": "upload",
+              "icon": "lc:e048",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2122,7 +2122,7 @@
             {
               "id": 17,
               "label": "Next desktop",
-              "icon": "download",
+              "icon": "lc:e049",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2136,7 +2136,7 @@
             {
               "id": 1,
               "label": "Lock PC",
-              "icon": "stop",
+              "icon": "lc:e10b",
               "color": "#FF7070",
               "actions": [
                 {
@@ -2148,7 +2148,7 @@
             {
               "id": 2,
               "label": "Tasks",
-              "icon": "list",
+              "icon": "lc:e038",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2160,7 +2160,7 @@
             {
               "id": 3,
               "label": "Show desktop",
-              "icon": "home",
+              "icon": "lc:e11d",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2172,7 +2172,7 @@
             {
               "id": 4,
               "label": "Windows search",
-              "icon": "search",
+              "icon": "lc:e151",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2184,7 +2184,7 @@
             {
               "id": 5,
               "label": "Quick settings",
-              "icon": "settings",
+              "icon": "lc:e29a",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2196,7 +2196,7 @@
             {
               "id": 6,
               "label": "Notifications",
-              "icon": "list",
+              "icon": "lc:e059",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2208,7 +2208,7 @@
             {
               "id": 7,
               "label": "New desktop",
-              "icon": "plus",
+              "icon": "lc:e173",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2220,7 +2220,7 @@
             {
               "id": 8,
               "label": "Close desktop",
-              "icon": "close",
+              "icon": "lc:e1b2",
               "color": "#FFB067",
               "actions": [
                 {
@@ -2232,7 +2232,7 @@
             {
               "id": 9,
               "label": "Snap left",
-              "icon": "upload",
+              "icon": "lc:e12a",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2244,7 +2244,7 @@
             {
               "id": 10,
               "label": "Snap right",
-              "icon": "download",
+              "icon": "lc:e431",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2256,7 +2256,7 @@
             {
               "id": 11,
               "label": "Maximize",
-              "icon": "upload",
+              "icon": "lc:e113",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2268,7 +2268,7 @@
             {
               "id": 12,
               "label": "Minimize",
-              "icon": "download",
+              "icon": "lc:e11b",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2280,7 +2280,7 @@
             {
               "id": 13,
               "label": "Settings",
-              "icon": "settings",
+              "icon": "lc:e154",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2292,7 +2292,7 @@
             {
               "id": 14,
               "label": "Calculator",
-              "icon": "plus",
+              "icon": "lc:e1bc",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2304,7 +2304,7 @@
             {
               "id": 15,
               "label": "Emoji",
-              "icon": "edit",
+              "icon": "lc:e164",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2316,7 +2316,7 @@
             {
               "id": 16,
               "label": "Microphone",
-              "icon": "wifi",
+              "icon": "lc:e118",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2328,7 +2328,7 @@
             {
               "id": 17,
               "label": "Screenshot",
-              "icon": "bolt",
+              "icon": "lc:e064",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2342,7 +2342,7 @@
             {
               "id": 1,
               "label": "Browser",
-              "icon": "wifi",
+              "icon": "lc:e0e8",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2354,7 +2354,7 @@
             {
               "id": 2,
               "label": "VS Code",
-              "icon": "edit",
+              "icon": "lc:e093",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2366,7 +2366,7 @@
             {
               "id": 3,
               "label": "Terminal",
-              "icon": "list",
+              "icon": "lc:e20a",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2378,7 +2378,7 @@
             {
               "id": 4,
               "label": "Explorer",
-              "icon": "folder",
+              "icon": "lc:e247",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2390,7 +2390,7 @@
             {
               "id": 5,
               "label": "Calculator",
-              "icon": "plus",
+              "icon": "lc:e1bc",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2402,7 +2402,7 @@
             {
               "id": 6,
               "label": "Notepad",
-              "icon": "edit",
+              "icon": "lc:e596",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2414,7 +2414,7 @@
             {
               "id": 7,
               "label": "GitHub",
-              "icon": "wifi",
+              "icon": "lc:e0e2",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2426,7 +2426,7 @@
             {
               "id": 8,
               "label": "ChatGPT",
-              "icon": "target",
+              "icon": "lc:e05f",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2438,7 +2438,7 @@
             {
               "id": 9,
               "label": "Codex docs",
-              "icon": "target",
+              "icon": "lc:e1bb",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2450,7 +2450,7 @@
             {
               "id": 10,
               "label": "Claude docs",
-              "icon": "bolt",
+              "icon": "lc:e1bb",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2462,7 +2462,7 @@
             {
               "id": 11,
               "label": "ZCode docs",
-              "icon": "play",
+              "icon": "lc:e1bb",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2474,7 +2474,7 @@
             {
               "id": 12,
               "label": "New tab",
-              "icon": "plus",
+              "icon": "lc:e13d",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2486,7 +2486,7 @@
             {
               "id": 13,
               "label": "Close tab",
-              "icon": "close",
+              "icon": "lc:e1b2",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2498,7 +2498,7 @@
             {
               "id": 14,
               "label": "Reopen tab",
-              "icon": "refresh",
+              "icon": "lc:e148",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2510,7 +2510,7 @@
             {
               "id": 15,
               "label": "Previous tab",
-              "icon": "upload",
+              "icon": "lc:e048",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2522,7 +2522,7 @@
             {
               "id": 16,
               "label": "Next tab",
-              "icon": "download",
+              "icon": "lc:e049",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2534,7 +2534,7 @@
             {
               "id": 17,
               "label": "Find",
-              "icon": "search",
+              "icon": "lc:e151",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2549,7 +2549,7 @@
           {
             "id": 18,
             "label": "Home",
-            "icon": "home",
+            "icon": "lc:e0f5",
             "color": "#64B5F6",
             "actions": [
               {
@@ -2571,7 +2571,7 @@
             {
               "id": 1,
               "label": "Lock PC",
-              "icon": "stop",
+              "icon": "lc:e10b",
               "color": "#FF7070",
               "actions": [
                 {
@@ -2583,7 +2583,7 @@
             {
               "id": 2,
               "label": "Desktop",
-              "icon": "home",
+              "icon": "lc:e11d",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2595,7 +2595,7 @@
             {
               "id": 3,
               "label": "Tasks",
-              "icon": "list",
+              "icon": "lc:e038",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2607,7 +2607,7 @@
             {
               "id": 4,
               "label": "Explorer",
-              "icon": "folder",
+              "icon": "lc:e247",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2619,7 +2619,7 @@
             {
               "id": 5,
               "label": "Settings",
-              "icon": "settings",
+              "icon": "lc:e154",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2631,7 +2631,7 @@
             {
               "id": 6,
               "label": "Calculator",
-              "icon": "plus",
+              "icon": "lc:e1bc",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2643,7 +2643,7 @@
             {
               "id": 7,
               "label": "Screenshot",
-              "icon": "bolt",
+              "icon": "lc:e064",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2655,7 +2655,7 @@
             {
               "id": 8,
               "label": "Mute",
-              "icon": "minus",
+              "icon": "lc:e1ac",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2667,7 +2667,7 @@
             {
               "id": 9,
               "label": "Vol -",
-              "icon": "minus",
+              "icon": "lc:e1aa",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2679,7 +2679,7 @@
             {
               "id": 10,
               "label": "Vol +",
-              "icon": "plus",
+              "icon": "lc:e1ab",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2691,7 +2691,7 @@
             {
               "id": 11,
               "label": "Play/pause",
-              "icon": "play",
+              "icon": "lc:e13c",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2703,7 +2703,7 @@
             {
               "id": 12,
               "label": "Previous",
-              "icon": "loop",
+              "icon": "lc:e15f",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2715,7 +2715,7 @@
             {
               "id": 13,
               "label": "Next",
-              "icon": "refresh",
+              "icon": "lc:e160",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2727,7 +2727,7 @@
             {
               "id": 14,
               "label": "Cut",
-              "icon": "close",
+              "icon": "lc:e14e",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2739,7 +2739,7 @@
             {
               "id": 15,
               "label": "Copy",
-              "icon": "list",
+              "icon": "lc:e09e",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2751,7 +2751,7 @@
             {
               "id": 16,
               "label": "Paste",
-              "icon": "download",
+              "icon": "lc:e3e8",
               "color": "#35D07F",
               "actions": [
                 {
@@ -2836,7 +2836,19 @@
               ]
             },
             {
-              "id": 6,
+              "label": "Tab search",
+              "icon": "lc:e151",
+              "color": "#64B5F6",
+              "actions": [
+                {
+                  "type": "hotkey",
+                  "keys": "ctrl+shift+a"
+                }
+              ],
+              "id": 6
+            },
+            {
+              "id": 7,
               "label": "Address bar",
               "icon": "lc:e0e8",
               "color": "#64B5F6",
@@ -2848,8 +2860,8 @@
               ]
             },
             {
-              "id": 7,
-              "label": "Back",
+              "id": 8,
+              "label": "Page back",
               "icon": "lc:e048",
               "color": "#64B5F6",
               "actions": [
@@ -2860,8 +2872,8 @@
               ]
             },
             {
-              "id": 8,
-              "label": "Forward",
+              "id": 9,
+              "label": "Page fwd",
               "icon": "lc:e049",
               "color": "#64B5F6",
               "actions": [
@@ -2872,7 +2884,7 @@
               ]
             },
             {
-              "id": 9,
+              "id": 10,
               "label": "Refresh",
               "icon": "lc:e149",
               "color": "#35D07F",
@@ -2884,7 +2896,7 @@
               ]
             },
             {
-              "id": 10,
+              "id": 11,
               "label": "Hard refresh",
               "icon": "lc:e148",
               "color": "#FFB74D",
@@ -2896,7 +2908,7 @@
               ]
             },
             {
-              "id": 11,
+              "id": 12,
               "label": "Find",
               "icon": "lc:e151",
               "color": "#64B5F6",
@@ -2908,7 +2920,7 @@
               ]
             },
             {
-              "id": 12,
+              "id": 13,
               "label": "Bookmark",
               "icon": "lc:e176",
               "color": "#FFB74D",
@@ -2920,7 +2932,103 @@
               ]
             },
             {
-              "id": 13,
+              "label": "New window",
+              "icon": "lc:e426",
+              "color": "#35D07F",
+              "actions": [
+                {
+                  "type": "hotkey",
+                  "keys": "ctrl+n"
+                }
+              ],
+              "id": 14
+            },
+            {
+              "id": 15,
+              "label": "DevTools",
+              "icon": "lc:e093",
+              "color": "#B388FF",
+              "actions": [
+                {
+                  "type": "hotkey",
+                  "keys": "f12"
+                }
+              ]
+            },
+            {
+              "id": 16,
+              "label": "Inspect",
+              "icon": "lc:e120",
+              "color": "#B388FF",
+              "actions": [
+                {
+                  "type": "hotkey",
+                  "keys": "ctrl+shift+c"
+                }
+              ]
+            },
+            {
+              "id": 17,
+              "label": "Console",
+              "icon": "lc:e20a",
+              "color": "#B388FF",
+              "actions": [
+                {
+                  "type": "hotkey",
+                  "keys": "ctrl+shift+j"
+                }
+              ]
+            },
+            {
+              "id": 18,
+              "label": "Zoom in",
+              "icon": "lc:e1b6",
+              "color": "#64B5F6",
+              "actions": [
+                {
+                  "type": "hotkey",
+                  "keys": "ctrl+equals"
+                }
+              ]
+            },
+            {
+              "id": 19,
+              "label": "Zoom out",
+              "icon": "lc:e1b7",
+              "color": "#64B5F6",
+              "actions": [
+                {
+                  "type": "hotkey",
+                  "keys": "ctrl+minus"
+                }
+              ]
+            },
+            {
+              "id": 20,
+              "label": "Reset zoom",
+              "icon": "lc:e537",
+              "color": "#64B5F6",
+              "actions": [
+                {
+                  "type": "hotkey",
+                  "keys": "ctrl+0"
+                }
+              ]
+            },
+            {
+              "id": 21,
+              "label": "View source",
+              "icon": "lc:e206",
+              "color": "#B388FF",
+              "actions": [
+                {
+                  "type": "hotkey",
+                  "keys": "ctrl+u"
+                }
+              ]
+            },
+            {
+              "id": 22,
               "label": "Incognito",
               "icon": "lc:e0bb",
               "color": "#B388FF",
@@ -2932,7 +3040,7 @@
               ]
             },
             {
-              "id": 14,
+              "id": 23,
               "label": "History",
               "icon": "lc:e1f5",
               "color": "#90A4AE",
@@ -2944,7 +3052,7 @@
               ]
             },
             {
-              "id": 15,
+              "id": 24,
               "label": "Downloads",
               "icon": "lc:e0b2",
               "color": "#90A4AE",
@@ -2956,19 +3064,7 @@
               ]
             },
             {
-              "id": 16,
-              "label": "Developer",
-              "icon": "lc:e093",
-              "color": "#B388FF",
-              "actions": [
-                {
-                  "type": "folder",
-                  "page": "developer"
-                }
-              ]
-            },
-            {
-              "id": 17,
+              "id": 25,
               "label": "Play / pause",
               "icon": "lc:e13c",
               "color": "#35D07F",
@@ -2976,6 +3072,30 @@
                 {
                   "type": "hotkey",
                   "keys": "playpause"
+                }
+              ]
+            },
+            {
+              "id": 26,
+              "label": "Full screen",
+              "icon": "lc:e112",
+              "color": "#35D07F",
+              "actions": [
+                {
+                  "type": "hotkey",
+                  "keys": "f11"
+                }
+              ]
+            },
+            {
+              "id": 27,
+              "label": "Developer",
+              "icon": "lc:e093",
+              "color": "#B388FF",
+              "actions": [
+                {
+                  "type": "folder",
+                  "page": "developer"
                 }
               ]
             }
@@ -3030,91 +3150,31 @@
               ]
             },
             {
-              "id": 5,
-              "label": "Zoom in",
-              "icon": "lc:e1b6",
+              "label": "Device mode",
+              "icon": "lc:e3a2",
               "color": "#64B5F6",
               "actions": [
                 {
                   "type": "hotkey",
-                  "keys": "ctrl+equals"
+                  "keys": "ctrl+shift+m"
                 }
-              ]
+              ],
+              "id": 5
             },
             {
-              "id": 6,
-              "label": "Zoom out",
-              "icon": "lc:e1b7",
-              "color": "#64B5F6",
+              "label": "Run command",
+              "icon": "lc:e09a",
+              "color": "#B388FF",
               "actions": [
                 {
                   "type": "hotkey",
-                  "keys": "ctrl+minus"
+                  "keys": "ctrl+shift+p"
                 }
-              ]
+              ],
+              "id": 6
             },
             {
               "id": 7,
-              "label": "Reset zoom",
-              "icon": "lc:e537",
-              "color": "#64B5F6",
-              "actions": [
-                {
-                  "type": "hotkey",
-                  "keys": "ctrl+0"
-                }
-              ]
-            },
-            {
-              "id": 8,
-              "label": "Full screen",
-              "icon": "lc:e112",
-              "color": "#35D07F",
-              "actions": [
-                {
-                  "type": "hotkey",
-                  "keys": "f11"
-                }
-              ]
-            },
-            {
-              "id": 9,
-              "label": "Print",
-              "icon": "lc:e141",
-              "color": "#90A4AE",
-              "actions": [
-                {
-                  "type": "hotkey",
-                  "keys": "ctrl+p"
-                }
-              ]
-            },
-            {
-              "id": 10,
-              "label": "Save page",
-              "icon": "lc:e14d",
-              "color": "#35D07F",
-              "actions": [
-                {
-                  "type": "hotkey",
-                  "keys": "ctrl+s"
-                }
-              ]
-            },
-            {
-              "id": 11,
-              "label": "Bookmarks bar",
-              "icon": "lc:e060",
-              "color": "#FFB74D",
-              "actions": [
-                {
-                  "type": "hotkey",
-                  "keys": "ctrl+shift+b"
-                }
-              ]
-            },
-            {
-              "id": 12,
               "label": "Task manager",
               "icon": "lc:e0a9",
               "color": "#90A4AE",
@@ -3126,7 +3186,43 @@
               ]
             },
             {
-              "id": 13,
+              "id": 8,
+              "label": "Print",
+              "icon": "lc:e141",
+              "color": "#90A4AE",
+              "actions": [
+                {
+                  "type": "hotkey",
+                  "keys": "ctrl+p"
+                }
+              ]
+            },
+            {
+              "id": 9,
+              "label": "Save page",
+              "icon": "lc:e14d",
+              "color": "#35D07F",
+              "actions": [
+                {
+                  "type": "hotkey",
+                  "keys": "ctrl+s"
+                }
+              ]
+            },
+            {
+              "id": 10,
+              "label": "Bookmarks bar",
+              "icon": "lc:e060",
+              "color": "#FFB74D",
+              "actions": [
+                {
+                  "type": "hotkey",
+                  "keys": "ctrl+shift+b"
+                }
+              ]
+            },
+            {
+              "id": 11,
               "label": "Clear data",
               "icon": "lc:e18e",
               "color": "#FF7070",
@@ -3138,21 +3234,105 @@
               ]
             },
             {
-              "id": 17,
+              "id": 12,
+              "label": "Network",
+              "icon": "lc:e125",
+              "color": "#64B5F6",
+              "actions": [
+                {
+                  "type": "hotkey",
+                  "keys": "ctrl+shift+p"
+                },
+                {
+                  "type": "delay",
+                  "ms": 250
+                },
+                {
+                  "type": "text",
+                  "text": "Show Network"
+                },
+                {
+                  "type": "delay",
+                  "ms": 250
+                },
+                {
+                  "type": "hotkey",
+                  "keys": "enter"
+                }
+              ]
+            },
+            {
+              "id": 13,
+              "label": "Sources",
+              "icon": "lc:e206",
+              "color": "#64B5F6",
+              "actions": [
+                {
+                  "type": "hotkey",
+                  "keys": "ctrl+shift+p"
+                },
+                {
+                  "type": "delay",
+                  "ms": 250
+                },
+                {
+                  "type": "text",
+                  "text": "Show Sources"
+                },
+                {
+                  "type": "delay",
+                  "ms": 250
+                },
+                {
+                  "type": "hotkey",
+                  "keys": "enter"
+                }
+              ]
+            },
+            {
+              "id": 14,
+              "label": "Performance",
+              "icon": "lc:e1bf",
+              "color": "#64B5F6",
+              "actions": [
+                {
+                  "type": "hotkey",
+                  "keys": "ctrl+shift+p"
+                },
+                {
+                  "type": "delay",
+                  "ms": 250
+                },
+                {
+                  "type": "text",
+                  "text": "Show Performance"
+                },
+                {
+                  "type": "delay",
+                  "ms": 250
+                },
+                {
+                  "type": "hotkey",
+                  "keys": "enter"
+                }
+              ]
+            },
+            {
               "label": "Back",
-              "icon": "lc:e06e",
+              "icon": "lc:e048",
               "color": "#64B5F6",
               "actions": [
                 {
                   "type": "back"
                 }
-              ]
+              ],
+              "id": 27
             }
           ]
         },
         "pinned": [
           {
-            "id": 18,
+            "id": 28,
             "label": "Home",
             "icon": "lc:e0f5",
             "color": "#64B5F6",
@@ -3160,8 +3340,27 @@
               {
                 "type": "home"
               }
+            ],
+            "hold_actions": [
+              {
+                "type": "profile_lock"
+              }
             ]
           }
+        ],
+        "grids": {
+          "main": [
+            7,
+            4
+          ],
+          "developer": [
+            7,
+            4
+          ]
+        },
+        "pinned_grid": [
+          7,
+          4
         ]
       }
     },
@@ -3179,7 +3378,7 @@
             {
               "id": 1,
               "label": "Teams mic",
-              "icon": "minus",
+              "icon": "lc:e118",
               "color": "#5B5FC7",
               "actions": [
                 {
@@ -3191,7 +3390,7 @@
             {
               "id": 2,
               "label": "Teams camera",
-              "icon": "target",
+              "icon": "lc:e1a5",
               "color": "#5B5FC7",
               "actions": [
                 {
@@ -3203,7 +3402,7 @@
             {
               "id": 3,
               "label": "Teams share",
-              "icon": "upload",
+              "icon": "lc:e14f",
               "color": "#5B5FC7",
               "actions": [
                 {
@@ -3215,7 +3414,7 @@
             {
               "id": 4,
               "label": "Teams hand",
-              "icon": "upload",
+              "icon": "lc:e1d7",
               "color": "#5B5FC7",
               "actions": [
                 {
@@ -3227,7 +3426,7 @@
             {
               "id": 5,
               "label": "Teams leave",
-              "icon": "close",
+              "icon": "lc:e138",
               "color": "#F06A6A",
               "actions": [
                 {
@@ -3239,7 +3438,7 @@
             {
               "id": 6,
               "label": "Zoom mic",
-              "icon": "minus",
+              "icon": "lc:e118",
               "color": "#2D8CFF",
               "actions": [
                 {
@@ -3251,7 +3450,7 @@
             {
               "id": 7,
               "label": "Zoom camera",
-              "icon": "target",
+              "icon": "lc:e1a5",
               "color": "#2D8CFF",
               "actions": [
                 {
@@ -3263,7 +3462,7 @@
             {
               "id": 8,
               "label": "Zoom share",
-              "icon": "upload",
+              "icon": "lc:e14f",
               "color": "#2D8CFF",
               "actions": [
                 {
@@ -3275,7 +3474,7 @@
             {
               "id": 9,
               "label": "Zoom hand",
-              "icon": "upload",
+              "icon": "lc:e1d7",
               "color": "#2D8CFF",
               "actions": [
                 {
@@ -3287,7 +3486,7 @@
             {
               "id": 10,
               "label": "Zoom chat",
-              "icon": "edit",
+              "icon": "lc:e117",
               "color": "#2D8CFF",
               "actions": [
                 {
@@ -3299,7 +3498,7 @@
             {
               "id": 11,
               "label": "Zoom leave",
-              "icon": "close",
+              "icon": "lc:e138",
               "color": "#F06A6A",
               "actions": [
                 {
@@ -3311,7 +3510,7 @@
             {
               "id": 12,
               "label": "Discord mic",
-              "icon": "minus",
+              "icon": "lc:e118",
               "color": "#5865F2",
               "actions": [
                 {
@@ -3323,7 +3522,7 @@
             {
               "id": 13,
               "label": "Discord audio",
-              "icon": "minus",
+              "icon": "lc:e0f1",
               "color": "#5865F2",
               "actions": [
                 {
@@ -3335,7 +3534,7 @@
             {
               "id": 14,
               "label": "Screenshot",
-              "icon": "target",
+              "icon": "lc:e064",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3347,7 +3546,7 @@
             {
               "id": 15,
               "label": "Mute / unmute",
-              "icon": "minus",
+              "icon": "lc:e1ac",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3359,7 +3558,7 @@
             {
               "id": 16,
               "label": "Volume -",
-              "icon": "minus",
+              "icon": "lc:e1aa",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3371,7 +3570,7 @@
             {
               "id": 17,
               "label": "Volume +",
-              "icon": "plus",
+              "icon": "lc:e1ab",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3383,7 +3582,7 @@
             {
               "id": 18,
               "label": "Always on top",
-              "icon": "upload",
+              "icon": "lc:e259",
               "color": "#A78BFA",
               "actions": [
                 {
@@ -3409,7 +3608,7 @@
             {
               "id": 1,
               "label": "Save",
-              "icon": "download",
+              "icon": "lc:e14d",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3421,7 +3620,7 @@
             {
               "id": 2,
               "label": "Command",
-              "icon": "edit",
+              "icon": "lc:e09a",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3433,7 +3632,7 @@
             {
               "id": 3,
               "label": "Terminal",
-              "icon": "list",
+              "icon": "lc:e20a",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3445,7 +3644,7 @@
             {
               "id": 4,
               "label": "Find file",
-              "icon": "search",
+              "icon": "lc:e151",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3457,7 +3656,7 @@
             {
               "id": 5,
               "label": "Search project",
-              "icon": "search",
+              "icon": "lc:e151",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3469,7 +3668,7 @@
             {
               "id": 6,
               "label": "Format",
-              "icon": "ok",
+              "icon": "lc:e357",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3481,7 +3680,7 @@
             {
               "id": 7,
               "label": "Rename",
-              "icon": "edit",
+              "icon": "lc:e265",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3493,7 +3692,7 @@
             {
               "id": 8,
               "label": "Go to definition",
-              "icon": "download",
+              "icon": "lc:e1da",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3505,7 +3704,7 @@
             {
               "id": 9,
               "label": "Back",
-              "icon": "upload",
+              "icon": "lc:e048",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3517,7 +3716,7 @@
             {
               "id": 10,
               "label": "Forward",
-              "icon": "download",
+              "icon": "lc:e049",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3529,7 +3728,7 @@
             {
               "id": 11,
               "label": "Comment",
-              "icon": "edit",
+              "icon": "lc:e56c",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3541,7 +3740,7 @@
             {
               "id": 12,
               "label": "Problems",
-              "icon": "list",
+              "icon": "lc:e193",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3553,7 +3752,7 @@
             {
               "id": 13,
               "label": "Source control",
-              "icon": "folder",
+              "icon": "lc:e0e2",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3565,7 +3764,7 @@
             {
               "id": 14,
               "label": "Run / debug",
-              "icon": "play",
+              "icon": "lc:e20c",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3577,7 +3776,7 @@
             {
               "id": 15,
               "label": "Stop debug",
-              "icon": "stop",
+              "icon": "lc:e167",
               "color": "#FF7070",
               "actions": [
                 {
@@ -3589,7 +3788,7 @@
             {
               "id": 16,
               "label": "Screenshot",
-              "icon": "bolt",
+              "icon": "lc:e064",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3601,7 +3800,7 @@
             {
               "id": 17,
               "label": "Task view",
-              "icon": "list",
+              "icon": "lc:e0ff",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3613,7 +3812,7 @@
             {
               "id": 18,
               "label": "Explorer",
-              "icon": "folder",
+              "icon": "lc:e247",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3639,7 +3838,7 @@
             {
               "id": 1,
               "label": "Codex $(agent:codex)",
-              "icon": "play",
+              "icon": "lc:e1bb",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3651,7 +3850,7 @@
             {
               "id": 2,
               "label": "Continue",
-              "icon": "refresh",
+              "icon": "lc:e13c",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3663,7 +3862,7 @@
             {
               "id": 3,
               "label": "New chat",
-              "icon": "plus",
+              "icon": "lc:e40c",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3679,7 +3878,7 @@
             {
               "id": 4,
               "label": "Compact",
-              "icon": "download",
+              "icon": "lc:e11b",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3695,7 +3894,7 @@
             {
               "id": 5,
               "label": "Resume",
-              "icon": "refresh",
+              "icon": "lc:e1f5",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3711,7 +3910,7 @@
             {
               "id": 6,
               "label": "Review",
-              "icon": "ok",
+              "icon": "lc:e4aa",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3727,7 +3926,7 @@
             {
               "id": 7,
               "label": "Show diff",
-              "icon": "list",
+              "icon": "lc:e317",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3743,7 +3942,7 @@
             {
               "id": 8,
               "label": "Model",
-              "icon": "settings",
+              "icon": "lc:e0a9",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3759,7 +3958,7 @@
             {
               "id": 9,
               "label": "Reasoning",
-              "icon": "bolt",
+              "icon": "lc:e3c6",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3775,7 +3974,7 @@
             {
               "id": 10,
               "label": "Plan mode",
-              "icon": "list",
+              "icon": "lc:e1d0",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3791,7 +3990,7 @@
             {
               "id": 11,
               "label": "Status",
-              "icon": "wifi",
+              "icon": "lc:e1bf",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3807,7 +4006,7 @@
             {
               "id": 12,
               "label": "Set goal",
-              "icon": "target",
+              "icon": "lc:e180",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3819,7 +4018,7 @@
             {
               "id": 13,
               "label": "Project init",
-              "icon": "folder",
+              "icon": "lc:e0d9",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3835,7 +4034,7 @@
             {
               "id": 14,
               "label": "Fork chat",
-              "icon": "loop",
+              "icon": "lc:e28d",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3851,7 +4050,7 @@
             {
               "id": 15,
               "label": "Side chat",
-              "icon": "edit",
+              "icon": "lc:e40c",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3867,7 +4066,7 @@
             {
               "id": 16,
               "label": "Cancel",
-              "icon": "stop",
+              "icon": "lc:e167",
               "color": "#FF7070",
               "actions": [
                 {
@@ -3879,7 +4078,7 @@
             {
               "id": 17,
               "label": "Send",
-              "icon": "upload",
+              "icon": "lc:e138",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3891,7 +4090,7 @@
             {
               "id": 18,
               "label": "History",
-              "icon": "refresh",
+              "icon": "lc:e1f5",
               "color": "#35D07F",
               "actions": [
                 {
@@ -3917,7 +4116,7 @@
             {
               "id": 1,
               "label": "Claude $(agent:claude)",
-              "icon": "play",
+              "icon": "lc:e1bb",
               "color": "#E69A62",
               "actions": [
                 {
@@ -3929,7 +4128,7 @@
             {
               "id": 2,
               "label": "Continue",
-              "icon": "refresh",
+              "icon": "lc:e13c",
               "color": "#E69A62",
               "actions": [
                 {
@@ -3941,7 +4140,7 @@
             {
               "id": 3,
               "label": "Resume",
-              "icon": "folder",
+              "icon": "lc:e1f5",
               "color": "#E69A62",
               "actions": [
                 {
@@ -3953,7 +4152,7 @@
             {
               "id": 4,
               "label": "Clear context",
-              "icon": "close",
+              "icon": "lc:e28f",
               "color": "#E69A62",
               "actions": [
                 {
@@ -3969,7 +4168,7 @@
             {
               "id": 5,
               "label": "Compact",
-              "icon": "download",
+              "icon": "lc:e11b",
               "color": "#E69A62",
               "actions": [
                 {
@@ -3985,7 +4184,7 @@
             {
               "id": 6,
               "label": "Context",
-              "icon": "list",
+              "icon": "lc:e529",
               "color": "#E69A62",
               "actions": [
                 {
@@ -4001,7 +4200,7 @@
             {
               "id": 7,
               "label": "Help",
-              "icon": "help",
+              "icon": "lc:e082",
               "color": "#E69A62",
               "actions": [
                 {
@@ -4017,7 +4216,7 @@
             {
               "id": 8,
               "label": "Project init",
-              "icon": "folder",
+              "icon": "lc:e0d9",
               "color": "#E69A62",
               "actions": [
                 {
@@ -4033,7 +4232,7 @@
             {
               "id": 9,
               "label": "Model",
-              "icon": "settings",
+              "icon": "lc:e0a9",
               "color": "#E69A62",
               "actions": [
                 {
@@ -4049,7 +4248,7 @@
             {
               "id": 10,
               "label": "Permissions",
-              "icon": "lock",
+              "icon": "lc:e158",
               "color": "#E69A62",
               "actions": [
                 {
@@ -4065,7 +4264,7 @@
             {
               "id": 11,
               "label": "Plan mode",
-              "icon": "list",
+              "icon": "lc:e1d0",
               "color": "#E69A62",
               "actions": [
                 {
@@ -4081,7 +4280,7 @@
             {
               "id": 12,
               "label": "Status",
-              "icon": "wifi",
+              "icon": "lc:e1bf",
               "color": "#E69A62",
               "actions": [
                 {
@@ -4097,7 +4296,7 @@
             {
               "id": 13,
               "label": "Set goal",
-              "icon": "target",
+              "icon": "lc:e180",
               "color": "#E69A62",
               "actions": [
                 {
@@ -4109,7 +4308,7 @@
             {
               "id": 14,
               "label": "Security",
-              "icon": "ok",
+              "icon": "lc:e158",
               "color": "#E69A62",
               "actions": [
                 {
@@ -4125,7 +4324,7 @@
             {
               "id": 15,
               "label": "Tasks",
-              "icon": "list",
+              "icon": "lc:e038",
               "color": "#E69A62",
               "actions": [
                 {
@@ -4141,7 +4340,7 @@
             {
               "id": 16,
               "label": "Cancel",
-              "icon": "stop",
+              "icon": "lc:e167",
               "color": "#FF7070",
               "actions": [
                 {
@@ -4153,7 +4352,7 @@
             {
               "id": 17,
               "label": "Send",
-              "icon": "upload",
+              "icon": "lc:e138",
               "color": "#E69A62",
               "actions": [
                 {
@@ -4165,7 +4364,7 @@
             {
               "id": 18,
               "label": "History",
-              "icon": "refresh",
+              "icon": "lc:e1f5",
               "color": "#E69A62",
               "actions": [
                 {
@@ -4190,7 +4389,7 @@
             {
               "id": 1,
               "label": "ZCode $(agent:zcode)",
-              "icon": "play",
+              "icon": "lc:e1bb",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4202,7 +4401,7 @@
             {
               "id": 2,
               "label": "New task",
-              "icon": "plus",
+              "icon": "lc:e40c",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4214,7 +4413,7 @@
             {
               "id": 3,
               "label": "Commands",
-              "icon": "settings",
+              "icon": "lc:e29a",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4226,7 +4425,7 @@
             {
               "id": 4,
               "label": "Model",
-              "icon": "settings",
+              "icon": "lc:e0a9",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4238,7 +4437,7 @@
             {
               "id": 5,
               "label": "Thinking level",
-              "icon": "bolt",
+              "icon": "lc:e3c6",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4250,7 +4449,7 @@
             {
               "id": 6,
               "label": "Run mode",
-              "icon": "loop",
+              "icon": "lc:e146",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4262,7 +4461,7 @@
             {
               "id": 7,
               "label": "Terminal",
-              "icon": "list",
+              "icon": "lc:e20a",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4274,7 +4473,7 @@
             {
               "id": 8,
               "label": "Side panel",
-              "icon": "folder",
+              "icon": "lc:e12a",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4286,7 +4485,7 @@
             {
               "id": 9,
               "label": "Right panel",
-              "icon": "folder",
+              "icon": "lc:e431",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4298,7 +4497,7 @@
             {
               "id": 10,
               "label": "Find",
-              "icon": "search",
+              "icon": "lc:e151",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4310,7 +4509,7 @@
             {
               "id": 11,
               "label": "Back",
-              "icon": "loop",
+              "icon": "lc:e048",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4322,7 +4521,7 @@
             {
               "id": 12,
               "label": "Forward",
-              "icon": "refresh",
+              "icon": "lc:e049",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4334,7 +4533,7 @@
             {
               "id": 13,
               "label": "Previous chat",
-              "icon": "upload",
+              "icon": "lc:e070",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4346,7 +4545,7 @@
             {
               "id": 14,
               "label": "Next chat",
-              "icon": "download",
+              "icon": "lc:e06d",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4358,7 +4557,7 @@
             {
               "id": 15,
               "label": "Set goal",
-              "icon": "target",
+              "icon": "lc:e180",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4370,7 +4569,7 @@
             {
               "id": 16,
               "label": "Compact",
-              "icon": "download",
+              "icon": "lc:e11b",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4386,7 +4585,7 @@
             {
               "id": 17,
               "label": "Select / send",
-              "icon": "ok",
+              "icon": "lc:e138",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4398,7 +4597,7 @@
             {
               "id": 18,
               "label": "Close menu",
-              "icon": "close",
+              "icon": "lc:e1b2",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4423,7 +4622,7 @@
             {
               "id": 1,
               "label": "Changes",
-              "icon": "edit",
+              "icon": "lc:e317",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4435,7 +4634,7 @@
             {
               "id": 2,
               "label": "History",
-              "icon": "list",
+              "icon": "lc:e1f5",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4447,7 +4646,7 @@
             {
               "id": 3,
               "label": "Branch",
-              "icon": "refresh",
+              "icon": "lc:e0e2",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4459,7 +4658,7 @@
             {
               "id": 4,
               "label": "Pull",
-              "icon": "download",
+              "icon": "lc:e0b2",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4471,7 +4670,7 @@
             {
               "id": 5,
               "label": "Push",
-              "icon": "upload",
+              "icon": "lc:e19e",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4483,7 +4682,7 @@
             {
               "id": 6,
               "label": "Terminal",
-              "icon": "list",
+              "icon": "lc:e20a",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4495,7 +4694,7 @@
             {
               "id": 7,
               "label": "Explorer",
-              "icon": "folder",
+              "icon": "lc:e247",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4507,7 +4706,7 @@
             {
               "id": 8,
               "label": "Editor",
-              "icon": "edit",
+              "icon": "lc:e093",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4519,7 +4718,7 @@
             {
               "id": 9,
               "label": "Pull request",
-              "icon": "upload",
+              "icon": "lc:e0e5",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4531,7 +4730,7 @@
             {
               "id": 10,
               "label": "Update branch",
-              "icon": "refresh",
+              "icon": "lc:e0e2",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4543,7 +4742,7 @@
             {
               "id": 11,
               "label": "Stash",
-              "icon": "download",
+              "icon": "lc:e041",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4555,7 +4754,7 @@
             {
               "id": 12,
               "label": "New branch",
-              "icon": "plus",
+              "icon": "lc:e0e2",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4567,7 +4766,7 @@
             {
               "id": 13,
               "label": "Compare",
-              "icon": "search",
+              "icon": "lc:e359",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4579,7 +4778,7 @@
             {
               "id": 14,
               "label": "Merge",
-              "icon": "ok",
+              "icon": "lc:e0e4",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4591,7 +4790,7 @@
             {
               "id": 15,
               "label": "Repo on GitHub",
-              "icon": "upload",
+              "icon": "lc:e0e2",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4603,7 +4802,7 @@
             {
               "id": 16,
               "label": "New issue",
-              "icon": "plus",
+              "icon": "lc:e081",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4615,7 +4814,7 @@
             {
               "id": 17,
               "label": "Settings",
-              "icon": "settings",
+              "icon": "lc:e154",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4627,7 +4826,7 @@
             {
               "id": 18,
               "label": "Fullscreen",
-              "icon": "target",
+              "icon": "lc:e113",
               "color": "#8B7CFF",
               "actions": [
                 {
@@ -4650,7 +4849,7 @@
             {
               "id": 1,
               "label": "Command palette",
-              "icon": "search",
+              "icon": "lc:e09a",
               "color": "#A78BFA",
               "actions": [
                 {
@@ -4662,7 +4861,7 @@
             {
               "id": 2,
               "label": "Always on top",
-              "icon": "upload",
+              "icon": "lc:e259",
               "color": "#A78BFA",
               "actions": [
                 {
@@ -4674,7 +4873,7 @@
             {
               "id": 3,
               "label": "Color picker",
-              "icon": "target",
+              "icon": "lc:e13b",
               "color": "#A78BFA",
               "actions": [
                 {
@@ -4686,7 +4885,7 @@
             {
               "id": 4,
               "label": "OCR text",
-              "icon": "search",
+              "icon": "lc:e538",
               "color": "#A78BFA",
               "actions": [
                 {
@@ -4698,7 +4897,7 @@
             {
               "id": 5,
               "label": "Paste special",
-              "icon": "edit",
+              "icon": "lc:e309",
               "color": "#A78BFA",
               "actions": [
                 {
@@ -4710,7 +4909,7 @@
             {
               "id": 6,
               "label": "Plain text",
-              "icon": "edit",
+              "icon": "lc:e309",
               "color": "#A78BFA",
               "actions": [
                 {
@@ -4722,7 +4921,7 @@
             {
               "id": 7,
               "label": "Workspaces",
-              "icon": "folder",
+              "icon": "lc:e470",
               "color": "#A78BFA",
               "actions": [
                 {
@@ -4734,7 +4933,7 @@
             {
               "id": 8,
               "label": "Snap layouts",
-              "icon": "list",
+              "icon": "lc:e1c1",
               "color": "#A78BFA",
               "actions": [
                 {
@@ -4746,7 +4945,7 @@
             {
               "id": 9,
               "label": "To left screen",
-              "icon": "upload",
+              "icon": "lc:e12a",
               "color": "#A78BFA",
               "actions": [
                 {
@@ -4758,7 +4957,7 @@
             {
               "id": 10,
               "label": "To right screen",
-              "icon": "download",
+              "icon": "lc:e431",
               "color": "#A78BFA",
               "actions": [
                 {
@@ -4770,7 +4969,7 @@
             {
               "id": 11,
               "label": "Maximize",
-              "icon": "plus",
+              "icon": "lc:e113",
               "color": "#A78BFA",
               "actions": [
                 {
@@ -4782,7 +4981,7 @@
             {
               "id": 12,
               "label": "Minimize",
-              "icon": "minus",
+              "icon": "lc:e11b",
               "color": "#A78BFA",
               "actions": [
                 {
@@ -4794,7 +4993,7 @@
             {
               "id": 13,
               "label": "Clipboard history",
-              "icon": "list",
+              "icon": "lc:e086",
               "color": "#A78BFA",
               "actions": [
                 {
@@ -4806,7 +5005,7 @@
             {
               "id": 14,
               "label": "Task view",
-              "icon": "list",
+              "icon": "lc:e0ff",
               "color": "#A78BFA",
               "actions": [
                 {
@@ -4818,7 +5017,7 @@
             {
               "id": 15,
               "label": "Prev desktop",
-              "icon": "upload",
+              "icon": "lc:e048",
               "color": "#A78BFA",
               "actions": [
                 {
@@ -4830,7 +5029,7 @@
             {
               "id": 16,
               "label": "Next desktop",
-              "icon": "download",
+              "icon": "lc:e049",
               "color": "#A78BFA",
               "actions": [
                 {
@@ -4842,7 +5041,7 @@
             {
               "id": 17,
               "label": "Screenshot",
-              "icon": "target",
+              "icon": "lc:e064",
               "color": "#A78BFA",
               "actions": [
                 {
@@ -4854,7 +5053,7 @@
             {
               "id": 18,
               "label": "Emoji",
-              "icon": "ok",
+              "icon": "lc:e164",
               "color": "#A78BFA",
               "actions": [
                 {

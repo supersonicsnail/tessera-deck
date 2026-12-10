@@ -22,7 +22,7 @@ def free_slots(daemon, count):
     """Empty `count` slots on the shown page (the bundled home page is full) and return them."""
     page = daemon.config['profiles']['main']['pages'][daemon.page]
     del page[:count]
-    return page, [i for i in range(1, 18) if all(b['id'] != i for b in page)][:count]
+    return page, [i for i in range(1, daemon.grid.keys) if all(b['id'] != i for b in page)][:count]
 
 
 class ButtonTests(unittest.TestCase):
@@ -70,7 +70,7 @@ class ButtonTests(unittest.TestCase):
                     buttons = daemon.current_buttons()
                     ids = [b['id'] for b in buttons]
                     self.assertEqual(len(ids), len(set(ids)))
-                    self.assertTrue(all(1 <= i <= 18 for i in ids))
+                    self.assertTrue(all(1 <= i <= daemon.grid.keys for i in ids), ids)
                     for b in buttons:
                         self.assertTrue(b['label'], b)
                         self.assertLessEqual(len(b['label'].encode()), 24)
