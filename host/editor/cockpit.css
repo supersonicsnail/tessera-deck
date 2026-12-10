@@ -247,7 +247,7 @@ html body .toolbar{margin-bottom:10px}
 html body .deck-key.wide .key-label{left:9px;right:9px;width:auto}
 html body .deck-key.wide .key-live{text-align:center;bottom:auto;top:10px;color:var(--muted)}
 html body #new-page{margin-left:0;background:var(--card);border-radius:999px;width:32px;height:32px}
-html body .deck-key.wide .key-live{text-align:left;top:9px;left:12px;font-size:10px}
+html body .deck-key.wide .key-live{text-align:left;top:10px;left:14px;font-size:14px;font-weight:550}
 
 /* The action list: four tabs, then a few groups. */
 html body .library-tabs{display:flex;gap:3px;padding:4px;margin:10px 0 8px;background:var(--card);border:1px solid var(--line);border-radius:14px}
