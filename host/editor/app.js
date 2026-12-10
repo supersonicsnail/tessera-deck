@@ -134,7 +134,10 @@ function renderInspector() {
   const color=element('input',{type:'color',value:b.color||'#35D07F','aria-label':'Other icon color',title:'Other icon color'});
   color.addEventListener('input',()=>{mutate(()=>setColor(color.value),false,editKey('color'));panel.querySelector('.prop-icon')?.replaceWith(iconVisual(current().icon,color.value,'prop-icon'));});
   const selectedIcon=packIcons.get(b.icon);
-  const iconButton=button(`${selectedIcon?.name||iconNames[b.icon]||'Default icon'} · Choose …`,openIcons,'prop-field');
+  // the icon itself and Change: the icon's id ("app-window · Chrome") was cut off in the narrow column
+  const iconName=selectedIcon?.name||iconNames[b.icon]||'Default icon';
+  const iconButton=button('',openIcons,'prop-field prop-icon-pick',`${iconName}: choose another icon`);
+  iconButton.append(iconVisual(b.icon,b.color,'prop-icon-mini'),text('span','Change'));
   const upload=element('input',{type:'file',accept:'image/png,image/jpeg,image/gif,image/webp',hidden:'hidden'});upload.onchange=()=>chooseImage(upload.files[0]).catch(showError);
   const sizeField=field('Text size',String(base.title?.size||16),v=>mutate(()=>{base.title??={};base.title.size=Number(v);}),{values:['16','20','24','28']});
   const positionField=field('Position',base.title?.position||'bottom',v=>mutate(()=>{base.title??={};base.title.position=v;}),{values:[['bottom','Bottom'],['top','Top'],['middle','Middle'],['hidden','Hide text']]});
@@ -144,6 +147,7 @@ function renderInspector() {
   const toActions=()=>{inspectorTab='actions';renderInspector();};
   const row=(name,...nodes)=>element('div',{class:'prop-row'},text('span',name,'prop-name'),element('div',{class:'prop-value'},...nodes));
   const titleRow=row('Title',nameInput,meter);titleRow.classList.add('prop-row-title');
+  const iconRow=row('Icon',iconButton,button('Image',()=>upload.click(),'outline','Use your own picture (PNG, JPEG, GIF or WebP)'),upload);iconRow.classList.add('prop-row-icon');
   const textRow=row('Text',sizeField,positionField,boldButton,pinButton);textRow.classList.add('prop-row-text');
   const swatches=element('div',{class:'color-swatches',role:'group','aria-label':'Icon color'},...ICON_COLORS.map(([value,name])=>{
     const on=(b.color||'#35D07F').toUpperCase()===value,swatch=button('',()=>mutate(()=>setColor(value)),'color-swatch'+(on?' on':''),name);
@@ -152,8 +156,9 @@ function renderInspector() {
     button('Test',()=>testButton().catch(showError),'outline prop-test','What this key does, and Run now'));
   if(widget)previewLabel.textContent=widgetText(base).label;
   // a widget draws its own text, so its title, icon and text rows would do nothing
-  panel.append(element('div',{class:'prop-card'},head,element('div',{class:'prop-preview'},iconVisual(b.icon,b.color,'prop-icon'),previewLabel),
-    element('div',{class:'prop-rows'},...(widget?[]:[titleRow,row('Icon',iconButton,button('Image …',()=>upload.click(),'outline'),upload),row('Icon color',swatches)]),
+  // the preview has the panel key's shape: 147 x 165 for one slot, wider for a wide key
+  panel.append(element('div',{class:`prop-card${widget?' widget':''}`},head,element('div',{class:`prop-preview span-${base.span||1}`},iconVisual(b.icon,b.color,'prop-icon'),previewLabel),
+    element('div',{class:'prop-rows'},...(widget?[]:[titleRow,iconRow,row('Icon color',swatches)]),
       actionRow(first,toActions,row),...(widget?[]:[textRow]),...(wideRows(base,row)),renderStyle(row))));
   const confirm=element('label',{class:'check-option'},element('input',{type:'checkbox'}),element('span',{},text('strong','Hold to confirm'),text('small','The panel runs the key only after a 0.6 s hold, so a brush does nothing.')));
   const confirmBox=confirm.querySelector('input');confirmBox.checked=base.confirm===true;
@@ -187,8 +192,9 @@ function renderInspector() {
   panel.insertBefore(tabs,panel.children[firstField]);rovingTabs('#inspector .inspector-tabs');
   for(const [id,nodes] of Object.entries(groups))for(const node of nodes){if(!node)continue;node.hidden=id!==inspectorTab;if(node.classList.contains('inspector-section')){node.open=true;node.classList.add('tabbed');}}
   // what applies to the whole key sits under the tabs, so it shows on every tab
-  panel.append(element('div',{class:'inspector-footer'},element('div',{class:'inspector-tools'},button('Test',()=>testButton().catch(showError),'outline'),button('Copy',copyButton,'outline'),button('Paste',pasteButton,'outline'),button('Clear',clearButton,'quiet danger','Clear this key')),
-    field('Move to slot',String(selected),value=>moveSlot(selected,Number(value)),{values:allSlots().map(String)}),
+  // Test is in the card's head; the footer has what acts on the whole key
+  panel.append(element('div',{class:'inspector-footer'},element('div',{class:'inspector-tools'},button('Copy',copyButton,'outline'),button('Paste',pasteButton,'outline'),button('Clear',clearButton,'quiet danger','Clear this key')),
+    field('Move to',String(selected),value=>moveSlot(selected,Number(value)),{values:allSlots().map(slot=>[String(slot),slotName(slot)])}),
     text('p','Changes are saved automatically. Nothing runs in the editor. Keys run only when you press them on the panel, or with Test and then Run now.','hint')));
   if(focusAt>=0)panel.querySelectorAll(controls)[focusAt]?.focus();
 }
@@ -395,20 +401,21 @@ function renderTimerStep(step,action,index) {
 function copyButton() {if(!current())return;clipboard=clone(current());toast('The key was copied. Choose a slot and press Ctrl+V.');}
 function pasteButton() {if(!clipboard)return toast('Copy a key first.');const old=current(),copy={...clone(clipboard),id:selected};let note='';if((copy.span||1)>1&&(!spanFits(selected,copy.span,[old])||(old&&isPinned(old)&&!freeOnAllPages(selected,copy.span,[old])))){delete copy.span;delete copy.live;note=' The wide key did not fit here and was pasted as a normal key.';}mutate(()=>{const list=owner(),at=list.findIndex(b=>b.id===selected);if(at>=0)list.splice(at,1);list.push(copy);editState=0;});
   if(old)toast(`Replaced key ${selected}.${note}`,true);else if(note)toast(note.trim());}
+/* What a form dialog is about, above its title, as the other dialogs have it: "PROFILE", "PAGE", ... */
+function dialogTopic(title) {
+  const t=title.toLowerCase();
+  return /profile/.test(t)?'PROFILE':/page/.test(t)?'PAGE':/colors/.test(t)?'THEME':/key/.test(t)?'KEY':/display|place/.test(t)?'PANEL':/program/.test(t)?'PROGRAM':'';
+}
 function dialog(title,fields,onSave,saveLabel='Save') {
   const d=$('#form-dialog');$('#dialog-title').textContent=title;$('#dialog-error').textContent='';$('#dialog-submit').textContent=saveLabel;
-  $('#dialog-fields').replaceChildren(...fields.map(f=>{const label=element('label',{class:'form-field'},text('span',f.label));const input=f.options?element('select',{name:f.name}):element(f.multiline?'textarea':'input',{name:f.name,type:f.type||'text',required:f.required?'required':undefined,placeholder:f.placeholder,maxlength:f.maxLength});if(f.options)options(input,f.options,f.value||f.options[0][0]);else if(f.type==='checkbox')input.checked=!!f.value;else input.value=f.value||'';label.append(input);if(f.note)label.append(text('small',f.note,'hint'));return label;}));
+  const topic=dialogTopic(title);$('#dialog-topic').textContent=topic;$('#dialog-topic').hidden=!topic;
+  $('#dialog-fields').replaceChildren(...fields.map(f=>{
+    if(f.type==='checkbox'){  // a box beside its name and note, as in the plugin and import lists
+      const input=element('input',{name:f.name,type:'checkbox'});input.checked=!!f.value;
+      return element('label',{class:'check-option'},input,element('span',{},text('strong',f.label),f.note?text('small',f.note):null));}
+    const label=element('label',{class:'form-field'+(f.type==='color'?' color-field':'')},text('span',f.label));const input=f.options?element('select',{name:f.name}):element(f.multiline?'textarea':'input',{name:f.name,type:f.type||'text',required:f.required?'required':undefined,placeholder:f.placeholder,maxlength:f.maxLength});if(f.options)options(input,f.options,f.value||f.options[0][0]);else input.value=f.value||'';label.append(input);if(f.note)label.append(text('small',f.note,'hint'));return label;}));
   d.querySelector('form').onsubmit=event=>{event.preventDefault();const form=new FormData(event.target);const values={};for(const f of fields)values[f.name]=f.type==='checkbox'?form.has(f.name):form.get(f.name);try{onSave(values);d.close();}catch(error){$('#dialog-error').textContent=error.message;}};
   d.showModal();setTimeout(()=>d.querySelector('input,textarea')?.focus(),30);
-}
-function openTemplates() {
-  if(!actionCatalog.templates.length)return toast('No templates are available.');
-  const choices=actionCatalog.templates.map((template,index)=>[String(index),`${template.name} · ${template.description}`]);
-  dialog('Profile from a template',[{name:'template',label:'Choose template',options:choices,value:'0',note:'The template is added as a new profile. Your existing profiles are kept.'}],values=>{
-    const template=actionCatalog.templates[Number(values.template)];if(!template)throw new Error('Choose a valid template.');
-    let name=template.name,suffix=2;while(config.profiles[name])name=`${template.name} ${suffix++}`;
-    mutate(()=>{config.profiles[name]=editProfile(clone(template.profile),viewGrid);profile=name;page=Object.keys(config.profiles[name].pages)[0];selected=1;editState=0;});renderAll();toast(`Profile “${name}” was added.`);
-  },'Add profile');
 }
 /* link: the step at `index` becomes a folder to the new page, which gets a Back key; either way the editor opens the new page. */
 function newPage(link=false,index=0,suggested='',onCancel=null) {let made=false;dialog(link?'Create a subpage':'New page',[{name:'name',label:'Page name',required:true,value:suggested,maxLength:100}],values=>{
@@ -738,8 +745,8 @@ function renameButton(id=selected) {
 /* The key menu's Move to slot: any slot; a key that is there changes places with this one. */
 function moveToSlot(id=selected) {
   const slots=allSlots().map(n=>{const b=visibleButtons().find(v=>v.id<=n&&n<v.id+(v.span||1));
-    return [String(n),!b?`${n} · free`:b.id===n?`${n} · ${resolveLabel(b.label)||'key'}`:`${n} · part of ${resolveLabel(b.label)||'key '+b.id}`];});
-  dialog(`Move key ${id}`,[{name:'slot',label:'Move to slot',options:slots,value:String(id),note:'A key already on that slot changes places with this one.'}],values=>moveSlot(id,Number(values.slot)),'Move');
+    return [String(n),`${slotName(n)} · `+(!b?'free':b.id===n?resolveLabel(b.label)||'key':`part of ${resolveLabel(b.label)||'key '+b.id}`)];});
+  dialog(`Move key ${id}`,[{name:'slot',label:'Move to',options:slots,value:String(id),note:'A key already there changes places with this one.'}],values=>moveSlot(id,Number(values.slot)),'Move');
 }
 /* The key menu's Move to page: the same move as dropping the key on a page tab. */
 const otherPages=()=>Object.keys(config.profiles[profile].pages).filter(name=>name!==page);
@@ -783,7 +790,7 @@ document.addEventListener('pointermove',event=>{
 /* What a drop on `slot` does, shown in the ghost: a taken key is swapped, gets the action as its next step, or is replaced. */
 function dropHint(source,slot) {
   const there=visibleButtons().find(b=>b.id<=slot&&slot<b.id+(b.span||1)),name=there&&`key ${there.id} “${resolveLabel(there.label)}”`;
-  if(source.dataset.slot)return there&&there.id!==Number(source.dataset.slot)?`Swap with ${name}`:`Move to slot ${slot}`;
+  if(source.dataset.slot)return there&&there.id!==Number(source.dataset.slot)?`Swap with ${name}`:`Move to ${slotName(Number(slot))}`;
   if(source.dataset.program!==undefined)return there?`Replace ${name}`:`Put on slot ${slot}`;
   if(source.dataset.action?.startsWith('widget:'))return there?`Show the widget on ${name}`:`Add the widget on slot ${slot}`;
   return there?`Add as the next step of ${name}`:`New key on slot ${slot}`;
@@ -833,13 +840,14 @@ async function start() {
   $('#program-browse').onclick=async()=>{try{const result=await api('command/pick',{kind:'program'});if(result.target)placeProgram(result);}catch(error){showError(error);}};
   $('#program-search').oninput=renderProgramResults;
   $('#form-dialog [value=cancel]').onclick=()=>$('#form-dialog').close();
+  $('#dialog-close').onclick=()=>$('#form-dialog').close();
   $('#icon-search').oninput=$('#icon-category').onchange=()=>{iconPage=0;renderIconResults();};
   $('#icons-prev').onclick=()=>{if(iconPage>0){iconPage--;renderIconResults();}};
   $('#icons-next').onclick=()=>{iconPage++;renderIconResults();};
   $('#new-page').onclick=$('#new-page-menu').onclick=()=>newPage();$('#delete-page').onclick=deletePage;$('#delete-profile').onclick=deleteProfile;$('#page-options').onclick=pageSettings;$('#profile-options').onclick=profileSettings;
   $('#duplicate-page').onclick=duplicatePage;$('#duplicate-profile').onclick=duplicateProfile;$('#app-settings').onclick=()=>appSettings().catch(showError);
   $('#key-menu').onclick=event=>{const action=event.target.closest('[data-menu]')?.dataset.menu;if(!action)return;hideKeyMenu();if(action==='rename')renameButton();if(action==='move')moveToSlot();if(action==='page')moveToPageDialog();if(action==='duplicate')duplicateButton();if(action==='copy')copyButton();if(action==='pin')togglePin();if(action==='clear')clearButton();if(action==='test')testButton(selected).catch(showError);};
-  $('#profile-templates').onclick=openTemplates;
+  $('#profile-templates').onclick=()=>openGallery('profile');
   $('#new-profile').onclick=()=>dialog('New profile',[{name:'name',label:'Profile name',required:true,maxLength:100}],values=>{const name=values.name.trim();if(!name||config.profiles[name])throw new Error('Choose a new profile name.');mutate(()=>{config.profiles[name]={match:[],pages:{Main:[]}};profile=name;page='Main';});renderAll();});
   $('#export').onclick=()=>exportConfig().catch(showError);$('#import').onclick=()=>$('#import-file').click();$('#import-file').onchange=async()=>{try{await importConfig($('#import-file').files[0]);}catch(error){showError(error);}$('#import-file').value='';};
   $('#host-toggle').onclick=startHost;

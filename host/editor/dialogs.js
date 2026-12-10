@@ -180,7 +180,7 @@ function renderStyle(propRow) {
     const input = element('input', {type: 'color', value: appearance()[key] || fallback, 'aria-label': label});
     input.addEventListener('input', () => mutate(() => { appearance()[key] = input.value.toUpperCase(); }, false, editKey('style', key)));
     return element('div', {class: 'appearance-row'}, text('span', label, 'hint'), input,
-      button('Default', () => mutate(() => { delete appearance()[key]; }), 'text-button'));
+      button('Reset', () => mutate(() => { delete appearance()[key]; }), 'text-button', `${label}: back to the theme's color`));
   };
   const result = propRow('Key colors', row('Background', 'bg', '#172329'), row('Label text', 'text_color', '#E8F4EF'), row('Outline', 'border', '#31444D'));
   result.classList.add('prop-row-colors');
@@ -552,7 +552,8 @@ async function renderPlugins() {
     };
     box.append(toggle);
     if (plugin.error) box.append(text('p', plugin.error, 'error'));
-    for (const [key, spec] of Object.entries(plugin.settings || {})) {
+    // a plugin that is off shows only its switch: its settings open once it is turned on
+    for (const [key, spec] of Object.entries(plugin.enabled ? plugin.settings || {} : {})) {
       const value = plugin.values[key] ?? spec.default ?? (spec.type === 'checkbox' ? false : '');
       if (spec.type === 'checkbox') {
         const option = element('label', {class: 'check-option'}, element('input', {type: 'checkbox'}), element('span', {}, text('strong', spec.label || key)));
@@ -696,12 +697,17 @@ function renderWelcome() {
   if (shown === welcomeShown) return;  // unchanged: keep the buttons, and the focus on them
   welcomeShown = shown;
   $('#welcome-intro').textContent = active < 0 ? 'You are all set. Close this card when you like; More → Getting started brings it back.'
-    : 'The keys below are a starter set. These steps get your panel working; each one ticks itself off.';
-  $('#welcome-steps').replaceChildren(...steps.map(([done, title, detail, action], index) => element('li',
-    {class: done ? 'done' : index === active ? 'active' : '', 'aria-current': index === active ? 'step' : null},
+    : 'Five steps get your panel working; each one ticks itself off.';
+  // One row of numbered steps, then the step to do now with its button: the card stays short, so the deck stays in view.
+  $('#welcome-steps').replaceChildren(...steps.map(([done, title, detail], index) => element('li',
+    {class: done ? 'done' : index === active ? 'active' : '', 'aria-current': index === active ? 'step' : null, title: detail},
     element('span', {class: 'welcome-mark', 'aria-hidden': 'true', text: done ? '✓' : String(index + 1)}),
-    element('div', {class: 'welcome-step-text'}, text('b', title), text('small', detail),
-      !done && action ? button(action[0], action[1], 'outline') : null))));
+    element('div', {class: 'welcome-step-text'}, text('b', title)))));
+  let now = $('#welcome-now');
+  if (!now) { now = element('div', {id: 'welcome-now', class: 'welcome-now', 'aria-live': 'polite'}); $('#welcome-steps').after(now); }
+  const [, , detail, action] = steps[active] || [];
+  now.hidden = active < 0;
+  now.replaceChildren(...(active < 0 ? [] : [text('span', detail), action ? button(action[0], action[1], 'primary') : null].filter(Boolean)));
 }
 async function showWelcome(force) {
   if (force !== true) {
@@ -726,44 +732,69 @@ $('#welcome-test').onclick = () => testButton(selected).catch(showError);
 // Everything is defined now: start the editor.
 start().then(showWelcome).catch(error=>{setSaveState('The editor could not start',error.message);startError=error.message;renderStatusBar();});
 
-/* Page templates: a ready-made page (Meetings, Coding, Media, Browser, OBS, Farming Simulator) is shown as it will look, then added. */
-let galleryChoice = 0;
+/* Templates, shown as they will look on the panel, then added: a ready-made page (Meetings, Coding, Media, Browser, OBS,
+   Farming Simulator), or in profile mode a whole profile (its first page is the preview). */
+let galleryChoice = 0, galleryMode = 'page';
 function galleryTemplates() {
-  return [...(actionCatalog.page_templates || []), {name: 'Empty page', description: 'Start with nothing', page: []}];
+  if (galleryMode === 'profile') return (actionCatalog.templates || []).map(template => {
+    const made = editProfile(clone(template.profile), viewGrid), first = Object.keys(made.pages || {})[0];
+    return {name: template.name, description: template.description, made, pages: Object.keys(made.pages || {}).length,
+      page: first ? made.pages[first] : [], grid: made._grids?.work || viewGrid};
+  });
+  return [...(actionCatalog.page_templates || []), {name: 'Empty page', description: 'Start with nothing', page: []}].map(template =>
+    ({...template, page: regrid(clone(template.page), GRID_DEFAULT, workGrid()) || clone(template.page), grid: workGrid()}));  // made for 6 x 3
 }
+let galleryShown = [];
 function showGallery(index) {
   galleryChoice = index;
-  const template = galleryTemplates()[index];
+  const template = galleryShown[index], g = template.grid, placed = new Map(template.page.map(key => [key.id, key]));
   $('#gallery-name').textContent = template.name;
   $('#gallery-desc').textContent = template.description;
-  const g = workGrid(), placed = new Map(template.page.map(key => [gridSlot(...gridCell(key.id, GRID_DEFAULT), g), key]));  // templates are 6 x 3
   $('#gallery-grid').style.setProperty('--cols', g[0]);
-  $('#gallery-grid').replaceChildren(...Array.from({length: gridKeys(g)}, (_, slot) => {
-    const key = placed.get(slot + 1);
-    return element('div', {class: 'gallery-key' + (key ? '' : ' empty'), style: key ? `--c:${key.color}` : ''}, key ? text('span', key.label) : '');
+  const covered = new Set(template.page.flatMap(key => Array.from({length: (key.span || 1) - 1}, (_, n) => key.id + n + 1)));
+  $('#gallery-grid').replaceChildren(...Array.from({length: gridKeys(g)}, (_, slot) => slot + 1).filter(slot => !covered.has(slot)).map(slot => {
+    const key = placed.get(slot);
+    return element('div', {class: 'gallery-key' + (key ? '' : ' empty'), style: (key ? `--c:${key.color};` : '') + (key?.span > 1 ? `grid-column:span ${key.span}` : '')}, key ? text('span', key.label) : '');
   }));
   const used = template.page.length;
-  $('#gallery-info').textContent = used ? `${used} keys, ${gridKeys(g) - used} free.` : `${gridKeys(g)} free keys.`;
+  $('#gallery-info').textContent = (template.pages > 1 ? `${template.pages} pages. The first: ` : '') + (used ? `${used} keys, ${gridKeys(g) - used} free.` : `${gridKeys(g)} free keys.`);
   [...$('#gallery-list').children].forEach((item, i) => item.setAttribute('aria-selected', String(i === index)));
 }
-function openGallery() {
+function openGallery(mode = 'page') {
+  galleryMode = mode === 'profile' ? 'profile' : 'page';
+  galleryShown = galleryTemplates();
+  if (!galleryShown.length) return toast('No templates are available.');
   document.querySelectorAll('.more-menu').forEach(menu => { menu.hidden = true; });
-  $('#gallery-list').replaceChildren(...galleryTemplates().map((template, index) =>
+  const profiles = galleryMode === 'profile';
+  $('#gallery-title').textContent = profiles ? 'Profile from a template' : 'Page from a template';
+  $('#gallery-add').textContent = profiles ? 'Add as new profile' : 'Add as new page';
+  $('#gallery-dialog .hint').textContent = profiles ? 'Pick a template to see its first page, then add it. Your profiles are kept, and you can change every key afterwards.'
+    : 'Pick a template to see the page, then add it. You can change every key afterwards.';
+  $('#gallery-list').replaceChildren(...galleryShown.map((template, index) =>
     element('button', {class: 'gallery-item', role: 'option', type: 'button', onclick: () => showGallery(index)}, text('strong', template.name), text('small', template.description))));
   showGallery(0);
   $('#gallery-dialog').showModal();
 }
 function addGalleryPage() {
-  const template = galleryTemplates()[galleryChoice], pages = config.profiles[profile].pages;
+  const template = galleryShown[galleryChoice];
+  if (galleryMode === 'profile') {
+    let name = template.name, suffix = 2;
+    while (config.profiles[name]) name = `${template.name} ${suffix++}`;
+    mutate(() => { config.profiles[name] = template.made; profile = name; page = Object.keys(template.made.pages)[0]; selected = 1; editState = 0; });
+    $('#gallery-dialog').close();
+    renderAll();
+    return toast(`Profile “${name}” was added.`);
+  }
+  const pages = config.profiles[profile].pages;
   let name = template.name, suffix = 2;
   while (pages[name]) name = `${template.name} ${suffix++}`;
-  const keys = regrid(clone(template.page), GRID_DEFAULT, workGrid()) || clone(template.page);  // made for 6 x 3: the same cells here
+  const keys = template.page;
   mutate(() => { pages[name] = keys; page = name; selected = keys[0]?.id || 1; });
   $('#gallery-dialog').close();
   renderAll();
   toast(`Page “${name}” was added.`);
 }
-$('#gallery-open').onclick = openGallery;
+$('#gallery-open').onclick = () => openGallery('page');
 $('#gallery-close').onclick = () => $('#gallery-dialog').close();
 $('#gallery-add').onclick = addGalleryPage;
 

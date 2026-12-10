@@ -93,6 +93,8 @@ const toStored=source=>mapProfiles(source,item=>storedProfile(item,viewGrid));
 /* The grid the profile is edited in: every key number on the page and in its press and state steps counts in it. */
 function workGrid(owner=profile) {return config?.profiles?.[owner]?._grids?.work||viewGrid;}
 const allSlots=(g=workGrid())=>Array.from({length:gridKeys(g)},(_,i)=>i+1);
+/* A slot as people count it on the panel: "Row 2 · Column 3" (key numbers mean nothing on a 7 x 4 deck). */
+function slotName(slot,g=workGrid()) {const [row,col]=gridCell(slot,g);return `Row ${row+1} · Column ${col+1}`;}
 /* Keys of this page (and pinned keys) the panel does not show: first cell past the panel's grid. */
 function offPanel(b,g=workGrid()) {const [row,col]=gridCell(b.id,g);return row>=viewGrid[1]||col>=viewGrid[0];}
 /* The panel shows another grid now (or the editor learned the last one): edit every profile in a grid that holds it. */
@@ -736,8 +738,9 @@ function renderGrid() {
 }
 /* The editor is designed for about 1600x1000; larger windows scale everything up so the proportions stay the same.
    A smaller window never shrinks the text further: the layout in cockpit.css makes room instead. BASE_ZOOM sets the
-   overall size (0.765: 15 % then another 10 % smaller than the original design). */
-const BASE_ZOOM=0.765;
+   overall size: 0.85 keeps 14 px text readable on a 1366 x 768 laptop and on 1080p at 125 % scaling (0.765 made it
+   about 10 px there). */
+const BASE_ZOOM=0.85;
 function applyZoom() {
   const zoom=BASE_ZOOM*Math.max(1,Math.min(1.45,innerHeight/1000,innerWidth/1600));
   document.documentElement.style.setProperty('--z',zoom.toFixed(3));
@@ -852,8 +855,14 @@ function addAction(key,id=null) {
 /* The steps of a key as one readable line: "1 Open program: chrome.exe → 2 Hotkey: ctrl+t". */
 function stepDetail(action) {
   const value = action.type === 'plugin' ? [action.plugin, action.command].filter(item => typeof item === 'string' && item).join(' ') : ['target', 'path', 'keys', 'text', 'url', 'command', 'name', 'page', 'profile', 'variable', 'op'].map(key => action[key]).find(item => typeof item === 'string' && item);
-  return value ? `${kindName(action.type)}: ${value.length > 28 ? value.slice(0, 27) + '…' : value}` : kindName(action.type);
+  const shown = value === action.op && OP_NAMES[value] || value;  // "Play / pause", not "playpause"
+  return shown ? `${kindName(action.type)}: ${shown.length > 28 ? shown.slice(0, 27) + '…' : shown}` : kindName(action.type);
 }
+const OP_NAMES = {playpause: 'Play / pause', play: 'Play', pause: 'Pause', next: 'Next track', previous: 'Previous track', stop: 'Stop',
+  volumeup: 'Volume up', volumedown: 'Volume down', shuffle: 'Shuffle on / off', repeat: 'Repeat', toggle: 'Start / stop', start: 'Start',
+  reset: 'Reset', inc: 'Count up', dec: 'Count down', set: 'Set', minimize: 'Minimize', maximize: 'Maximize', close: 'Close',
+  left: 'Left click', right: 'Right click', middle: 'Middle click', double: 'Double click', scroll: 'Scroll', move: 'Move the pointer',
+  moveto: 'Move the pointer to', clock: 'The clock', keys: 'The keys', mic: 'Microphone'};
 function stepSummary(actions) {
   const shown = actions.slice(0, 3).map((action, index) => `${actions.length > 1 ? index + 1 + ' ' : ''}${stepDetail(action)}`);
   return shown.join(' → ') + (actions.length > 3 ? `  (+${actions.length - 3} more)` : '');
