@@ -163,22 +163,55 @@ bool deck_model_take_brightness_request(int *level, bool *save);
 void deck_model_note_host(void);
 bool deck_model_host_linked(int64_t timeout_ms);
 
-/* Cockpit screens (protocol 4): beside the keys the panel shows the AI agents, a sound mixer and the PC's
- * vital signs. The host sends each as one JSON line; the UI redraws when the version changes. */
-#define DECK_AGENTS_MAX 3
+/* Cockpit screens (protocol 4): beside the keys the panel shows T3 Code's threads, a sound mixer and the PC's vital
+ * signs. The host sends each as one JSON line; the UI redraws when the version changes. */
 #define DECK_FADERS_MAX 7  /* the speaker, five programs and the microphone */
 #define DECK_STATS_MAX 12  /* three rows of four; sent to the host as statsMax in get_info */
 #define DECK_ID_MAX 39
-typedef enum { DECK_AGENT_IDLE = 0, DECK_AGENT_WORKING = 1, DECK_AGENT_WAITING = 2 } deck_agent_state_t;
+/* The T3 screen (host/t3_link.py): AD_T3 lanes, AD_T3_DETAIL for the opened thread, AD_T3_TEXT its message. */
+#define DECK_T3_MAX 6              /* lanes; sent to the host as t3Max in get_info */
+#define DECK_T3_QUESTIONS_MAX 3
+#define DECK_T3_OPTIONS_MAX 4
+#define DECK_T3_REPLIES_MAX 3
+#define DECK_T3_TEXT_MAX 24576     /* bytes of the opened thread's latest message (PSRAM, allocated on first use) */
+typedef enum { DECK_T3_IDLE = 0, DECK_T3_WORKING, DECK_T3_WAITING, DECK_T3_DONE, DECK_T3_FAILED, DECK_T3_STOPPED } deck_t3_state_t;
 typedef struct {
-    char id[DECK_ID_MAX + 1];
-    char name[24];
-    uint8_t state;   /* deck_agent_state_t */
-    char text[160];  /* what it is doing or asking; a permission prompt is shown in full */
-    char sub[32];    /* project */
-    char at[6];      /* HH:MM it started working or waiting ('at' from the host), or empty */
-    bool asks;       /* a permission question that Allow and Deny answer ('q' from the host) */
-} deck_agent_t;
+    char id[9];          /* the host's short handle for the thread */
+    char name[120];      /* the thread's title */
+    char project[64];
+    uint8_t state;       /* deck_t3_state_t */
+    char text[160];      /* what it is doing: the first line of its latest message */
+    char at[6];          /* HH:MM of its last change */
+} deck_t3_lane_t;
+typedef struct {
+    char header[48];
+    char text[320];
+    char options[DECK_T3_OPTIONS_MAX][72];
+    uint8_t option_count;
+    bool multi;          /* several options may be picked */
+} deck_t3_question_t;
+typedef struct {
+    char id[9];
+    char name[160];
+    char project[64];
+    uint8_t state;
+    deck_t3_question_t questions[DECK_T3_QUESTIONS_MAX];
+    uint8_t question_count;
+    char replies[DECK_T3_REPLIES_MAX][64];
+    uint8_t reply_count;
+} deck_t3_detail_t;
+bool deck_model_t3_from_json(const char *json_text);         /* {"t3":[{id,n,p,s,x,at}],"e":"problem","auth":1} */
+int deck_model_t3(deck_t3_lane_t *out, int max_out);
+void deck_model_t3_problem(char *out, size_t size, bool *needs_sign_in);  /* "" while T3 Code answers */
+uint32_t deck_model_t3_version(void);
+bool deck_model_t3_detail_from_json(const char *json_text);  /* {id,n,p,s,q:[{h,t,o:[..],m}],r:[..]} */
+bool deck_model_t3_detail(deck_t3_detail_t *out);             /* false: no thread is open */
+void deck_model_t3_detail_clear(void);                        /* the panel closed the thread */
+uint32_t deck_model_t3_detail_version(void);
+bool deck_model_t3_text_from_json(const char *json_text);    /* {id,i,n,t}: piece i of n of the message */
+/* Copies the opened thread's message once all its pieces arrived and returns its length; -1 while pieces are missing
+ * or nothing is open. A copy, because the console task writes the next message into the same buffer. */
+int deck_model_t3_text(const char *id, char *out, size_t size, uint32_t *version);  /* -1 too when it is another thread's */
 typedef struct {
     char id[DECK_ID_MAX + 1]; /* the host's audio target: speaker, mic or app:NAME.exe */
     char name[16];
@@ -195,19 +228,16 @@ typedef struct {
     uint32_t color;
     bool warn;
 } deck_stat_t;
-bool deck_model_agents_from_json(const char *json_text);  /* {"agents":[{id,name,state,text,sub}]} */
 bool deck_model_faders_from_json(const char *json_text);  /* {"faders":[{id,name,level,muted,mic,color}]} */
 bool deck_model_stats_from_json(const char *json_text);   /* {"stats":[{name,value,unit,p,color,warn}]} */
-int deck_model_agents(deck_agent_t *out, int max_out);
 int deck_model_faders(deck_fader_t *out, int max_out);
 int deck_model_stats(deck_stat_t *out, int max_out);
-uint32_t deck_model_agents_version(void);
 uint32_t deck_model_faders_version(void);
 uint32_t deck_model_stats_version(void);
 /* The rail (protocol 4): which screens have a button, and the shortcuts to a page of a profile. */
 #define DECK_RAIL_MAX 7
 typedef struct {
-    uint8_t kind;                      /* 0 keys, 1 agents, 2 mixer, 3 status, 4 page shortcut */
+    uint8_t kind;                      /* 0 keys, 1 T3, 2 mixer, 3 status, 4 page shortcut, 5 action shortcut */
     char icon[DECK_ICON_NAME_MAX + 1]; /* shortcut icon, a Lucide name like lc:e0e8 */
     char profile[DECK_CONTEXT_TEXT_MAX + 1];
     char page[DECK_CONTEXT_TEXT_MAX + 1];
@@ -215,10 +245,10 @@ typedef struct {
 bool deck_model_rail_from_json(const char *json_text);  /* {"rail":[{"k":"keys"},{"k":"page","i":"lc:e0e8","p":"Chrome","g":"main"}]} */
 int deck_model_rail(deck_rail_item_t *out, int max_out);
 uint32_t deck_model_rail_version(void);
-/* The host can bring one of the four screens to the front (a permission prompt opens the agents screen). */
+/* The host can bring one of the four screens to the front (AD_VIEW). */
 void deck_model_request_view(int view);
 int deck_model_take_view_request(void); /* -1 when nothing is pending */
-/* A touch the host must hear about (an agent button, a fader): one ready JSON line, sent by the USB console. */
+/* A touch the host must hear about (a T3 button, a fader): one ready JSON line, sent by the USB console. */
 void deck_model_queue_line(const char *line);
 bool deck_model_take_line(char *out, size_t size);
 

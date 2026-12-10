@@ -1,4 +1,7 @@
-"""Connecting Claude Code: Tessera's hooks are added and removed without touching anything else."""
+"""Connecting Claude Code: Tessera's hooks are added and removed without touching anything else.
+
+The PermissionRequest hook (the panel answering Claude's questions) went with the agents screen: it is never added
+any more, only found and removed. old_install() writes what an older Tessera installed."""
 import json
 from pathlib import Path
 import sys
@@ -12,6 +15,18 @@ import claude_setup
 
 PYTHON, DECKCTL = Path('C:/py/python.exe'), Path('C:/tessera/host/deckctl.py')
 OTHER = {'matcher': '*', 'hooks': [{'type': 'command', 'command': 'other-tool --log'}]}
+
+
+def old_install(events, python, deckctl, home):
+    """The hooks an older Tessera installed with both parts on: the event hooks and the PermissionRequest hook."""
+    claude_setup.update(events, False, python, deckctl, home)
+    path = claude_setup.settings_path(home)
+    document = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+    command = adapters.deckctl_command(python, deckctl).removesuffix('adapter claude') + 'permission'
+    document.setdefault('hooks', {}).setdefault('PermissionRequest', []).append(
+        {'matcher': '', 'hooks': [{'type': 'command', 'timeout': 30, 'command': command}]})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(document), encoding='utf-8')
 
 
 class SetupTests(unittest.TestCase):
@@ -28,31 +43,33 @@ class SetupTests(unittest.TestCase):
     def update(self, events, allow):
         return claude_setup.update(events, allow, PYTHON, DECKCTL, self.home)
 
-    def test_both_parts_are_installed_and_other_hooks_and_settings_stay(self):
+    def test_the_event_hooks_are_installed_and_other_hooks_and_settings_stay(self):
         self.write({'model': 'opus', 'hooks': {'PreToolUse': [OTHER], 'Stop': [OTHER]}})
-        self.assertEqual(self.update(True, True), {'events': True, 'permission': True})
+        self.assertEqual(self.update(True, False), {'events': True, 'permission': False})
         document = json.loads(self.file.read_text(encoding='utf-8'))
         self.assertEqual(document['model'], 'opus')
         self.assertIn(OTHER, document['hooks']['PreToolUse'])
         self.assertEqual(len(document['hooks']['PreToolUse']), 2)
-        command = document['hooks']['PermissionRequest'][0]['hooks'][0]
-        self.assertTrue(command['command'].endswith('deckctl.py" permission'))
-        self.assertGreater(command['timeout'], 25)
+        self.assertNotIn('PermissionRequest', document['hooks'])
+
+    def test_the_permission_hook_is_never_added_and_an_old_one_is_taken_out(self):
+        with self.assertRaisesRegex(ValueError, 'T3'):
+            self.update(True, True)
+        self.write({'hooks': {'PreToolUse': [OTHER]}})
+        old_install(True, PYTHON, DECKCTL, self.home)
+        self.assertEqual(claude_setup.state(self.home), {'events': True, 'permission': True})
+        self.assertEqual(self.update(True, False), {'events': True, 'permission': False})
+        self.assertNotIn('PermissionRequest', json.loads(self.file.read_text(encoding='utf-8'))['hooks'])
 
     def test_running_it_twice_changes_nothing_and_removing_restores_the_original(self):
         original = {'hooks': {'PreToolUse': [OTHER]}}
         self.write(original)
-        self.update(True, True)
+        self.update(True, False)
         once = self.file.read_text(encoding='utf-8')
-        self.update(True, True)
+        self.update(True, False)
         self.assertEqual(self.file.read_text(encoding='utf-8'), once)
         self.assertEqual(self.update(False, False), {'events': False, 'permission': False})
         self.assertEqual(json.loads(self.file.read_text(encoding='utf-8')), original)
-
-    def test_the_parts_are_independent(self):
-        self.assertEqual(self.update(False, True), {'events': False, 'permission': True})
-        self.assertEqual(self.update(True, False), {'events': True, 'permission': False})
-        self.assertEqual(claude_setup.state(self.home), {'events': True, 'permission': False})
 
     def test_a_backup_is_kept_and_an_unreadable_file_is_never_touched(self):
         self.write({'hooks': {}})
@@ -68,7 +85,7 @@ class SetupTests(unittest.TestCase):
         self.write(original)
         with patch.object(claude_setup.time, 'strftime', return_value='20260101-120000'):
             self.update(True, False)
-            self.update(True, True)
+            self.update(False, False)
         backups = sorted((self.home / '.claude').glob('settings.tessera-backup-*.json'))
         self.assertEqual(len(backups), 2)
         self.assertIn(original, [json.loads(item.read_text(encoding='utf-8')) for item in backups])
@@ -83,23 +100,23 @@ class SetupTests(unittest.TestCase):
     def test_hooks_that_run_another_folders_deckctl_do_not_count_as_on(self):
         # after Tessera moves to a new folder the old hooks still run the old copy, which is not what the user switched on
         old, new = Path('D:/old/host/deckctl.py'), Path('D:/new/host/deckctl.py')
-        claude_setup.update(True, True, Path('D:/old/python.exe'), old, self.home)
+        old_install(True, Path('D:/old/python.exe'), old, self.home)
         self.assertEqual(claude_setup.state(self.home, new), {'events': False, 'permission': False})
         self.assertEqual(claude_setup.state(self.home, old), {'events': True, 'permission': True})
 
     def test_switching_on_from_the_new_folder_replaces_the_old_folders_hooks(self):
         old, new = Path('D:/old/host/deckctl.py'), Path('D:/new/host/deckctl.py')
-        claude_setup.update(True, True, Path('D:/old/python.exe'), old, self.home)
-        claude_setup.update(True, True, Path('D:/new/python.exe'), new, self.home)
+        old_install(True, Path('D:/old/python.exe'), old, self.home)
+        claude_setup.update(True, False, Path('D:/new/python.exe'), new, self.home)
         commands = [hook['command'] for group in json.loads(self.file.read_text(encoding='utf-8'))['hooks'].values()
                     for entry in group for hook in entry['hooks']]
         self.assertTrue(commands)
         self.assertFalse([command for command in commands if str(old) in command])
-        self.assertEqual(claude_setup.state(self.home, new), {'events': True, 'permission': True})
+        self.assertEqual(claude_setup.state(self.home, new), {'events': True, 'permission': False})
 
     def test_removing_for_one_folder_leaves_another_folders_hooks(self):
         old, new = Path('D:/old/host/deckctl.py'), Path('D:/new/host/deckctl.py')
-        claude_setup.update(True, True, Path('D:/new/python.exe'), new, self.home)
+        old_install(True, Path('D:/new/python.exe'), new, self.home)
         claude_setup.update(False, False, Path('D:/old/python.exe'), old, self.home, only_this=True)
         self.assertEqual(claude_setup.state(self.home, new), {'events': True, 'permission': True})
         claude_setup.update(False, False, Path('D:/new/python.exe'), new, self.home, only_this=True)
@@ -108,7 +125,7 @@ class SetupTests(unittest.TestCase):
 
     def test_the_editor_shows_hooks_of_a_moved_copy_as_off(self):
         import tessera_app
-        claude_setup.update(True, True, Path('D:/old/python.exe'), Path('D:/old/host/deckctl.py'), self.home)
+        old_install(True, Path('D:/old/python.exe'), Path('D:/old/host/deckctl.py'), self.home)
         editor = tessera_app.Editor.__new__(tessera_app.Editor)
         with patch.object(Path, 'home', return_value=self.home):
             self.assertEqual(tessera_app.Editor.claude_hooks(editor, {}), {'events': False, 'permission': False})

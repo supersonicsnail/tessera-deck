@@ -1,4 +1,4 @@
-// Tessera cockpit UI: a rail of four screens (keys, agents, mixer, status) beside the content.
+// Tessera cockpit UI: a rail of four screens (keys, T3 Code, mixer, status) beside the content.
 #include "ui.h"
 #include "icon_pack.h"
 #include "deck_images.h"
@@ -13,6 +13,7 @@
 #include <memory>
 #include <lvgl.h>
 #include "src/misc/cache/instance/lv_image_cache.h"
+#include <cstdlib>
 
 extern const lv_font_t fq_font_dejavu_16;
 extern const lv_font_t fq_font_dejavu_20;
@@ -78,13 +79,13 @@ constexpr int64_t HostTimeoutMs=3500;
  * actions confirm late, so the highlight only gives up after this long. */
 constexpr uint32_t PendingMs=10000;
 
-enum View {ViewKeys=0,ViewAgents,ViewMixer,ViewStatus,ViewCount};
+enum View {ViewKeys=0,ViewT3,ViewMixer,ViewStatus,ViewCount};
 const char *const ViewIcons[ViewCount]={"lc:e0ff","lc:e1bb","lc:e162","lc:e038"};
-const char *const ViewNames[ViewCount]={"keys","agents","mixer","status"};
-const char *const ViewCaptions[ViewCount]={"Keys","Agents","Mixer","PC"};
+const char *const ViewNames[ViewCount]={"keys","t3","mixer","status"};
+const char *const ViewCaptions[ViewCount]={"Keys","T3","Mixer","PC"};
 lv_obj_t *screen=nullptr,*views[ViewCount]{},*rail_items=nullptr,*rail_btn[DECK_RAIL_MAX]{},*rail_gl[DECK_RAIL_MAX]{};
 deck_rail_item_t rail_list[DECK_RAIL_MAX]{};
-int rail_count=0,rail_agents=-1;uint32_t rail_version=0;
+int rail_count=0,rail_t3=-1;uint32_t rail_version=0;
 void refresh_rail();
 void build_rail();
 lv_obj_t *rail_marker=nullptr,*rail_dot=nullptr,*clock_label=nullptr,*link_label=nullptr;
@@ -119,9 +120,9 @@ struct ImageTile {
 };
 ImageTile images[DECK_MAX_BUTTONS];
 
-lv_obj_t *agents_area=nullptr,*agents_summary=nullptr;
-int LaneH=183,LaneDy=0;  /* set by ui_init: three lanes fill the screen; LaneDy centres the 1024 x 600 lane's content */
-uint32_t agents_version=0,agents_dot=0;bool agents_dirty=false;  /* a hidden agents screen is rebuilt when shown */
+lv_obj_t *t3_list=nullptr,*t3_area=nullptr,*t3_summary=nullptr,*t3_detail=nullptr;
+int LaneH=105;  /* set by ui_init: six lanes fill the screen */
+uint32_t t3_version=0,t3_dot=0;bool t3_dirty=false;  /* a hidden T3 screen is rebuilt when shown */
 
 int FaderW=163,FaderGap=18,TrackH=340,TrackW=110;  /* set by ui_init */
 lv_obj_t *mixer_area=nullptr,*fader_zone[DECK_FADERS_MAX]{},*fader_fill[DECK_FADERS_MAX]{},*fader_knob[DECK_FADERS_MAX]{};
@@ -598,124 +599,302 @@ void update_context() {
     refresh_rail();
 }
 
-/* ---- Agents -------------------------------------------------------------------------------------- */
-const char *const AgentActions[]={"allow","deny","stop","open"};
-deck_agent_t lane_shown[DECK_AGENTS_MAX]{};  /* what each lane drew: a tap answers that agent, not whoever sits there now */
-lv_obj_t *lane_state[DECK_AGENTS_MAX]{},*lane_text[DECK_AGENTS_MAX]{},*lane_sub[DECK_AGENTS_MAX]{};int lane_count=-1;
+/* ---- T3 Code ------------------------------------------------------------------------------------- */
+/* T3 Code's threads (host/t3_link.py): one lane each, those waiting for you first. A tap opens the thread: its latest
+ * message on the left, drawn once into an image that scrolls under the finger, its question or quick replies on the
+ * right. The panel sends {"type":"t3","do":"open|close|answer|reply|stop","id":...}; the host does the rest. */
+deck_t3_lane_t t3_shown[DECK_T3_MAX]{};  /* what each lane drew: a tap opens that thread, not whichever sits there now */
+lv_obj_t *t3_name_label[DECK_T3_MAX]{},*t3_text_label[DECK_T3_MAX]{},*t3_at_label[DECK_T3_MAX]{};int t3_count=-1;
+char t3_problem_shown[96]="";bool t3_auth_shown=false;
 void set_text(lv_obj_t *shown,const char *text) {if(shown&&strcmp(lv_label_get_text(shown),text))lv_label_set_text(shown,text);}
-void agent_state(const deck_agent_t& agent,char *out,size_t size) {
-    snprintf(out,size,"%s%s%s",agent.state==DECK_AGENT_WAITING?"waiting for you":agent.state==DECK_AGENT_WORKING?"working":"idle",
-             agent.at[0]&&agent.state!=DECK_AGENT_IDLE?" since ":"",agent.state!=DECK_AGENT_IDLE?agent.at:"");
+uint32_t t3_color(uint8_t state) {
+    switch(state){case DECK_T3_WAITING:return Amber;case DECK_T3_WORKING:return Cyan;case DECK_T3_DONE:return Accent;case DECK_T3_FAILED:return Red;default:return Muted;}
 }
-const char *agent_words(const deck_agent_t& agent) {return agent.text[0]?agent.text:agent.state==DECK_AGENT_IDLE?"Ready":"Working";}
-/* The same lanes with new words (a working agent's tool changes every few seconds): only those labels change.
- * A rebuild redrew most of the screen each time and dropped a tap on Open or Stop. */
-bool update_agents(const deck_agent_t *list,int count) {
-    if(agents_dirty||count!=lane_count)return false;
-    for(int i=0;i<count;++i){const auto& was=lane_shown[i];const auto& now=list[i];
-        if(strcmp(was.id,now.id)||strcmp(was.name,now.name)||was.state!=now.state||was.asks!=now.asks||!was.sub[0]!=!now.sub[0]
-           ||(now.state==DECK_AGENT_WAITING&&strcmp(was.text,now.text)))return false;}  /* a question is laid out to fit */
+const char *t3_word(uint8_t state) {
+    switch(state){case DECK_T3_WAITING:return "Waiting for you";case DECK_T3_WORKING:return "Working";case DECK_T3_DONE:return "Done";
+        case DECK_T3_FAILED:return "Failed";case DECK_T3_STOPPED:return "Stopped";default:return "Idle";}
+}
+/* The lane's second line: the project, then what the thread is doing (or its state when the host sent no words). */
+void t3_lane_line(const deck_t3_lane_t& lane,char *out,size_t size) {
+    const char *words=lane.text[0]?lane.text:lane.state==DECK_T3_WORKING?"Working":lane.state==DECK_T3_WAITING?"Has a question for you":"";
+    snprintf(out,size,"%s%s%s",lane.project,lane.project[0]&&words[0]?"  \xC2\xB7  ":"",words);
+}
+void update_rail_dot() {
+    deck_t3_lane_t list[DECK_T3_MAX];bool waiting=false;
+    const int count=deck_model_t3(list,DECK_T3_MAX);
+    for(int i=0;i<count;++i)waiting=waiting||list[i].state==DECK_T3_WAITING;
+    if(rail_dot)lv_obj_set_hidden(rail_dot,!waiting||view==ViewT3||rail_t3<0);
+}
+/* The same lanes with new words (a working thread's line changes every few seconds): only those labels change.
+ * A rebuild would redraw the whole list each time and drop a tap in progress. */
+bool update_t3(const deck_t3_lane_t *list,int count,const char *problem,bool auth) {
+    if(t3_dirty||count!=t3_count||strcmp(problem,t3_problem_shown)||auth!=t3_auth_shown)return false;
+    for(int i=0;i<count;++i)if(strcmp(t3_shown[i].id,list[i].id)||t3_shown[i].state!=list[i].state)return false;
     for(int i=0;i<count;++i){
-        char state[40];agent_state(list[i],state,sizeof(state));set_text(lane_state[i],state);
-        set_text(lane_text[i],agent_words(list[i]));set_text(lane_sub[i],list[i].sub);lane_shown[i]=list[i];
+        char line[sizeof(list[i].project)+sizeof(list[i].text)+8];t3_lane_line(list[i],line,sizeof(line));
+        set_text(t3_name_label[i],list[i].name);set_text(t3_text_label[i],line);set_text(t3_at_label[i],list[i].at);t3_shown[i]=list[i];
     }
     return true;
 }
-void agent_pressed(lv_event_t *event) {
-    /* Locked: nobody may allow from the panel; the question still shows. No host: nobody would receive the answer. */
-    if(deck_model_locked()||!deck_model_host_linked(HostTimeoutMs))return;
-    const int packed=slot_of(event),index=packed>>4,action=packed&15;
-    deck_agent_t list[DECK_AGENTS_MAX];const int count=deck_model_agents(list,DECK_AGENTS_MAX);
-    if(index<0||index>=DECK_AGENTS_MAX||action>3)return;
-    const auto& shown=lane_shown[index];int at=0;
-    while(at<count&&strcmp(list[at].id,shown.id))++at;
-    if(at==count||list[at].state!=shown.state||list[at].asks!=shown.asks)return;  /* changed under the finger: the rebuild redraws it */
-    char line[96];
-    snprintf(line,sizeof(line),"{\"type\":\"agent\",\"id\":\"%s\",\"do\":\"%s\"}",shown.id,AgentActions[action]);
-    deck_model_queue_line(line);
+void open_t3(const deck_t3_lane_t& lane);
+void t3_lane_pressed(lv_event_t *event) {
+    const int index=slot_of(event);
+    if(index<0||index>=t3_count||deck_model_locked())return;
+    open_t3(t3_shown[index]);
 }
-/* kind: 0 the answer we expect (filled), 1 neutral, 2 refusing */
-void agent_button(lv_obj_t *lane,const char *text,int x,int kind,int index,int action) {
-    auto *button=lv_button_create(lane);flat(button,kind==0?Accent:Card);
-    const int height=LaneH-2*sc(22);
-    lv_obj_set_pos(button,x,(LaneH-height)/2);lv_obj_set_size(button,sc(132),height);lv_obj_set_style_radius(button,sc(18),0);
-    if(kind){lv_obj_set_style_border_width(button,2,0);lv_obj_set_style_border_color(button,lv_color_hex(kind==2?0x7A3A42:Line),0);}
-    lv_obj_set_style_bg_color(button,lv_color_hex(kind==0?0x3FB87C:RailOn),LV_STATE_PRESSED);
-    auto *caption=lv_label_create(button);lv_label_set_text(caption,text);
-    lv_obj_set_style_text_font(caption,fit(&fq_font_dejavu_bold_20),0);
-    lv_obj_set_style_text_color(caption,lv_color_hex(kind==0?0x06130C:kind==2?0xFF8A8A:Soft),0);lv_obj_center(caption);
-    lv_obj_add_event_cb(button,agent_pressed,LV_EVENT_CLICKED,slot_data((index<<4)|action));
-}
-void update_rail_dot() {
-    deck_agent_t list[DECK_AGENTS_MAX];bool waiting=false;
-    const int count=deck_model_agents(list,DECK_AGENTS_MAX);
-    for(int i=0;i<count;++i)waiting=waiting||list[i].state==DECK_AGENT_WAITING;
-    if(rail_dot)lv_obj_set_hidden(rail_dot,!waiting||view==ViewAgents||rail_agents<0);
-}
-/* Each tool's own icon (the same ones its keys use), so a lane is known at a glance. */
-const char *agent_icon(const char *id) {
-    return !strcmp(id,"claude")?"lc:e412":!strcmp(id,"codex")?"lc:e1bb":!strcmp(id,"zcode")?"lc:e3c6":"lc:e1bb";
-}
-void build_agents() {
-    const uint32_t version=deck_model_agents_version();  /* before the copy, as in build_keys */
-    deck_agent_t list[DECK_AGENTS_MAX];int waiting=0;
-    const int count=deck_model_agents(list,DECK_AGENTS_MAX);
-    if(update_agents(list,count)){agents_version=agents_dot=version;return;}
-    lv_obj_clean(agents_area);lane_count=count;
-    memset(lane_state,0,sizeof(lane_state));memset(lane_text,0,sizeof(lane_text));memset(lane_sub,0,sizeof(lane_sub));
-    for(int i=0;i<count;++i) {
-        const auto& agent=lane_shown[i]=list[i];
-        const uint32_t color=agent.state==DECK_AGENT_WAITING?Amber:agent.state==DECK_AGENT_WORKING?Cyan:Line;
-        if(agent.state==DECK_AGENT_WAITING)++waiting;
-        auto *lane=box(agents_area,0,i*(LaneH+sc(14)),ContentW,LaneH,sc(20),Card);lv_obj_set_style_clip_corner(lane,true,0);
-        box(lane,0,0,sc(7),LaneH,0,color);
-        const bool asks=agent.state==DECK_AGENT_WAITING&&agent.asks;  /* only a real question gets Allow and Deny */
-        const int buttons=asks||agent.state==DECK_AGENT_WORKING?2:1,text_w=ContentW-sc(26)-buttons*sc(132)-(buttons-1)*sc(12)-sc(38);
-        const int name_y=LaneDy+(agent.state==DECK_AGENT_WAITING?sc(16):sc(24));
-        const lv_font_t *name_font=fit(&fq_font_dejavu_bold_28);
-        glyph(lane,agent_icon(agent.id),sc(42),name_y+lv_font_get_line_height(name_font)/2,sc(30),agent.state==DECK_AGENT_IDLE?Muted:color);
-        /* The name, then its state in smaller type on about the same baseline. */
-        auto *title=clear_box(lane,sc(66),name_y,LV_SIZE_CONTENT,LV_SIZE_CONTENT);
-        lv_obj_set_flex_flow(title,LV_FLEX_FLOW_ROW);lv_obj_set_style_pad_column(title,sc(14),0);
-        auto *name=label(title,agent.name,0,0,LV_SIZE_CONTENT,name_font,Text);
-        char state[40];agent_state(agent,state,sizeof(state));
-        auto *shown=lane_state[i]=label(title,state,0,0,LV_SIZE_CONTENT,fit(&fq_font_dejavu_20),agent.state==DECK_AGENT_IDLE?Muted:color);
-        lv_obj_set_style_margin_top(shown,ascent(name)-ascent(shown)+1,0);
-        bool fits=true;
-        if(agent.state==DECK_AGENT_WAITING){
-            /* A question is shown in full: nobody should allow what they cannot read. Three lines at 20 px, else
-               smaller type; a question that still does not fit gets Deny only, and Claude asks in its own dialog. */
-            /* The question gets the lane below the name: four lines at 24 px on the 10.1" lane. */
-            const int room=LaneH-sc(62)-LaneDy-sc(14);
-            auto *asked=label(lane,agent.text,sc(26),LaneDy+sc(62),text_w,fit(&fq_font_dejavu_20),Soft);
-            lv_label_set_long_mode(asked,LV_LABEL_LONG_WRAP);lv_obj_set_height(asked,LV_SIZE_CONTENT);lv_obj_update_layout(asked);
-            if(lv_obj_get_height(asked)>room-sc(4)){lv_obj_set_style_text_font(asked,fit(&fq_font_dejavu_16),0);lv_obj_update_layout(asked);}
-            fits=lv_obj_get_height(asked)<=room;lv_obj_set_height(asked,room);
-        } else {
-            lane_text[i]=label(lane,agent_words(agent),sc(26),LaneDy+sc(68),text_w,fit(&fq_font_dejavu_20),agent.state==DECK_AGENT_IDLE?Dim:Soft);
-            if(agent.sub[0]){  /* the project, behind a folder */
-                glyph(lane,"lc:e0d7",sc(36),LaneDy+sc(113),sc(18),Dim);
-                lane_sub[i]=label(lane,agent.sub,sc(54),LaneDy+sc(102),text_w-sc(28),fit(&fq_font_dejavu_20),Dim);
-            }
+void build_t3() {
+    const uint32_t version=deck_model_t3_version();  /* before the copy, as in build_keys */
+    deck_t3_lane_t list[DECK_T3_MAX];const int count=deck_model_t3(list,DECK_T3_MAX);
+    char problem[sizeof(t3_problem_shown)];bool auth=false;deck_model_t3_problem(problem,sizeof(problem),&auth);
+    int waiting=0;for(int i=0;i<count;++i)waiting+=list[i].state==DECK_T3_WAITING;
+    if(!update_t3(list,count,problem,auth)){
+        lv_display_t *display=lv_obj_get_display(t3_area);lv_display_enable_invalidation(display,false);  /* marked once, as a page of keys */
+        lv_obj_clean(t3_area);t3_count=count;snprintf(t3_problem_shown,sizeof(t3_problem_shown),"%s",problem);t3_auth_shown=auth;
+        memset(t3_name_label,0,sizeof(t3_name_label));memset(t3_text_label,0,sizeof(t3_text_label));memset(t3_at_label,0,sizeof(t3_at_label));
+        const int Gap=sc(10),RightW=sc(190),TextX=sc(48),TextW=ContentW-TextX-RightW-sc(20);
+        for(int i=0;i<count;++i){
+            const auto& lane=t3_shown[i]=list[i];const uint32_t color=t3_color(lane.state);
+            auto *button=lv_button_create(t3_area);flat(button,Card);lv_obj_set_pos(button,0,i*(LaneH+Gap));lv_obj_set_size(button,ContentW,LaneH);
+            lv_obj_set_style_radius(button,sc(18),0);lv_obj_set_style_bg_color(button,lv_color_hex(RailOn),LV_STATE_PRESSED);
+            if(lane.state==DECK_T3_WAITING){lv_obj_set_style_border_width(button,2,0);lv_obj_set_style_border_color(button,lv_color_hex(Amber),0);}
+            lv_obj_add_event_cb(button,t3_lane_pressed,LV_EVENT_CLICKED,slot_data(i));
+            const lv_font_t *name_font=fit(&fq_font_dejavu_bold_24),*line_font=fit(&fq_font_dejavu_20);
+            const int name_h=lv_font_get_line_height(name_font),line_h=lv_font_get_line_height(line_font),top=(LaneH-name_h-sc(6)-line_h)/2;
+            box(button,sc(20),top+name_h/2-sc(7),sc(14),sc(14),sc(7),color);  /* the state's dot, on the name's line */
+            t3_name_label[i]=label(button,lane.name,TextX,top,TextW,name_font,lane.state==DECK_T3_IDLE||lane.state==DECK_T3_STOPPED?Soft:Text);
+            char line[sizeof(lane.project)+sizeof(lane.text)+8];t3_lane_line(lane,line,sizeof(line));
+            t3_text_label[i]=label(button,line,TextX,top+name_h+sc(6),TextW,line_font,Muted);
+            auto *word=label(button,t3_word(lane.state),ContentW-RightW-sc(20),top,RightW,fit(&fq_font_dejavu_bold_20),color);
+            lv_obj_set_style_text_align(word,LV_TEXT_ALIGN_RIGHT,0);lv_obj_set_y(word,top+ascent(t3_name_label[i])-ascent(word));
+            t3_at_label[i]=label(button,lane.at,ContentW-RightW-sc(20),top+name_h+sc(6),RightW,line_font,Dim);
+            lv_obj_set_style_text_align(t3_at_label[i],LV_TEXT_ALIGN_RIGHT,0);
+            for(auto *child:{t3_name_label[i],t3_text_label[i],word,t3_at_label[i]})lv_obj_set_clickable(child,false);
         }
-        const int right=ContentW-sc(20)-sc(132);
-        if(asks){agent_button(lane,"Deny",right-sc(144),2,i,1);if(fits)agent_button(lane,"Allow",right,0,i,0);}
-        else if(agent.state==DECK_AGENT_WAITING)agent_button(lane,"Open",right,1,i,3);  /* waiting in its own window: bring it forward */
-        else if(agent.state==DECK_AGENT_WORKING){agent_button(lane,"Open",right-sc(144),1,i,3);agent_button(lane,"Stop",right,2,i,2);}
-        else agent_button(lane,"Open",right,1,i,3);
+        if(!count){
+            glyph(t3_area,ViewIcons[ViewT3],ContentW/2,sc(150),sc(72),problem[0]?Amber:Line);
+            const char *title=auth?"Sign in to T3 Code":problem[0]?"T3 Code is not answering":"No active threads";
+            const char *hint=auth?"Approve Tessera in T3 Code from the Tessera app on the PC":problem[0]?problem
+                                 :"Threads that work, wait for you or finished in the last few hours show here";
+            auto *empty=label(t3_area,title,0,sc(210),ContentW,fit(&fq_font_dejavu_bold_24),problem[0]?Amber:Muted);lv_obj_set_style_text_align(empty,LV_TEXT_ALIGN_CENTER,0);
+            auto *more=label(t3_area,hint,0,sc(252),ContentW,fit(&fq_font_dejavu_20),Dim);lv_obj_set_style_text_align(more,LV_TEXT_ALIGN_CENTER,0);
+        }
+        lv_display_enable_invalidation(display,true);lv_obj_invalidate(t3_area);
     }
-    if(!count){
-        glyph(agents_area,"lc:e1bb",ContentW/2,sc(130),sc(72),Line);
-        auto *empty=label(agents_area,"No agents are running",0,sc(190),ContentW,fit(&fq_font_dejavu_bold_24),Muted);lv_obj_set_style_text_align(empty,LV_TEXT_ALIGN_CENTER,0);
-        auto *hint=label(agents_area,"Claude Code, Codex and ZCode show up here when they start",0,sc(230),ContentW,fit(&fq_font_dejavu_20),Dim);
-        lv_obj_set_style_text_align(hint,LV_TEXT_ALIGN_CENTER,0);
+    char summary[48];
+    if(problem[0])snprintf(summary,sizeof(summary),"%s",auth?"Sign-in needed":"T3 Code not answering");
+    else if(waiting>1)snprintf(summary,sizeof(summary),"%d need you",waiting);
+    else snprintf(summary,sizeof(summary),"%s",waiting?"One needs you":count?"Nobody is waiting":"");
+    set_text(t3_summary,summary);set_color(t3_summary,LV_STYLE_TEXT_COLOR,waiting||problem[0]?Amber:Muted);
+    t3_version=t3_dot=version;t3_dirty=false;update_rail_dot();
+}
+
+/* The opened thread. Its message is drawn once, at full length, into a picture in PSRAM; scrolling then only moves the
+ * picture, so a frame copies pixels instead of laying out and drawing text (spec: .local/SPEC_T3_SCREEN.md). */
+constexpr int T3TextMaxH=4800;  /* about 170 lines; the host already cuts a message at 6000 characters */
+char t3_open_id[9]="";deck_t3_lane_t t3_open_lane{};
+deck_t3_detail_t t3_info{};bool t3_has_info=false;
+uint32_t t3_info_seen=0,t3_text_seen=0,t3_text_hash=0;
+int t3_question=0;uint8_t t3_picks[DECK_T3_QUESTIONS_MAX]{};
+char t3_sent_text[80]="";const char *t3_sent=nullptr;  /* what the panel just sent (t3_sent_text), until the thread moves on */
+void t3_mark_sent(const char *what) {snprintf(t3_sent_text,sizeof(t3_sent_text),"%s",what);t3_sent=t3_sent_text;}
+lv_obj_t *t3_back=nullptr,*t3_title=nullptr,*t3_chip=nullptr,*t3_scroll=nullptr,*t3_image=nullptr,*t3_side=nullptr,*t3_note=nullptr;
+lv_draw_buf_t *t3_picture=nullptr;char *t3_text=nullptr,*t3_clean=nullptr;
+int T3TextW=600,T3SideW=400,T3BodyH=600,T3ScrollH=560;  /* set by ui_init */
+void t3_line(const char *what,const char *rest) {
+    char line[96];snprintf(line,sizeof(line),"{\"type\":\"t3\",\"do\":\"%s\",\"id\":\"%s\"%s}",what,t3_open_id,rest);deck_model_queue_line(line);
+}
+void t3_drop_picture() {
+    if(t3_image)lv_image_set_src(t3_image,nullptr);
+    if(t3_picture){lv_image_cache_drop(t3_picture);lv_draw_buf_destroy(t3_picture);t3_picture=nullptr;}
+    t3_text_hash=0;
+}
+void t3_show_note(const char *text) {set_text(t3_note,text);lv_obj_set_hidden(t3_note,false);lv_obj_set_hidden(t3_image,true);}
+/* Plain text from the agent's Markdown: no emphasis marks, heading hashes or code fences; line breaks stay. */
+size_t t3_plain(const char *in,char *out,size_t size) {
+    size_t n=0;bool line_start=true;
+    while(*in&&n+1<size){
+        if(line_start&&!strncmp(in,"```",3)){while(*in&&*in!='\n')++in;if(*in)++in;continue;}  /* a fence line goes whole */
+        if(line_start&&*in=='#'){while(*in=='#')++in;while(*in==' ')++in;line_start=false;continue;}
+        if(!strncmp(in,"**",2)||!strncmp(in,"__",2)){in+=2;continue;}
+        if(*in=='`'){++in;continue;}
+        line_start=*in=='\n';out[n++]=*in++;
     }
-    char summary[32];
-    if(waiting>1)snprintf(summary,sizeof(summary),"%d need you",waiting);
-    else snprintf(summary,sizeof(summary),"%s",waiting?"One needs you":"Nobody is waiting");
-    lv_label_set_text(agents_summary,summary);
-    lv_obj_set_style_text_color(agents_summary,lv_color_hex(waiting?Amber:Muted),0);
-    agents_version=agents_dot=version;agents_dirty=false;update_rail_dot();
+    while(n&&(out[n-1]=='\n'||out[n-1]==' '))--n;
+    out[n]='\0';return n;
+}
+void t3_draw_text(const char *text) {
+    if(!t3_clean)t3_clean=static_cast<char*>(malloc(DECK_T3_TEXT_MAX));
+    if(!t3_clean){t3_show_note("Not enough memory to show the message");return;}
+    if(!t3_plain(text,t3_clean,DECK_T3_TEXT_MAX)){t3_drop_picture();t3_show_note("No message yet");return;}
+    /* Laid out on a screen that never shows, then drawn into the picture. The picture is of a plain box around the
+     * label: a label's own picture has a margin for glyphs that reach past it, left black. */
+    auto *sheet=lv_obj_create(nullptr);flat(sheet,Card);
+    auto *page=lv_obj_create(sheet);flat(page,Card);lv_obj_set_pos(page,0,0);lv_obj_set_width(page,T3TextW);
+    auto *words=lv_label_create(page);lv_obj_set_width(words,T3TextW);lv_label_set_long_mode(words,LV_LABEL_LONG_WRAP);
+    lv_obj_add_style(words,&flat_style,0);lv_obj_set_style_bg_color(words,lv_color_hex(Card),0);
+    lv_obj_set_style_text_font(words,fit(&fq_font_dejavu_20),0);lv_obj_set_style_text_color(words,lv_color_hex(Soft),0);
+    lv_obj_set_style_text_line_space(words,sc(5),0);lv_label_set_text_static(words,t3_clean);
+    lv_obj_update_layout(words);
+    if(lv_obj_get_height(words)>T3TextMaxH){lv_label_set_long_mode(words,LV_LABEL_LONG_DOT);lv_obj_set_height(words,T3TextMaxH);lv_obj_update_layout(words);}
+    lv_obj_set_height(page,lv_obj_get_height(words));lv_obj_update_layout(page);
+    /* The old picture goes first: two of the longest at once would be 12 MB of PSRAM. */
+    const int32_t keep=lv_obj_get_scroll_y(t3_scroll);
+    t3_drop_picture();
+    lv_draw_buf_t *picture=lv_snapshot_take(page,LV_COLOR_FORMAT_RGB565);
+    lv_obj_delete(sheet);
+    if(!picture){t3_show_note("Not enough memory to show the message");return;}
+    t3_picture=picture;lv_image_set_src(t3_image,t3_picture);
+    lv_obj_set_hidden(t3_image,false);lv_obj_set_hidden(t3_note,true);
+    lv_obj_update_layout(t3_scroll);lv_obj_scroll_to_y(t3_scroll,LV_MIN(keep,LV_MAX(0,static_cast<int32_t>(picture->header.h)-T3ScrollH)),LV_ANIM_OFF);
+}
+void t3_side_pressed(int data);
+void t3_side_event(lv_event_t *event) {t3_side_pressed(slot_of(event));}
+/* kind: 0 the expected answer (filled), 1 neutral, 2 refusing, 3 picked (one of several) */
+lv_obj_t *t3_button(lv_obj_t *parent,const char *text,int y,int h,int kind,int data) {
+    auto *button=lv_button_create(parent);flat(button,kind==0?Accent:kind==3?PressedBg:Card);
+    lv_obj_set_pos(button,0,y);lv_obj_set_size(button,T3SideW,h);lv_obj_set_style_radius(button,sc(16),0);
+    lv_obj_set_style_border_width(button,2,0);lv_obj_set_style_border_color(button,lv_color_hex(kind==0||kind==3?Accent:kind==2?0x7A3A42:Line),0);
+    lv_obj_set_style_bg_color(button,lv_color_hex(kind==0?0x3FB87C:RailOn),LV_STATE_PRESSED);
+    const lv_font_t *font=fit(&fq_font_dejavu_bold_20);
+    auto *caption=label(button,text,sc(16),0,T3SideW-sc(32),font,kind==0?0x06130C:kind==2?0xFF8A8A:Text);
+    /* One line, or two when it needs them; a longer one ends in dots on the second line. */
+    lv_obj_set_style_text_align(caption,LV_TEXT_ALIGN_CENTER,0);lv_obj_set_style_text_line_space(caption,-sc(2),0);
+    lv_point_t size;lv_text_get_size(&size,text,font,0,-sc(2),T3SideW-sc(32),LV_TEXT_FLAG_NONE);
+    lv_obj_set_height(caption,LV_MIN(static_cast<int>(size.y),2*lv_font_get_line_height(font)-sc(2)));lv_obj_center(caption);lv_obj_set_clickable(caption,false);
+    lv_obj_add_event_cb(button,t3_side_event,LV_EVENT_CLICKED,slot_data(data));
+    return button;
+}
+enum {T3Option=1,T3Next,T3Reply,T3Stop};
+void build_t3_side() {
+    lv_display_t *display=lv_obj_get_display(t3_side);lv_display_enable_invalidation(display,false);
+    lv_obj_clean(t3_side);
+    const uint8_t state=t3_has_info?t3_info.state:t3_open_lane.state;
+    const int ButtonH=sc(62),Gap=sc(12);  /* two lines of type fit */
+    int y=sc(16);  /* level with the message's first line, clear of the header */
+    auto heading=[&](const char *text,uint32_t color){auto *shown=label(t3_side,text,0,y,T3SideW,fit(&fq_font_dejavu_bold_20),color);y+=lv_font_get_line_height(fit(&fq_font_dejavu_bold_20))+sc(10);return shown;};
+    auto words=[&](const char *text,uint32_t color,int lines){
+        auto *shown=label(t3_side,text,0,y,T3SideW,fit(&fq_font_dejavu_20),color);
+        lv_label_set_long_mode(shown,LV_LABEL_LONG_WRAP);lv_obj_set_height(shown,LV_SIZE_CONTENT);lv_obj_update_layout(shown);
+        const int most=lines*lv_font_get_line_height(fit(&fq_font_dejavu_20));
+        if(lv_obj_get_height(shown)>most){lv_label_set_long_mode(shown,LV_LABEL_LONG_DOT);lv_obj_set_height(shown,most);}
+        y+=LV_MIN(lv_obj_get_height(shown),most)+sc(18);};
+    if(t3_sent){
+        heading("Sent",Accent);words(t3_sent,Soft,3);words("This changes when the thread moves on.",Dim,2);
+    } else if(!t3_has_info){
+        words("Loading\xE2\x80\xA6",Muted,1);
+    } else if(state==DECK_T3_WAITING&&t3_info.question_count){
+        const auto& question=t3_info.questions[t3_question];
+        char title[96];
+        if(t3_info.question_count>1)snprintf(title,sizeof(title),"Question %d of %d%s%s",t3_question+1,t3_info.question_count,question.header[0]?"  \xC2\xB7  ":"",question.header);
+        else snprintf(title,sizeof(title),"%s",question.header[0]?question.header:"Question");
+        heading(title,Amber);words(question.text,Text,5);
+        for(int i=0;i<question.option_count;++i){
+            const bool picked=question.multi&&(t3_picks[t3_question]>>i&1);
+            t3_button(t3_side,question.options[i],y,ButtonH,picked?3:1,T3Option<<8|i);y+=ButtonH+Gap;
+        }
+        if(question.multi){
+            auto *next=t3_button(t3_side,t3_question+1<t3_info.question_count?"Next":"Send answer",y+sc(6),ButtonH,0,T3Next<<8);
+            if(!t3_picks[t3_question]){lv_obj_add_state(next,LV_STATE_DISABLED);lv_obj_set_style_opa(next,LV_OPA_40,LV_STATE_DISABLED);}
+            y+=sc(6)+ButtonH+Gap;
+        }
+    } else {
+        if(state==DECK_T3_WAITING)words("It waits for you, but asks nothing the panel can answer. Reply, or answer in T3 Code.",Soft,3);
+        heading("Reply",Muted);
+        for(int i=0;i<t3_info.reply_count;++i){t3_button(t3_side,t3_info.replies[i],y,ButtonH,1,T3Reply<<8|i);y+=ButtonH+Gap;}
+    }
+    /* Stop sits at the bottom, when the column leaves room for it. */
+    if(!t3_sent&&t3_has_info&&(state==DECK_T3_WORKING||state==DECK_T3_WAITING)&&y<=T3BodyH-ButtonH)t3_button(t3_side,"Stop the thread",T3BodyH-ButtonH,ButtonH,2,T3Stop<<8);
+    lv_display_enable_invalidation(display,true);lv_obj_invalidate(t3_side);
+}
+void t3_side_pressed(int data) {
+    /* Locked: nothing is answered from the panel. No host: nobody would receive it. */
+    if(deck_model_locked()||!deck_model_host_linked(HostTimeoutMs)||!t3_open_id[0]||!t3_has_info||t3_sent)return;
+    const int action=data>>8,index=data&0xFF;
+    if(action==T3Stop){t3_line("stop","");t3_mark_sent("Stop");build_t3_side();return;}
+    if(action==T3Reply){
+        if(index>=t3_info.reply_count)return;
+        char rest[16];snprintf(rest,sizeof(rest),",\"r\":%d",index);t3_line("reply",rest);t3_mark_sent(t3_info.replies[index]);build_t3_side();return;
+    }
+    if(t3_question>=t3_info.question_count)return;
+    const auto& question=t3_info.questions[t3_question];
+    if(action==T3Option){
+        if(index>=question.option_count)return;
+        if(question.multi){t3_picks[t3_question]^=static_cast<uint8_t>(1<<index);build_t3_side();return;}
+        t3_picks[t3_question]=static_cast<uint8_t>(1<<index);
+    } else if(action!=T3Next||!t3_picks[t3_question])return;
+    if(t3_question+1<t3_info.question_count){++t3_question;build_t3_side();return;}
+    /* Every question has its pick: [2,[0,3]] names the options by number; the host looks the question up again. */
+    char rest[80]=",\"a\":[";size_t n=strlen(rest);
+    for(int q=0;q<t3_info.question_count;++q){
+        const bool multi=t3_info.questions[q].multi;
+        n+=snprintf(rest+n,sizeof(rest)-n,"%s%s",q?",":"",multi?"[":"");
+        for(int i=0,first=1;i<DECK_T3_OPTIONS_MAX;++i)if(t3_picks[q]>>i&1){n+=snprintf(rest+n,sizeof(rest)-n,"%s%d",first?"":",",i);first=0;if(!multi)break;}
+        n+=snprintf(rest+n,sizeof(rest)-n,"%s",multi?"]":"");
+        if(n>=sizeof(rest))return;  /* cannot happen at 3 questions of 4 options (about 37 bytes); never send half */
+    }
+    snprintf(rest+n,sizeof(rest)-n,"]");
+    t3_line("answer",rest);
+    t3_mark_sent(t3_info.question_count==1&&!question.multi?question.options[index]:"Your answers");
+    build_t3_side();
+}
+void t3_header() {
+    const char *name=t3_has_info&&t3_info.name[0]?t3_info.name:t3_open_lane.name;
+    const uint8_t state=t3_has_info?t3_info.state:t3_open_lane.state;
+    const char *project=t3_has_info&&t3_info.project[0]?t3_info.project:t3_open_lane.project;
+    set_text(t3_title,name);
+    char chip[96];snprintf(chip,sizeof(chip),"%s%s%s",project,project[0]?"  \xC2\xB7  ":"",t3_word(state));
+    set_text(t3_chip,chip);set_color(t3_chip,LV_STYLE_TEXT_COLOR,t3_color(state));
+    /* The title takes what the project and state leave, up to half the width for them. */
+    lv_point_t size;lv_text_get_size(&size,chip,lv_obj_get_style_text_font(t3_chip,LV_PART_MAIN),0,0,LV_COORD_MAX,LV_TEXT_FLAG_NONE);
+    const int chip_w=LV_MIN(static_cast<int>(size.x)+sc(4),ContentW/2);
+    lv_obj_set_x(t3_chip,Pad+ContentW-chip_w);lv_obj_set_width(t3_chip,chip_w);
+    lv_obj_set_width(t3_title,ContentW-BackW-sc(12)-chip_w-sc(24));
+}
+void open_t3(const deck_t3_lane_t& lane) {
+    snprintf(t3_open_id,sizeof(t3_open_id),"%s",lane.id);t3_open_lane=lane;
+    deck_model_t3_detail_clear();  /* another thread's question must not show under this one's name */
+    t3_info_seen=deck_model_t3_detail_version();uint32_t text_version=0;deck_model_t3_text(nullptr,nullptr,0,&text_version);t3_text_seen=text_version;
+    t3_has_info=false;t3_question=0;memset(t3_picks,0,sizeof(t3_picks));t3_sent=nullptr;
+    t3_drop_picture();t3_show_note("Loading the latest message\xE2\x80\xA6");lv_obj_scroll_to_y(t3_scroll,0,LV_ANIM_OFF);
+    t3_header();build_t3_side();
+    lv_obj_set_hidden(t3_list,true);lv_obj_set_hidden(t3_detail,false);
+    t3_line("open","");
+}
+void close_t3() {
+    if(!t3_open_id[0])return;
+    t3_line("close","");
+    t3_open_id[0]='\0';deck_model_t3_detail_clear();t3_drop_picture();
+    lv_obj_set_hidden(t3_detail,true);lv_obj_set_hidden(t3_list,false);
+    if(t3_version!=deck_model_t3_version())build_t3();  /* lanes that changed while the thread was open */
+}
+/* A new question, state or message for the opened thread. */
+void sync_t3_open() {
+    if(!t3_open_id[0])return;
+    if(t3_info_seen!=deck_model_t3_detail_version()){
+        t3_info_seen=deck_model_t3_detail_version();
+        static deck_t3_detail_t next;  /* 2.5 KB: off the LVGL task's stack */
+        if(deck_model_t3_detail(&next)&&!strcmp(next.id,t3_open_id)){
+            const bool same=t3_has_info&&next.state==t3_info.state&&next.question_count==t3_info.question_count&&
+                            !memcmp(next.questions,t3_info.questions,sizeof(next.questions));
+            const bool shown_same=same&&next.reply_count==t3_info.reply_count&&!memcmp(next.replies,t3_info.replies,sizeof(next.replies));
+            t3_info=next;t3_has_info=true;
+            if(!same){t3_question=0;memset(t3_picks,0,sizeof(t3_picks));t3_sent=nullptr;}  /* the thread moved on */
+            t3_header();
+            /* The host sends the detail again on every change of the thread: an unchanged column stays, so a finger on
+             * one of its buttons keeps it and nothing is redrawn. */
+            if(!shown_same)build_t3_side();
+        }
+    }
+    uint32_t version=0;deck_model_t3_text(nullptr,nullptr,0,&version);
+    if(version==t3_text_seen)return;
+    if(!t3_text)t3_text=static_cast<char*>(malloc(DECK_T3_TEXT_MAX));
+    if(!t3_text)return;
+    /* Pieces still missing, or a late message for a thread closed since: look again next tick. */
+    if(deck_model_t3_text(t3_open_id,t3_text,DECK_T3_TEXT_MAX,&version)<0)return;
+    t3_text_seen=version;
+    uint32_t hash=2166136261u;for(const char *c=t3_text;*c;++c)hash=(hash^static_cast<uint8_t>(*c))*16777619u;
+    if(hash==t3_text_hash&&t3_picture)return;  /* the same words again: the picture stays, and so does the scroll */
+    t3_draw_text(t3_text);t3_text_hash=hash;
 }
 
 /* ---- Mixer --------------------------------------------------------------------------------------- */
@@ -925,7 +1104,7 @@ void set_view(int next) {
     if(next!=view)wait_release_all();  /* nor does any other touch: a hidden key would still get its click */
     view=next;
     for(int i=0;i<ViewCount;++i)lv_obj_set_hidden(views[i],i!=view);
-    if(view==ViewAgents&&(agents_dirty||agents_version!=deck_model_agents_version()))build_agents();
+    if(view==ViewT3&&!t3_open_id[0]&&(t3_dirty||t3_version!=deck_model_t3_version()))build_t3();
     refresh_rail();
 }
 /* A short light on a rail button that ran something, so the tap is seen. */
@@ -961,7 +1140,7 @@ void build_rail() {
     if(count==0)for(int k=0;k<4;++k)latest[count++].kind=static_cast<uint8_t>(k);  /* an older host: the four screens */
     bool has_keys=false;for(int i=0;i<count;++i)has_keys=has_keys||latest[i].kind==0;
     if(!has_keys&&count<DECK_RAIL_MAX){memmove(&latest[1],&latest[0],sizeof(latest[0])*static_cast<size_t>(count));latest[0]=deck_rail_item_t{};++count;}
-    memcpy(rail_list,latest,sizeof(rail_list));rail_count=count;rail_agents=-1;
+    memcpy(rail_list,latest,sizeof(rail_list));rail_count=count;rail_t3=-1;
     lv_obj_clean(rail_items);memset(rail_btn,0,sizeof(rail_btn));memset(rail_gl,0,sizeof(rail_gl));
     /* The buttons share the rail's height down to the clock, at most RailPitch apart; each has its name under the icon. */
     rail_pitch=LV_MIN(RailPitch,(H-sc(96)-RailTop)/LV_MAX(count,1));rail_button_h=rail_pitch-sc(8);
@@ -983,9 +1162,9 @@ void build_rail() {
             lv_obj_set_style_text_align(name,LV_TEXT_ALIGN_CENTER,0);lv_obj_set_clickable(name,false);
         }
         lv_obj_add_event_cb(button,rail_pressed,LV_EVENT_CLICKED,slot_data(i));
-        if(rail_list[i].kind==ViewAgents)rail_agents=i;
+        if(rail_list[i].kind==ViewT3)rail_t3=i;
     }
-    rail_dot=rail_agents>=0?box(rail_items,x+width-sc(20),RailTop+rail_agents*rail_pitch+sc(6),sc(13),sc(13),sc(7),Amber):nullptr;
+    rail_dot=rail_t3>=0?box(rail_items,x+width-sc(20),RailTop+rail_t3*rail_pitch+sc(6),sc(13),sc(13),sc(7),Amber):nullptr;
     refresh_rail();
 }
 void hide_when_linked(lv_obj_t *object,int32_t linked) {lv_obj_set_hidden(object,linked==1);}
@@ -1067,8 +1246,12 @@ void update_link() {
     const int linked=deck_model_host_linked(HostTimeoutMs)?1:0;
     if(linked==lv_subject_get_int(link_subject))return;
     lv_subject_set_int(link_subject,linked);  /* the rail's NO PC, the About line, the offline cards and the dimming follow */
-    if(linked){agents_dirty=true;sync_stats();return;}
-    for(auto *summary:{agents_summary,stats_summary}){lv_label_set_text(summary,"PC not connected");lv_obj_set_style_text_color(summary,lv_color_hex(Amber),0);}
+    if(linked){
+        t3_dirty=true;sync_stats();
+        if(t3_open_id[0])t3_line("open","");  /* a host that starts again has forgotten which thread is open */
+        return;
+    }
+    for(auto *summary:{t3_summary,stats_summary}){lv_label_set_text(summary,"PC not connected");lv_obj_set_style_text_color(summary,lv_color_hex(Amber),0);}
 }
 /* Title on the left, a one-line summary on the right. */
 lv_obj_t *head(lv_obj_t *parent,const char *title,lv_obj_t **summary) {
@@ -1297,12 +1480,6 @@ void update_notice() {
     if(!boot&&deck_model_take_notice(text,sizeof(text),&level,&seconds))show_notice(text,level,seconds);
 }
 
-int view_before_question=-1;  /* the screen a permission question took the panel away from */
-bool question_waiting() {
-    deck_agent_t list[DECK_AGENTS_MAX];const int count=deck_model_agents(list,DECK_AGENTS_MAX);
-    for(int i=0;i<count;++i)if(list[i].state==DECK_AGENT_WAITING&&list[i].asks)return true;
-    return false;
-}
 void update(lv_timer_t*) {
     if(button_version!=deck_model_buttons_version())build_keys();
     else {
@@ -1312,17 +1489,17 @@ void update(lv_timer_t*) {
     }
     if(context_version!=deck_model_context_version())update_context();
     if(rail_version!=deck_model_rail_version())build_rail();
-    if(agents_dirty||agents_version!=deck_model_agents_version()){
-        if(view==ViewAgents)build_agents();
-        else if(agents_dot!=deck_model_agents_version()){agents_dot=deck_model_agents_version();update_rail_dot();}
+    /* The list is rebuilt only while it shows: behind an open thread or another screen only the rail dot follows. The
+     * open thread follows only while it shows, so a new message is never drawn behind the mixer or the clock. */
+    const bool t3_seen=view==ViewT3&&deck_model_screen()==DECK_SCREEN_DECK;
+    if(t3_dirty||t3_version!=deck_model_t3_version()){
+        if(t3_seen&&!t3_open_id[0])build_t3();
+        else if(t3_dot!=deck_model_t3_version()){t3_dot=deck_model_t3_version();update_rail_dot();}
     }
+    if(t3_seen)sync_t3_open();
+    /* A thread waiting for you only lights the dot on the rail: the panel never jumps to it by itself. */
     const int wanted=deck_model_take_view_request();
-    if(wanted>=0){if(wanted==ViewAgents&&view!=ViewAgents)view_before_question=view;set_view(wanted);}
-    if(view_before_question>=0&&view!=ViewAgents)view_before_question=-1;  /* you left the agents screen yourself */
-    if(view_before_question>=0&&agents_version==deck_model_agents_version()&&!question_waiting()){
-        if(view==ViewAgents)set_view(view_before_question);  /* answered or gone: back to the screen you had */
-        view_before_question=-1;
-    }
+    if(wanted>=0)set_view(wanted);
     for(auto& hold:fader_hold)if(hold&&static_cast<int32_t>(millis()-hold)>=0)hold=0;
     if(faders_version!=deck_model_faders_version())sync_faders();
     if(stats_version!=deck_model_stats_version())sync_stats();
@@ -1352,7 +1529,7 @@ extern "C" void ui_init(void) {
     /* Native 1280 x 800: a 104 px rail, a 58 px header and 18 px edges leave the 7 x 4 keys 147 x 165 each. */
     Rail=104;Pad=28;Top=18;HeadH=58;RailTop=sc(84);RailPitch=sc(76);BackW=sc(46);ContentW=W-Rail-2*Pad;
     FaderGap=16;FaderW=(ContentW-(DECK_FADERS_MAX-1)*FaderGap)/DECK_FADERS_MAX;TrackW=sc(110);TrackH=H-2*Top-sc(216);
-    LaneH=(H-Top-HeadH-Top-2*sc(14))/DECK_AGENTS_MAX;LaneDy=(LaneH-sc(146))/2;
+    LaneH=(H-Top-HeadH-Top-(DECK_T3_MAX-1)*sc(10))/DECK_T3_MAX;T3SideW=sc(330);T3BodyH=H-Top-HeadH-Top;
     StatGap=16;StatInset=sc(18);StatW=(ContentW-3*StatGap)/4;StatH=(H-Top-HeadH-Top-2*StatGap)/3;  /* three rows of four fill the screen */
     init_styles();
     link_subject=lv_subject_create(LV_SUBJECT_TYPE_INT);lv_subject_set_int(link_subject,-1);
@@ -1386,9 +1563,34 @@ extern "C" void ui_init(void) {
     lv_obj_add_event_cb(keys_area,swipe,LV_EVENT_GESTURE,nullptr);
     keys_veil=box(views[ViewKeys],Pad,Top+HeadH,ContentW,H-Top-HeadH-Top,0,Bg);lv_obj_set_clickable(keys_veil,false);
     lv_obj_set_hidden(keys_veil,true);
-    /* Agents */
-    head(views[ViewAgents],"Agents",&agents_summary);
-    agents_area=clear_box(views[ViewAgents],Pad,Top+HeadH,ContentW,H-Top-HeadH);
+    /* T3 Code: the list of threads, and the opened thread in its place */
+    t3_list=clear_box(views[ViewT3],0,0,W-Rail,H);
+    head(t3_list,"T3 Code",&t3_summary);
+    t3_area=clear_box(t3_list,Pad,Top+HeadH,ContentW,H-Top-HeadH);
+    t3_detail=clear_box(views[ViewT3],0,0,W-Rail,H);lv_obj_set_hidden(t3_detail,true);
+    {
+        const int bh=sc(38),by=Top+(HeadH-bh)/2-sc(2),ChipW=sc(330),title_y=by+bh/2-lv_font_get_line_height(fit(&fq_font_dejavu_bold_28))/2;
+        t3_back=lv_button_create(t3_detail);flat(t3_back,RailOn);lv_obj_set_pos(t3_back,Pad,by);lv_obj_set_size(t3_back,BackW,bh);
+        lv_obj_set_style_radius(t3_back,bh/2,0);lv_obj_set_style_bg_color(t3_back,lv_color_hex(Line),LV_STATE_PRESSED);lv_obj_set_ext_click_area(t3_back,sc(8));
+        auto *arrow=lv_label_create(t3_back);lv_label_set_text(arrow,LV_SYMBOL_LEFT);lv_obj_set_style_text_font(arrow,&lv_font_montserrat_24,0);
+        lv_obj_set_style_text_color(arrow,lv_color_hex(Text),0);lv_obj_center(arrow);
+        lv_obj_add_event_cb(t3_back,[](lv_event_t *){close_t3();},LV_EVENT_CLICKED,nullptr);
+        const lv_font_t *title_font=fit(&fq_font_dejavu_bold_28);
+        t3_title=label(t3_detail,"",Pad+BackW+sc(12),title_y,ContentW-BackW-sc(28)-ChipW,title_font,Text);
+        t3_chip=label(t3_detail,"",Pad+ContentW-ChipW,0,ChipW,fit(&fq_font_dejavu_20),Muted);lv_obj_set_style_text_align(t3_chip,LV_TEXT_ALIGN_RIGHT,0);
+        lv_obj_set_y(t3_chip,title_y+ascent(t3_title)-ascent(t3_chip));  /* on the title's baseline */
+        /* The message: a card with the picture in a box that scrolls; the column of answers beside it. */
+        const int y0=Top+HeadH,CardW=ContentW-T3SideW-sc(24),inset=sc(16),ScrollW=CardW-inset-sc(6);
+        T3ScrollH=T3BodyH-2*inset;T3TextW=ScrollW-sc(18);  /* room on the right for the scroll bar */
+        auto *card=box(t3_detail,Pad,y0,CardW,T3BodyH,sc(20),Card);
+        t3_scroll=lv_obj_create(card);flat(t3_scroll,Card);lv_obj_set_pos(t3_scroll,inset,inset);lv_obj_set_size(t3_scroll,ScrollW,T3ScrollH);
+        lv_obj_set_scrollable(t3_scroll,true);lv_obj_set_scroll_dir(t3_scroll,LV_DIR_VER);lv_obj_set_scrollbar_mode(t3_scroll,LV_SCROLLBAR_MODE_AUTO);
+        lv_obj_set_style_bg_color(t3_scroll,lv_color_hex(Line),LV_PART_SCROLLBAR);lv_obj_set_style_bg_opa(t3_scroll,LV_OPA_COVER,LV_PART_SCROLLBAR);
+        lv_obj_set_style_width(t3_scroll,sc(6),LV_PART_SCROLLBAR);lv_obj_set_style_radius(t3_scroll,sc(3),LV_PART_SCROLLBAR);
+        t3_image=lv_image_create(t3_scroll);lv_obj_set_pos(t3_image,0,0);lv_obj_set_clickable(t3_image,false);
+        t3_note=label(t3_scroll,"",0,0,T3TextW,fit(&fq_font_dejavu_20),Muted);
+        t3_side=clear_box(t3_detail,Pad+CardW+sc(24),y0,T3SideW,T3BodyH);
+    }
     /* Mixer: no heading, the faders take the whole height */
     mixer_area=clear_box(views[ViewMixer],Pad,Top,ContentW,H-2*Top);
     lv_obj_set_flex_flow(mixer_area,LV_FLEX_FLOW_ROW);lv_obj_set_style_pad_column(mixer_area,FaderGap,0);
@@ -1415,8 +1617,8 @@ extern "C" void ui_init(void) {
     clock_label=label(rail,"--:--",0,H-sc(48),Rail,&fq_font_dejavu_bold_24,Text);lv_obj_set_style_text_align(clock_label,LV_TEXT_ALIGN_CENTER,0);
     for(lv_indev_t *indev=lv_indev_get_next(nullptr);indev;indev=lv_indev_get_next(indev))lv_indev_add_event_cb(indev,wake_touch,LV_EVENT_PRESSED,nullptr);
     build_ambient();
-    build_keys();build_rail();update_context();build_agents();sync_faders();sync_stats();set_view(ViewKeys);
-    for(auto *area:{agents_area,mixer_area,stats_area})add_offline_card(area);
+    build_keys();build_rail();update_context();build_t3();sync_faders();sync_stats();set_view(ViewKeys);
+    for(auto *area:{t3_area,t3_side,mixer_area,stats_area})add_offline_card(area);
     {
         const int pw=sc(520),ph=sc(64);
         lock_pill=box(views[ViewKeys],Pad+(ContentW-pw)/2,Top+HeadH+(H-Top-HeadH-Top-ph)/2,pw,ph,ph/2,Card);
@@ -1446,8 +1648,8 @@ extern "C" int ui_debug_visible_text(char *out,size_t size) {
     const auto context=deck_model_context();
     char profile[2*sizeof(context.profile)],page[2*sizeof(context.page)];
     json_escape(context.profile,profile,sizeof(profile));json_escape(context.page,page,sizeof(page));
-    const int n=snprintf(out,size,"{\"screen\":\"%s\",\"view\":\"%s\",\"buttons\":%d,\"profile\":\"%s\",\"page\":\"%s\",\"canBack\":%s,\"pc\":%s,\"weather\":\"%s\"}",
-                         deck_model_screen()==DECK_SCREEN_AMBIENT?"ambient":"deck",ViewNames[view],deck_model_button_count(),profile,page,context.can_go_back?"true":"false",link_subject&&lv_subject_get_int(link_subject)==1?"true":"false",weather_shown);
+    const int n=snprintf(out,size,"{\"screen\":\"%s\",\"view\":\"%s\",\"buttons\":%d,\"profile\":\"%s\",\"page\":\"%s\",\"canBack\":%s,\"pc\":%s,\"weather\":\"%s\",\"t3\":\"%s\"}",
+                         deck_model_screen()==DECK_SCREEN_AMBIENT?"ambient":"deck",ViewNames[view],deck_model_button_count(),profile,page,context.can_go_back?"true":"false",link_subject&&lv_subject_get_int(link_subject)==1?"true":"false",weather_shown,t3_open_id);
     return n>0&&n<static_cast<int>(size)?0:-1;
 }
 extern "C" void ui_set_firmware_version(const char *version) {
@@ -1469,5 +1671,5 @@ extern "C" void ui_boot_start(void) {
     lv_anim_set_values(&anim,0,BootEndMs);lv_anim_set_duration(&anim,BootEndMs);lv_anim_set_completed_cb(&anim,boot_done);
     lv_anim_start(&anim);
 }
-/* Shows one of the four screens (keys, agents, mixer, status); used by the tests. */
+/* Shows one of the four screens (keys, T3 Code, mixer, status); used by the tests. */
 extern "C" void ui_show_view(int index) {if(screen)set_view(index);}

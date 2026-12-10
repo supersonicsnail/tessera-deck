@@ -92,12 +92,15 @@ class WidgetTests(HostCase):
         self.assertEqual(widgets.content('network', datetime.now(), {'net_down': 3 * 1024 * 1024, 'net_up': 512}, {}, {}),
                          {'label': '3.0 MB/s', 'sub': 'Up 512 B/s'})
 
-    def test_volume_and_agents(self):
+    def test_volume_and_t3(self):
         entry = widgets.content('volume', datetime.now(), {}, {'volume': 40, 'speaker_muted': True, 'mic_muted': False}, {})
         self.assertEqual((entry['label'], entry['sub'], entry['progress']), ('Muted', 'Volume · mic on', 40))
-        agents = {'Claude Code': 'waiting', 'Codex': 'working', 'ZCode': 'idle'}
-        self.assertEqual(widgets.content('agents', datetime.now(), {}, {}, agents), {'label': '1 waiting for you', 'sub': 'Claude Code'})
-        self.assertEqual(widgets.content('agents', datetime.now(), {}, {}, {})['label'], 'Agents idle')
+        t3 = {'lanes': [{'n': 'Wi-Fi link', 's': 'w'}, {'n': '60 fps', 's': 'r'}, {'n': 'Editor', 's': 'd'}]}
+        self.assertEqual(widgets.content('t3', datetime.now(), {}, {}, t3), {'label': '1 waiting for you', 'sub': 'Wi-Fi link'})
+        self.assertEqual(widgets.content('t3', datetime.now(), {}, {}, {'lanes': t3['lanes'][1:]})['label'], '1 working')
+        self.assertEqual(widgets.content('t3', datetime.now(), {}, {}, {})['label'], 'T3 idle')
+        self.assertEqual(widgets.content('t3', datetime.now(), {}, {}, {'problem': 'Sign in to T3 Code'})['sub'], 'Sign in to T3 Code')
+        self.assertEqual(widgets.OLD_WIDGETS['agents'], 't3')  # a key saved with the old widget
 
     def test_a_widget_key_reaches_the_panel_with_its_text(self):
         daemon = self.daemon(page({'id': 1, 'span': 2, 'live': 'ram'}))

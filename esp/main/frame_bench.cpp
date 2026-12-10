@@ -90,8 +90,8 @@ std::string frame_bench_run()
         const char *name;
         int view;            // rail screen, or -1 for the ambient clock
     };
-    // Not the agents screen: the UI only keeps it up while an agent asks something (it goes back to the screen before
-    // otherwise), and it is to be replaced. The status screen covers a text-heavy screen.
+    // The T3 screen is left out: without the host it shows only its empty state. The status screen covers a
+    // text-heavy screen.
     static const Scene scenes[] = {{"keys", 0}, {"mixer", 2}, {"status", 3}, {"ambient", -1}};
     cJSON *screens = cJSON_AddArrayToObject(report, "screens");
     for (const Scene &scene : scenes) {

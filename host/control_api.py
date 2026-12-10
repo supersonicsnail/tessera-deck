@@ -19,7 +19,6 @@ import time
 from platform_support import load
 from action_runner import Busy
 import key_grid
-import permission
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -139,7 +138,7 @@ class ControlServer:
         self.unknown_logged, self.unknown_skipped = float('-inf'), 0
         self.routes = {'var': self.set_variable, 'vars': self.set_variables, 'press': self.press, 'page': self.show_page,
                        'state': self.set_state, 'feedback': self.feedback, 'display': self.display,
-                       'permission': self.ask_permission, 'notify': self.notify}
+                       'notify': self.notify}
 
     # --- scoped tokens for plugins -----------------------------------------------------
     def add_grant(self, name, routes, prefix=None, events=False, read=False) -> str:
@@ -279,14 +278,6 @@ class ControlServer:
         if type(seconds) is not int or not NOTIFY_SECONDS[0] <= seconds <= NOTIFY_SECONDS[1]:
             raise ApiError(f'seconds must be a whole number from {NOTIFY_SECONDS[0]} to {NOTIFY_SECONDS[1]}')
         self.daemon.submit(('notify', text.strip(), level, seconds))
-
-    def ask_permission(self, data):
-        # Unlike the other routes this one waits: the answer is a touch on the panel (or nobody answers).
-        agent, text = data.get('agent'), data.get('text')
-        if (agent not in permission.AGENT_IDS or not isinstance(text, str) or not 1 <= len(text) <= permission.MAX_TEXT
-                or not permission.printable(text)):
-            raise ApiError('permission needs a known agent and a short, printable text')
-        return {'ok': True, 'decision': self.daemon.ask_permission(agent, text)}
 
     def snapshot(self):
         daemon = self.daemon

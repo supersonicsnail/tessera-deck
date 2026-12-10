@@ -55,6 +55,8 @@ CONFIG_LV_FONT_MONTSERRAT_24=y
 CONFIG_LV_FONT_FMT_TXT_LARGE=y
 CONFIG_LV_TXT_BREAK_CHARS=" ,.;:-_"
 CONFIG_LV_USE_FLEX=y
+# The T3 screen draws a long message once into an image and scrolls the image (ui.cpp t3_text_image).
+CONFIG_LV_USE_SNAPSHOT=y
 CONFIG_LV_USE_GRID=y
 CONFIG_IDF_EXPERIMENTAL_FEATURES=y
 

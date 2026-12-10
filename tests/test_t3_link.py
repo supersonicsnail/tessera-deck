@@ -1,0 +1,266 @@
+"""The T3 screen's bridge (host/t3_link.py): T3 Code's MCP answers in, panel lines out.
+
+The fake T3 below answers with the shapes the real T3 Code 0.1.15 gave on 2026-12-10 (a thread waiting on an
+AskUserQuestion shows status 'running' in the list; only the pending-request list tells it is waiting)."""
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+import sys
+import unittest
+import urllib.error
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'host'))
+import t3_link  # noqa: E402
+
+NOW = 1_796_868_000.0  # 2026-12-10T02:00:00Z
+
+
+def stamp(seconds_ago: float) -> str:
+    from datetime import datetime, timezone
+    return datetime.fromtimestamp(NOW - seconds_ago, timezone.utc).isoformat().replace('+00:00', 'Z')
+
+
+def thread(tid, title, status, ago=10, project='p1', parent=None):
+    return {'threadId': tid, 'projectId': project, 'title': title, 'status': status, 'updatedAt': stamp(ago),
+            'parentThreadId': parent, 'archived': False}
+
+
+REQUEST_ID = 'runtime-request:provider:claudeAgent:' + 'x' * 260
+REQUEST = {'requestId': REQUEST_ID, 'questions': [{
+    'id': 'Which port should the panel use?', 'header': 'Port', 'question': 'Which port should the panel use?',
+    'options': [{'label': '5000', 'description': 'default port'}, {'label': '5001', 'description': 'spare port'}],
+    'multiSelect': False}]}
+
+
+class FakeT3:
+    def __init__(self, threads, pending=None, texts=None):
+        self.threads, self.pending, self.texts = threads, pending or {}, texts or {}
+        self.calls = []
+
+    def call(self, tool, arguments):
+        self.calls.append((tool, arguments))
+        if tool == 't3_project_list':
+            return {'projects': [{'id': 'p1', 'title': 'tessera-deck mods'}, {'id': 'p2', 'title': 'Background Setup'}],
+                    'nextCursor': None}
+        if tool == 't3_thread_list':
+            wanted = arguments.get('statuses')
+            return {'threads': [t for t in self.threads if not wanted or t['status'] in wanted]}
+        if tool == 't3_pending_request':
+            tid = arguments['threadId']
+            if arguments['action'] == 'list':
+                return {'requestIds': [REQUEST_ID] if tid in self.pending else []}
+            if arguments['action'] == 'read':
+                return self.pending[tid]
+            self.pending.pop(tid, None)
+            return {'sequence': 1}
+        if tool == 't3_thread_read':
+            text = self.texts.get(arguments['threadId'], '')
+            return {'items': [{'position': 3, 'type': 'assistant_message', 'createdBy': 'agent', 'text': text}]
+                    if text else []}
+        return {}
+
+
+def link_with(fake):
+    sent = []
+    link = t3_link.T3Link(fake, lambda command, line: sent.append((command, json.loads(line))), clock=lambda: NOW)
+    return link, sent
+
+
+class LanesTest(unittest.TestCase):
+    def test_waiting_first_then_working_then_recent_and_old_or_child_threads_left_out(self):
+        fake = FakeT3([thread('a', 'Old finished', 'completed', ago=5 * 3600),
+                       thread('b', 'Recent finished', 'completed', ago=600),
+                       thread('c', 'Working', 'running', ago=30),
+                       thread('d', 'Asks a question', 'running', ago=60),
+                       thread('e', 'Judge', 'running', parent='c'),
+                       thread('f', 'Failed lately', 'failed', ago=120, project='p2')],
+                      pending={'d': REQUEST}, texts={'c': '**Running the host tests**\nmore', 'd': 'Which port?'})
+        link, sent = link_with(fake)
+        link.tick()
+        command, payload = sent[-1]
+        self.assertEqual(command, 'AD_T3')
+        lanes = payload['t3']
+        self.assertEqual([lane['n'] for lane in lanes], ['Asks a question', 'Working', 'Failed lately', 'Recent finished'])
+        self.assertEqual([lane['s'] for lane in lanes], ['w', 'r', 'f', 'd'])
+        self.assertEqual(lanes[1]['x'], 'Running the host tests')
+        self.assertEqual(lanes[2]['p'], 'Background Setup')
+        self.assertTrue(all(len(lane['id']) == 8 for lane in lanes))
+
+    def test_at_most_six_lanes_and_every_line_fits_the_panel(self):
+        fake = FakeT3([thread(f't{i}', 'é' * 200, 'running', ago=i) for i in range(10)],
+                      texts={f't{i}': '中' * 500 for i in range(10)})
+        link, sent = link_with(fake)
+        link.tick()
+        line = json.dumps(sent[-1][1], separators=(',', ':'))
+        self.assertEqual(len(sent[-1][1]['t3']), t3_link.MAX_LANES)
+        self.assertLessEqual(len(line), t3_link.MAX_LINE)
+
+    def test_nothing_is_sent_again_when_nothing_changed(self):
+        fake = FakeT3([thread('c', 'Working', 'running')], texts={'c': 'Busy'})
+        clock = [NOW]
+        link = t3_link.T3Link(fake, lambda *a: sent.append(a), clock=lambda: clock[0])
+        sent = []
+        link.tick()
+        reads = sum(1 for tool, _ in fake.calls if tool == 't3_thread_read')
+        clock[0] += t3_link.LIST_EVERY
+        link.tick()
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sum(1 for tool, _ in fake.calls if tool == 't3_thread_read'), reads)  # updatedAt unchanged
+
+    def test_list_polls_are_spaced(self):
+        fake = FakeT3([])
+        link, _ = link_with(fake)
+        link.tick()
+        link.tick()
+        self.assertEqual(sum(1 for tool, _ in fake.calls if tool == 't3_thread_list'), 2)  # one poll: working + recent
+
+    def test_an_expired_sign_in_is_shown_once(self):
+        class Refusing:
+            def call(self, tool, arguments):
+                raise t3_link.T3AuthError('T3 Code needs Tessera approved again')
+        clock = [NOW]
+        sent = []
+        link = t3_link.T3Link(Refusing(), lambda c, line: sent.append(json.loads(line)), clock=lambda: clock[0])
+        link.tick()
+        clock[0] += 10
+        link.tick()
+        self.assertEqual(sent, [{'t3': [], 'e': 'T3 Code needs Tessera approved again', 'auth': 1}])
+
+
+class DetailTest(unittest.TestCase):
+    def setUp(self):
+        self.fake = FakeT3([thread('d', 'Asks a question', 'running')], pending={'d': dict(REQUEST)},
+                           texts={'d': 'Line one\n' + 'word ' * 600})
+        self.link, self.sent = link_with(self.fake)
+        self.link.tick()
+        self.tag = t3_link.handle('d')
+
+    def test_open_sends_the_question_options_quick_replies_and_text_in_pieces(self):
+        self.assertEqual(self.link.act({'do': 'open', 'id': self.tag}), '')
+        detail = next(p for c, p in self.sent if c == 'AD_T3_DETAIL')
+        self.assertEqual(detail['q'], [{'h': 'Port', 't': 'Which port should the panel use?', 'o': ['5000', '5001']}])
+        self.assertEqual(detail['r'], list(t3_link.QUICK_REPLIES))
+        self.assertNotIn(REQUEST_ID, json.dumps(detail))  # the panel never holds T3's long ids
+        pieces = [p for c, p in self.sent if c == 'AD_T3_TEXT']
+        self.assertGreater(len(pieces), 1)
+        self.assertEqual({p['n'] for p in pieces}, {len(pieces)})
+        self.assertEqual(''.join(p['t'] for p in pieces), ('Line one\n' + 'word ' * 600).strip())
+
+    def test_answer_looks_the_question_up_again_and_answers_by_label(self):
+        self.assertEqual(self.link.act({'do': 'answer', 'id': self.tag, 'a': [1]}), '')
+        tool, arguments = self.fake.calls[-1]
+        self.assertEqual(tool, 't3_pending_request')
+        self.assertEqual(arguments['action'], 'respond')
+        self.assertEqual(arguments['requestId'], REQUEST_ID)
+        self.assertEqual(arguments['answers'], {'Which port should the panel use?': '5001'})
+
+    def test_a_second_tap_after_the_answer_does_nothing(self):
+        self.link.act({'do': 'answer', 'id': self.tag, 'a': [0]})
+        self.assertEqual(self.link.act({'do': 'answer', 'id': self.tag, 'a': [0]}), 'The question was already answered')
+
+    def test_a_bad_pick_is_refused(self):
+        self.assertEqual(self.link.act({'do': 'answer', 'id': self.tag, 'a': [7]}), 'no option picked for question 1')
+        self.assertIn('d', self.fake.pending)
+
+    def test_quick_reply_stop_and_unknown_thread(self):
+        self.assertEqual(self.link.act({'do': 'reply', 'id': self.tag, 'r': 0}), '')
+        self.assertEqual(self.fake.calls[-1], ('t3_thread_send', {'threadId': 'd', 'message': 'Continue', 'mode': 'auto'}))
+        self.assertEqual(self.link.act({'do': 'stop', 'id': self.tag}), '')
+        self.assertEqual(self.fake.calls[-1][0], 't3_thread_interrupt')
+        self.assertEqual(self.link.act({'do': 'stop', 'id': 'ffffffff'}), 'That thread is gone')
+
+    def test_start_uses_the_project_defaults(self):
+        self.assertEqual(self.link.start('p1', 'Fix the clock date size'), '')
+        tool, arguments = self.fake.calls[-1]
+        self.assertEqual(tool, 't3_thread_launch')
+        self.assertEqual(arguments['projectId'], 'p1')
+        self.assertNotIn('modelSelection', arguments)
+
+
+class AnswersTest(unittest.TestCase):
+    def test_multi_select_gives_a_list(self):
+        request = {'questions': [{'id': 'q', 'options': [{'label': 'A'}, {'label': 'B'}, {'label': 'C'}], 'multiSelect': True}]}
+        self.assertEqual(t3_link.answers_for(request, [[0, 2]]), {'q': ['A', 'C']})
+
+    def test_booleans_are_not_option_numbers(self):
+        with self.assertRaises(ValueError):
+            t3_link.answers_for(REQUEST, [True])
+
+
+class TextTest(unittest.TestCase):
+    def test_a_huge_message_is_capped_and_every_piece_fits(self):
+        lines = t3_link.text_payloads('d', '"é\\' * 5000)
+        self.assertTrue(all(len(line) <= t3_link.MAX_LINE for line in lines))
+        text = ''.join(json.loads(line)['t'] for line in lines)
+        self.assertTrue(text.endswith('the rest is in T3 Code'))
+
+    def test_an_empty_message_still_tells_the_panel(self):
+        self.assertEqual([json.loads(line) for line in t3_link.text_payloads('d', '')],
+                         [{'id': t3_link.handle('d'), 'i': 0, 'n': 1, 't': ''}])
+
+
+class FakeReply(io.BytesIO):
+    def __init__(self, body: str, kind='application/json', session=''):
+        super().__init__(body.encode())
+        self.headers = {'Content-Type': kind, **({'Mcp-Session-Id': session} if session else {})}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class McpClientTest(unittest.TestCase):
+    def test_initialize_then_call_with_an_event_stream_reply(self):
+        seen = []
+
+        def opener(request, timeout):
+            body = json.loads(request.data)
+            seen.append((body.get('method'), request.headers.get('Mcp-session-id'), request.headers.get('Authorization')))
+            if body.get('method') == 'initialize':
+                return FakeReply(json.dumps({'jsonrpc': '2.0', 'id': body['id'], 'result': {}}), session='s1')
+            if 'id' not in body:
+                return FakeReply('', kind='text/plain')
+            result = {'content': [{'type': 'text', 'text': json.dumps({'threads': []})}]}
+            return FakeReply('event: message\ndata: ' + json.dumps({'jsonrpc': '2.0', 'id': body['id'], 'result': result}) + '\n\n',
+                             kind='text/event-stream')
+
+        client = t3_link.McpClient('http://t3/mcp', 'tok', opener=opener)
+        self.assertEqual(client.call('t3_thread_list', {}), {'threads': []})
+        self.assertEqual([m for m, *_ in seen], ['initialize', 'notifications/initialized', 'tools/call'])
+        self.assertEqual(seen[-1][1:], ('s1', 'Bearer tok'))
+
+    def test_401_is_an_auth_error_and_tool_errors_raise(self):
+        def refusing(request, timeout):
+            raise urllib.error.HTTPError('http://t3/mcp', 401, 'no', {}, None)
+        with self.assertRaises(t3_link.T3AuthError):
+            t3_link.McpClient('http://t3/mcp', 'tok', opener=refusing).call('t3_thread_list', {})
+
+        def failing(request, timeout):
+            body = json.loads(request.data)
+            result = {'isError': True, 'content': [{'type': 'text', 'text': 'Thread not found'}]}
+            return FakeReply(json.dumps({'jsonrpc': '2.0', 'id': body.get('id'), 'result': result}), session='s')
+        with self.assertRaisesRegex(t3_link.T3Error, 'Thread not found'):
+            t3_link.McpClient('http://t3/mcp', 'tok', opener=failing).call('t3_thread_read', {})
+
+    def test_login_checks_the_state(self):
+        def opener(request, timeout):
+            if request.full_url.endswith('/register'):
+                return FakeReply(json.dumps({'client_id': 'cid'}))
+            form = dict(p.split('=', 1) for p in request.data.decode().split('&'))
+            self.assertEqual(form['client_id'], 'cid')
+            return FakeReply(json.dumps({'access_token': 'tok', 'expires_in': 3600}))
+        url, pending = t3_link.begin_login('http://t3:3773/', 'http://127.0.0.1:9/cb', opener=opener)
+        self.assertTrue(url.startswith('http://t3:3773/oauth/mcp/authorize?'))
+        with self.assertRaises(t3_link.T3AuthError):
+            t3_link.finish_login(pending, 'http://127.0.0.1:9/cb?code=c&state=wrong', opener=opener)
+        token = t3_link.finish_login(pending, f"http://127.0.0.1:9/cb?code=c&state={pending['state']}", opener=opener)
+        self.assertEqual(token['token'], 'tok')
+
+
+if __name__ == '__main__':
+    unittest.main()

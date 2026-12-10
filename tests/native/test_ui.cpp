@@ -63,7 +63,7 @@ static bool shown(lv_obj_t* object){for(;object;object=lv_obj_get_parent(object)
 static bool visible(const char* text){auto* found=find(lv_screen_active(),text);return found&&shown(found);}
 /* The next line for the host; the activity note a screen switch sends is skipped. */
 static std::string taken(){char line[128]="";while(deck_model_take_line(line,sizeof(line)))if(strncmp(line,R"({"type":"view")",14))return line;return std::string();}
-static char status[256];
+static char status[384];
 static bool view_is(const char* name){char want[32];snprintf(want,sizeof(want),"\"view\":\"%s\"",name);return ui_debug_visible_text(status,sizeof(status))==0&&strstr(status,want);}
 static lv_obj_t* arc_in(lv_obj_t* parent){for(uint32_t i=0;i<lv_obj_get_child_count(parent);++i)if(lv_obj_check_type(lv_obj_get_child(parent,i),&lv_arc_class))return lv_obj_get_child(parent,i);return nullptr;}
 static bool bg_is(lv_obj_t* object,uint32_t rgb){return lv_color_eq(lv_obj_get_style_bg_color(object,LV_PART_MAIN),lv_color_hex(rgb));}
@@ -71,17 +71,12 @@ static int arcs_in(lv_obj_t* parent){int n=0;for(uint32_t i=0;i<lv_obj_get_child
 /* Key slot centres on the 6 x 3 grid the tests start on. */
 static int key_x(int id){return rail_w+pad+((id-1)%6)*(key_w+gap)+key_w/2;}
 static int key_y(int id){return top+head_h+((id-1)/6)*(key_h+gap)+key_h/2;}
-/* Rail button n (42, 111 + 60 n), the logo and lock badge (42, 41), an agent lane's right button (912, 145 + 160 lane),
+/* Rail button n (42, 111 + 60 n), the logo and lock badge (42, 41),
  * the first fader at three quarters (191, 171), its mute (191, 522), the middle of the brightness slider (330, 250). */
 /* Rail button centres: 104 px wide rail, buttons sc(76) apart from sc(84) down (five or fewer fit at full pitch). */
 static int rail_x(){return 104/2;}
 static int rail_y(int n){return sc(84)+n*sc(76)+(sc(76)-sc(8))/2;}
 static int logo_y(){return sc(14)+sc(54)/2;}
-static int agent_x(){return rail_w+pad+content_w-sc(20)-sc(132)/2;}
-/* ui_init on 1280 x 800: Top 18, HeadH 58; three agent lanes share the height below the header, sc(14) apart, and a lane's
- * buttons are centred in it. */
-static int lane_h(){return (800-18-58-18-2*sc(14))/3;}
-static int agent_y(int lane){return 18+58+lane*(lane_h()+sc(14))+lane_h()/2;}
 static int fader_x(){return rail_w+pad+fader_w/2;}
 static int fader_y(){return top+sc(64)+track_h/4;}
 /* The mixer's mute pill: sc(68) high, under the track (H - 2 Top - sc(216) high) and the name line. */
@@ -307,59 +302,65 @@ static void test_host_disconnect_reconnect(){
     assert(ui_debug_visible_text(status,sizeof(status))==0&&strstr(status,"\"pc\":true"));
     ui_show_view(0);updates();
 }
-static const char* const ThreeAgents=R"({"agents":[
- {"id":"claude","name":"Claude Code","state":"waiting","q":1,"text":"Wants to run: npm run build","sub":"tessera-deck-main"},
- {"id":"codex","name":"Codex","state":"working","text":"Editing host/win_input.py","sub":"tessera-deck-main"},
- {"id":"zcode","name":"ZCode","state":"idle","text":"Finished 14:05"}]})";
-static void test_agents(){
-    /* Agents: one lane each; a waiting agent offers Allow and Deny. */
-    assert(deck_model_agents_from_json(ThreeAgents));
-    tap(rail_x(),rail_y(1));assert(view_is("agents"));
-    assert(visible("Claude Code")&&visible("waiting for you")&&visible("Allow")&&visible("Deny")&&visible("Stop")&&visible("Open")&&visible("One needs you"));
-    assert(!visible("New tab 2"));
-    capture("agents.ppm");
-}
-static void test_agent_words_change_in_place(){
-    /* New words from a working agent change only its labels: the lanes stay, so a tap on Stop is not lost. */
-    auto* stop=lv_obj_get_parent(find(lv_screen_active(),"Stop"));auto* words=find(lv_screen_active(),"Editing host/win_input.py");
-    assert(stop&&words);
-    assert(deck_model_agents_from_json(R"({"agents":[
- {"id":"claude","name":"Claude Code","state":"waiting","q":1,"text":"Wants to run: npm run build","sub":"tessera-deck-main"},
- {"id":"codex","name":"Codex","state":"working","text":"Using Bash","sub":"tessera-deck-main"},
- {"id":"zcode","name":"ZCode","state":"idle","text":"Finished 14:05"}]})"));updates();
-    assert(lv_obj_get_parent(find(lv_screen_active(),"Stop"))==stop&&!strcmp(lv_label_get_text(words),"Using Bash"));
-    assert(deck_model_agents_from_json(ThreeAgents));updates();assert(!strcmp(lv_label_get_text(words),"Editing host/win_input.py"));
-}
-static void test_agent_allow_deny(){
-    /* Allow and Deny each go to the host as one line naming the agent; Stop on a working one too. */
-    tap(agent_x(),agent_y(0));assert(taken()==R"({"type":"agent","id":"claude","do":"allow"})"&&taken().empty());
-    tap(agent_x()-sc(144),agent_y(0));assert(taken()==R"({"type":"agent","id":"claude","do":"deny"})"&&taken().empty());
-    tap(agent_x(),agent_y(1));assert(taken()==R"({"type":"agent","id":"codex","do":"stop"})"&&taken().empty());
-    /* Without the PC nobody would hear the answer: nothing is sent. */
-    tick+=4000;lv_tick_inc(4000);updates();tap(agent_x(),agent_y(0));assert(taken().empty());deck_model_note_host();updates();
-}
-static void test_agent_tap_follows_its_lane(){
-    /* A tap answers the agent its lane showed, even when the list changed before the lanes were redrawn. */
+static const char* const T3Lanes=R"({"t3":[
+ {"id":"0000000a","n":"Pick the scroll approach","p":"tessera-deck","s":"w","x":"","at":"11:05"},
+ {"id":"0000000b","n":"Port the touch driver","p":"tessera-deck","s":"r","x":"Running tests","at":"11:02"},
+ {"id":"0000000c","n":"Nightly build","p":"tessera-deck","s":"d","x":"Merged","at":"09:40"}]})";
+static const char* const T3Question=R"({"id":"0000000a","n":"Pick the scroll approach","p":"tessera-deck","s":"w",
+ "q":[{"h":"Scrolling","t":"How should long messages scroll?","o":["Snapshot","Label","Pages"]}],"r":["Continue","Looks good"]})";
+static void press(const char* text){auto* found=find(lv_screen_active(),text);if(!found)fprintf(stderr,"no label %s\n",text);assert(found);lv_area_t area;lv_obj_get_coords(found,&area);tap((area.x1+area.x2)/2,(area.y1+area.y2)/2);}
+static void t3_back(){press(LV_SYMBOL_LEFT);}  /* the opened thread's Back button (the keys' one is on a hidden screen) */
+static void test_t3_lanes(){
+    /* T3 Code: one lane per thread, the waiting one first and called out; nothing jumps to the screen by itself. */
     keep_host(1000);while(!taken().empty()){}
-    auto* allow=lv_obj_get_parent(find(lv_screen_active(),"Allow"));assert(allow);
-    assert(deck_model_agents_from_json(R"({"agents":[{"id":"codex","name":"Codex","state":"working","text":"x"},{"id":"claude","name":"Claude Code","state":"waiting","q":1,"text":"y"}]})"));
-    lv_obj_send_event(allow,LV_EVENT_CLICKED,nullptr);assert(taken()==R"({"type":"agent","id":"claude","do":"allow"})");
-    assert(deck_model_agents_from_json(R"({"agents":[{"id":"claude","name":"Claude Code","state":"working","text":"y"}]})"));
-    lv_obj_send_event(allow,LV_EVENT_CLICKED,nullptr);assert(taken().empty());  /* the question is gone: nothing to allow */
-    assert(deck_model_agents_from_json(ThreeAgents));updates();
+    assert(deck_model_t3_from_json(T3Lanes));updates();assert(view_is("keys"));
+    tap(rail_x(),rail_y(1));assert(view_is("t3"));
+    assert(visible("Pick the scroll approach")&&visible("Waiting for you")&&visible("Working")&&visible("Done")&&visible("One needs you"));
+    capture("t3.ppm");
+    /* Bad handles and too many lanes are refused whole. */
+    assert(!deck_model_t3_from_json(R"({"t3":[{"id":"a\"b","n":"x"}]})"));
+    assert(!deck_model_t3_from_json(R"({"t3":[{"id":"0000000A","n":"x"}]})"));
+    assert(!deck_model_t3_from_json(R"({"t3":[{"id":"00000001"},{"id":"00000002"},{"id":"00000003"},{"id":"00000004"},{"id":"00000005"},{"id":"00000006"},{"id":"00000007"}]})"));
 }
-static void test_agent_questions(){
-    /* A permission prompt is shown in full on up to three lines, and the host can bring the agents screen forward. */
-    assert(deck_model_agents_from_json(R"({"agents":[{"id":"claude","name":"Claude Code","state":"waiting","q":1,"text":"Bash: python -m unittest discover -s tests && git status --short && git diff --stat HEAD~1 && echo finished-all-of-it-now-please-read","sub":"tessera-deck-main"}]})"));
-    ui_show_view(0);deck_model_request_view(1);updates();assert(view_is("agents"));
-    capture("question.ppm");
-    assert(visible("Allow")&&visible("Deny"));
-    /* A prompt that does not fit even in the smaller type offers Deny only; Claude then asks in its own dialog. */
-    assert(deck_model_agents_from_json(R"({"agents":[{"id":"claude","name":"Claude Code","state":"waiting","q":1,"text":"Bash: WWWWWWWW WWWWWWWW WWWWWWWW WWWWWWWW WWWWWWWW WWWWWWWW WWWWWWWW WWWWWWWW WWWWWWWW WWWWWWWW WWWWWWWW WWWWWWWW WWWWWWWW WWWWWWWW WWWWWWWW WWWWWWWW","sub":""}]})"));
-    updates();assert(visible("Deny")&&!visible("Allow"));
-    assert(deck_model_agents_from_json(ThreeAgents));updates();
-    assert(!deck_model_agents_from_json(R"({"agents":[{"id":"a\"b","name":"x"}]})"));
-    assert(!deck_model_agents_from_json(R"({"agents":[{"id":"a","name":"x"},{"id":"b","name":"x"},{"id":"c","name":"x"},{"id":"d","name":"x"}]})"));
+static void test_t3_words_change_in_place(){
+    /* New words from a working thread change only its labels: the lanes stay, so a tap on one is not lost. */
+    auto* lane=lv_obj_get_parent(find(lv_screen_active(),"Port the touch driver"));auto* words=find(lv_screen_active(),"tessera-deck  \xC2\xB7  Running tests");
+    assert(lane&&words);
+    std::string next=T3Lanes;next.replace(next.find("Running tests"),13,"Using Bash");
+    assert(deck_model_t3_from_json(next.c_str()));updates();
+    assert(lv_obj_get_parent(find(lv_screen_active(),"Port the touch driver"))==lane&&!strcmp(lv_label_get_text(words),"tessera-deck  \xC2\xB7  Using Bash"));
+    assert(deck_model_t3_from_json(T3Lanes));updates();
+}
+static void test_t3_open_answer_close(){
+    /* A tap opens the thread; its question's options answer it by number; Back closes it. */
+    keep_host(1000);while(!taken().empty()){}
+    press("Pick the scroll approach");assert(taken()==R"({"type":"t3","do":"open","id":"0000000a"})"&&taken().empty());
+    assert(visible("Loading\xE2\x80\xA6"));
+    assert(deck_model_t3_detail_from_json(T3Question));
+    assert(deck_model_t3_text_from_json(R"({"id":"0000000a","i":0,"n":2,"t":"## The plan\n\nDraw the **message** once, "})"));
+    assert(deck_model_t3_text_from_json(R"({"id":"0000000a","i":1,"n":2,"t":"then move the `picture`."})"));
+    updates();assert(visible("How should long messages scroll?")&&visible("Snapshot")&&visible("Stop the thread"));
+    char text[128];uint32_t version=0;assert(deck_model_t3_text("0000000a",text,sizeof(text),&version)>0&&strstr(text,"**message**"));
+    capture("t3-question.ppm");
+    press("Label");assert(taken()==R"({"type":"t3","do":"answer","id":"0000000a","a":[1]})"&&taken().empty());
+    assert(visible("Sent")&&!visible("Stop the thread"));  /* once sent, the column waits for the thread to move on */
+    /* The thread moved on: a new state brings the replies back. */
+    std::string working=T3Question;working.replace(working.find(R"("s":"w")"),7,R"("s":"r")");
+    assert(deck_model_t3_detail_from_json(working.c_str()));updates();
+    press("Looks good");assert(taken()==R"({"type":"t3","do":"reply","id":"0000000a","r":1})");
+    t3_back();assert(taken()==R"({"type":"t3","do":"close","id":"0000000a"})"&&view_is("t3"));
+    assert(visible("Port the touch driver")&&deck_model_t3_text("0000000a",text,sizeof(text),&version)<0);
+    /* Without the PC nobody would hear an answer: nothing is sent. */
+    press("Pick the scroll approach");while(!taken().empty()){}
+    assert(deck_model_t3_detail_from_json(T3Question));updates();
+    tick+=4000;lv_tick_inc(4000);updates();press("Snapshot");assert(taken().empty());
+    deck_model_note_host();updates();
+    /* A detail for another thread does not show under this one's name. */
+    assert(deck_model_t3_detail_from_json(R"({"id":"0000000c","n":"Nightly build","s":"d"})"));updates();assert(!visible("Nightly build"));
+    /* ... nor does its late message: the model holds it, but not as the open thread's. */
+    assert(deck_model_t3_text_from_json(R"({"id":"0000000c","i":0,"n":1,"t":"late words"})"));updates();
+    assert(deck_model_t3_text("0000000a",text,sizeof(text),&version)<0&&deck_model_t3_text("0000000c",text,sizeof(text),&version)>0);
+    t3_back();while(!taken().empty()){}
 }
 static void test_mixer(){
     /* Mixer: dragging a fader and tapping mute both tell the host which sound and what to do. */
@@ -377,7 +378,7 @@ static void test_mixer(){
 }
 static void test_rail_shortcuts(){
     /* The rail: the host chooses the screens and adds shortcuts to a page; a shortcut tells the host and shows the keys. */
-    assert(deck_model_rail_from_json(R"({"rail":[{"k":"keys"},{"k":"agents"},{"k":"status"},{"k":"page","i":"lc:e0e8","p":"Chrome","g":"main"},{"k":"page","i":"lc:e093","p":"coding","g":"main"}]})"));
+    assert(deck_model_rail_from_json(R"({"rail":[{"k":"keys"},{"k":"t3"},{"k":"status"},{"k":"page","i":"lc:e0e8","p":"Chrome","g":"main"},{"k":"page","i":"lc:e093","p":"coding","g":"main"}]})"));
     assert(!deck_model_rail_from_json(R"({"rail":[{"k":"weather"}]})")&&!deck_model_rail_from_json(R"({"rail":[{"k":"page","i":"lc:e0e8"}]})"));
     ui_show_view(1);updates();capture("rail.ppm");
     deck_model_note_host();  /* a shortcut does something only with the PC there */
@@ -391,13 +392,13 @@ static void test_rail_back_after_shortcut(){
     tap(rail_x(),rail_y(0));assert(taken().empty()&&view_is("keys"));
     /* A shortcut that runs steps tells the host and keeps the screen: here, status. */
     tap(rail_x(),rail_y(2));
-    assert(deck_model_rail_from_json(R"({"rail":[{"k":"keys"},{"k":"agents"},{"k":"status"},{"k":"act","i":"lc:e09e"}]})"));updates();
+    assert(deck_model_rail_from_json(R"({"rail":[{"k":"keys"},{"k":"t3"},{"k":"status"},{"k":"act","i":"lc:e09e"}]})"));updates();
     tap(rail_x(),rail_y(3));assert(taken()==R"({"type":"rail","i":3})"&&view_is("status"));
     tap(rail_x(),rail_y(0));assert(taken().empty()&&view_is("keys"));
     tap(rail_x(),rail_y(2));
-    assert(deck_model_rail_from_json(R"({"rail":[{"k":"agents"}]})"));updates();
-    tap(rail_x(),rail_y(1));assert(view_is("agents"));
-    assert(deck_model_rail_from_json(R"({"rail":[{"k":"keys"},{"k":"agents"},{"k":"mixer"},{"k":"status"}]})"));updates();ui_show_view(0);updates();
+    assert(deck_model_rail_from_json(R"({"rail":[{"k":"t3"}]})"));updates();
+    tap(rail_x(),rail_y(1));assert(view_is("t3"));
+    assert(deck_model_rail_from_json(R"({"rail":[{"k":"keys"},{"k":"t3"},{"k":"mixer"},{"k":"status"}]})"));updates();ui_show_view(0);updates();
 }
 static void test_panel_lock(){
     /* AD_PANEL_LOCK 1: keys and the rail ignore taps; the logo becomes a lock badge, and only a 2 s hold on it
@@ -412,11 +413,11 @@ static void test_panel_lock(){
     hold(rail_x(),logo_y(),2200);assert(!deck_model_locked()&&taken()==R"({"type":"unlocked"})"&&taken().empty());
     keep_host(1000);tap(key_x(1),key_y(1));assert(deck_model_last_event_id()==before+1);
 }
-static void test_lock_covers_agents_and_mixer(){
-    /* A locked panel still shows a question, but Allow, the faders and mute do nothing until it is unlocked. */
+static void test_lock_covers_t3_and_mixer(){
+    /* A locked panel still shows the threads, but opening one, the faders and mute do nothing until it is unlocked. */
     keep_host(1000);while(!taken().empty()){}
-    deck_model_set_locked(true);ui_show_view(1);updates();assert(visible("Allow"));
-    tap(agent_x(),agent_y(0));tap(agent_x()-sc(144),agent_y(0));assert(taken().empty());
+    deck_model_set_locked(true);ui_show_view(1);updates();assert(visible("Pick the scroll approach"));
+    press("Pick the scroll approach");assert(taken().empty()&&visible("Pick the scroll approach"));
     ui_show_view(2);updates();tap(fader_x(),fader_y());tap(fader_x(),mute_y());assert(taken().empty());
     deck_model_set_locked(false);updates();tap(fader_x(),mute_y());assert(taken()==R"({"type":"mute","id":"speaker"})");
     tap(fader_x(),mute_y());while(!taken().empty()){}ui_show_view(0);updates();
@@ -704,7 +705,7 @@ static void test_touch_across_screen_change(){
     /* The touch that wakes the clock, kept on a key with a hold action. */
     deck_model_request_screen(DECK_SCREEN_AMBIENT);updates();assert(deck_model_screen()==DECK_SCREEN_AMBIENT);
     hold(key_x(1),key_y(1),900);assert(deck_model_screen()==DECK_SCREEN_DECK);assert(deck_model_last_event_id()==before);
-    /* A key held while the host switches to the agents view. */
+    /* A key held while the host switches to the T3 view. */
     touch_at={key_x(2),key_y(2)};touching=true;for(int i=0;i<3;++i)step();
     deck_model_request_view(1);for(int i=0;i<3;++i)step();
     touching=false;updates();assert(deck_model_last_event_id()==before);
@@ -844,10 +845,9 @@ int main(int argc,char** argv){
      {"live update in place",test_live_update_in_place},{"wide keys",test_wide_keys},{"deep nesting refused",test_deep_nesting_refused},{"long labels stay inside",test_long_labels_stay_inside},
      {"confirm key",test_confirm_key},{"swipe goes back",test_swipe_goes_back},{"feedback queue",test_feedback_queue},
      {"feedback after a page change",test_feedback_after_page_change},
-     {"host disconnect and reconnect",test_host_disconnect_reconnect},{"agents",test_agents},{"agent words change in place",test_agent_words_change_in_place},{"agent allow and deny",test_agent_allow_deny},
-     {"agent tap follows its lane",test_agent_tap_follows_its_lane},
-     {"agent questions",test_agent_questions},{"mixer",test_mixer},{"rail shortcuts",test_rail_shortcuts},
-     {"rail back after a shortcut",test_rail_back_after_shortcut},{"panel lock",test_panel_lock},{"lock covers agents and mixer",test_lock_covers_agents_and_mixer},{"about sheet",test_about_sheet},
+     {"host disconnect and reconnect",test_host_disconnect_reconnect},{"T3 lanes",test_t3_lanes},{"T3 words change in place",test_t3_words_change_in_place},
+     {"T3 open, answer and close",test_t3_open_answer_close},{"mixer",test_mixer},{"rail shortcuts",test_rail_shortcuts},
+     {"rail back after a shortcut",test_rail_back_after_shortcut},{"panel lock",test_panel_lock},{"lock covers T3 and mixer",test_lock_covers_t3_and_mixer},{"about sheet",test_about_sheet},
      {"status screen",test_status_screen},{"image cache",test_image_cache},{"image upload with acknowledgements",test_image_upload_ack},{"key styling",test_key_styling},
      {"tap after a layout swap",test_tap_after_layout_swap},{"image fills its key",test_image_fills_its_key},
      {"ambient clock",test_ambient_clock},{"icon pack",test_icon_pack},{"boot screen",test_boot_screen},{"notice banner",test_notice_banner},

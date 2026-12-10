@@ -508,7 +508,7 @@ static void usb_console_task(void *)
             printf("{\"type\":\"screen\",\"name\":\"deck\",\"by\":\"touch\"}\n");
             fflush(stdout);
         }
-        /* Touches on the agents and mixer screens: the UI wrote each one as a finished JSON line. */
+        /* Touches on the T3 and mixer screens: the UI wrote each one as a finished JSON line. */
         char touched[128];
         while (deck_model_take_line(touched, sizeof(touched))) {
             printf("%s\n", touched);
@@ -584,7 +584,7 @@ static void usb_console_task(void *)
                 /* Sizes the host would otherwise assume (docs/GRID.md); the 1280 x 800 layout raises some of them. */
                 cJSON_AddNumberToObject(reply,"layoutMax",LAYOUT_MAX);cJSON_AddNumberToObject(reply,"imgSize",72);
                 cJSON_AddNumberToObject(reply,"railMax",DECK_RAIL_MAX);cJSON_AddNumberToObject(reply,"fadersMax",DECK_FADERS_MAX);
-                cJSON_AddNumberToObject(reply,"agentsMax",DECK_AGENTS_MAX);
+                cJSON_AddNumberToObject(reply,"t3Max",DECK_T3_MAX);  /* the T3 screen; the host sends AD_T3 only to a panel that has it */
                 cJSON_AddNumberToObject(reply,"layoutSaved",static_cast<double>(s_layout_saved_unix));
                 cJSON_AddNumberToObject(reply,"draws",s_draws.exchange(0));
                 cJSON_AddNumberToObject(reply,"drawMaxMs",s_draw_max_us.exchange(0)/1000.0);
@@ -598,9 +598,18 @@ static void usb_console_task(void *)
             overflow = false;
             continue;
         }
-        /* Cockpit screens (protocol 4): one JSON line each for the agents, the mixer and the PC's readings. */
-        if (!overflow && strncmp(line, "AD_AGENTS ", 10) == 0) {
-            printf("AD_AGENTS %s\n", deck_model_agents_from_json(line + 10) ? "OK" : "INVALID");
+        /* Cockpit screens (protocol 4): one JSON line each for the mixer and the PC's readings. The T3 screen has
+         * three: its lanes, the opened thread, and that thread's message in pieces (host/t3_link.py). */
+        if (!overflow && strncmp(line, "AD_T3 ", 6) == 0) {
+            printf("AD_T3 %s\n", deck_model_t3_from_json(line + 6) ? "OK" : "INVALID");
+            fflush(stdout);
+        }
+        if (!overflow && strncmp(line, "AD_T3_DETAIL ", 13) == 0) {
+            printf("AD_T3_DETAIL %s\n", deck_model_t3_detail_from_json(line + 13) ? "OK" : "INVALID");
+            fflush(stdout);
+        }
+        if (!overflow && strncmp(line, "AD_T3_TEXT ", 11) == 0) {
+            printf("AD_T3_TEXT %s\n", deck_model_t3_text_from_json(line + 11) ? "OK" : "INVALID");
             fflush(stdout);
         }
         if (!overflow && strncmp(line, "AD_RAIL ", 8) == 0) {
@@ -608,9 +617,10 @@ static void usb_console_task(void *)
             fflush(stdout);
         }
         if (!overflow && strncmp(line, "AD_VIEW ", 8) == 0) {
-            static const char *const names[] = {"keys", "agents", "mixer", "status"};
+            static const char *const names[] = {"keys", "t3", "mixer", "status"};
             int view = -1;
             for (int i = 0; i < 4; ++i) if (!strcmp(line + 8, names[i])) view = i;
+            if (!strcmp(line + 8, "agents")) view = 1;  /* an older host's name for the T3 screen */
             if (view >= 0) deck_model_request_view(view);
             printf("AD_VIEW %s\n", view >= 0 ? "OK" : "INVALID");
             fflush(stdout);

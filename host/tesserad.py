@@ -28,15 +28,15 @@ import widgets
 from action_runner import Busy, CommandFailed, run_command, run_script
 from action_preview import toggled
 from control_api import ControlServer
-import agent_activity
 from datetime import datetime
 import cockpit
 import key_grid
-import permission
 from deck_assets import Assets
 from substitution import ENV_REFERENCE, check_web_url, expand_environment, substitute
 from pc_state import PcState
 import remote_devices
+from t3_service import T3Service
+T3_ACTIONS = ('open', 'close', 'answer', 'reply', 'stop')  # taps on the panel's T3 screen
 from system_audio import MediaReader, control_audio, control_media, read_audio
 from host_runtime import (DEFAULT_PORT, InstanceLock, SuspendableRLock, _installed_ports, candidate_ports, device_name,
                           pinned_port,
@@ -242,17 +242,11 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
         self.live = LiveState(Path(args.profiles).with_name('state.local.json'))
         self.cockpit_sent, self.cockpit_at = {}, 0.0
         self.panel_view, self.mixer_at = None, 0.0  # the panel's screen (2 = mixer), when the panel says
-        # show_question (worker) and cockpit_tick (main loop) both send AD_AGENTS: one at a time, built from the
-        # question open right then, so a closed question never comes back and a new one never vanishes
-        self.agents_line_lock = threading.Lock()
         self.cockpit_mixer = []
         self.rail_items = []
-        self.activity = agent_activity.AgentActivity()
-        self.agent_seen, self.agent_started = {}, {}  # what each agent was doing a second ago, and since when
-        self.agent_since = {}  # agent -> wall-clock time it started working or waiting (shown on the panel)
-        self.agent_idle_since = {}  # agent -> (when it went idle, seconds that idle must last to count as finished)
-        self.permissions = permission.Desk(lambda: self.enqueue(('question',)))
         self.notices = collections.deque(maxlen=5)
+        # The T3 screen: T3 Code's threads, read on their own thread so a slow server never delays a key
+        self.t3 = T3Service(Path(args.profiles).parent, log=self.log, notify=self.notify)
         self.stats_scan_at = 0.0
         self.assets = Assets(args.profiles)
         self.port = args.port
@@ -323,7 +317,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
                  'foreground': self.foreground.get('exe', ''), 'auto_profile': self.auto_profile,
                  'firmware': self.device_info.get('firmwareVersion'), 'protocol': self.device_info.get('protocol'), 'board': self.device_info.get('boardId'), 'reset': self.device_info.get('reset'),
                  'stats_max': cockpit.stats_limit(self.device_info) if self.device_info else None,  # None: no panel yet
-                 'agents': self.agents, 'agent_states': dict(self.agent_seen), 'mixer': self.cockpit_mixer,
+                 'agents': self.agents, 't3': self.t3_status(), 'mixer': self.cockpit_mixer,
                  'remote_devices': [{'id': item['id'], 'name': item['name']} for item in remote_devices.known()], 'stats': self.stats.display, 'sensor_hint': self.stats.hint, 'vars': self.custom_vars,
                  'notices': list(self.notices), 'variables': self.variables(),
                  'plugins': self.plugins.status(self.config.get('plugins')) if self.plugins else [],
@@ -468,9 +462,10 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
             now = datetime.now()
             events, error = self.calendar.events(self.config.get('calendar'), now)
             return calendar_feed.content(events, now, error, self.clock_format() == '12h')
+        live = widgets.OLD_WIDGETS.get(live, live)
         if live in widgets.WIDGETS:
             return widgets.content(live, datetime.now(), self.stats.raw, self.pc.snapshot(),
-                                   {name: self.agent_seen.get(key, '') for key, name, _ in cockpit.AGENTS},
+                                   self.t3.state,
                                    self.clock_format() == '12h')
         return {}
 
@@ -908,8 +903,9 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
                             self.enqueue(('rail', message['i']))
                         elif message.get('type') == 'mute' and isinstance(message.get('id'), str):
                             self.enqueue(('mute', message['id'][:80]))
-                        elif message.get('type') == 'agent' and message.get('do') in cockpit.AGENT_ACTIONS and cockpit.agent_exe(message.get('id')):
-                            self.agent_touch(message['id'], message['do'])
+                        elif message.get('type') == 't3' and message.get('do') in T3_ACTIONS and isinstance(message.get('id', ''), str):
+                            self.last_activity = time.monotonic()
+                            self.t3.act({key: message[key] for key in ('do', 'id', 'a', 'r') if key in message})
                         elif message.get('type') == 'info' and message.get('bootId') != self.device_info.get('bootId'):
                             # It restarted on the same link: connect again, which logs the restart and sets it up anew.
                             # Not when the line is left over from the old link and compared with the new one.
@@ -999,8 +995,6 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
             # A touch on the ambient screen already returned the panel to the deck.
             self.last_activity = time.monotonic()
             self.ambient_active = self.ambient_requested = False
-        elif kind == 'question':
-            self.show_question()
         elif kind == 'image-missing':
             # the panel dropped an image from its cache that the host thought it had: send it again, at most
             # once a minute per image, so an image that cannot be shown does not loop
@@ -1016,7 +1010,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
                 self.wake_display()
             else:
                 self.use_rail_shortcut(job[1])
-        elif kind in ('fader', 'mute', 'agent'):
+        elif kind in ('fader', 'mute'):
             self.last_activity = time.monotonic()
             if kind == 'fader':
                 if remote_devices.is_fader(job[1]):
@@ -1029,8 +1023,6 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
                 else:
                     control_audio(job[1], 'toggle')
                 self.cockpit_at = 0.0  # show the new state on the panel at once
-            else:
-                self.agent_action(job[1], job[2])
         elif kind == 'panel-unlocked':
             self.panel_locked = False  # unlocked on the panel by a hold on its lock badge
             self.log('Panel unlocked by touch')
@@ -1149,11 +1141,25 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
             self.drop_queued_presses()
             self.connection_failed.clear()
 
+    def attach_t3(self):
+        """Give the T3 screen the panel's line, if its firmware has the T3 screen (t3Max in get_info)."""
+        if self.panel is not None and self.device_info.get('t3Max'):
+            self.t3.attach(self.panel.send_line)
+        else:
+            self.t3.detach()
+
+    def t3_status(self):
+        state = self.t3.state
+        return {'url': self.t3.url(), 'signed_in': self.t3.signed_in(), 'connected': state['connected'],
+                'problem': state['problem'], 'waiting': state['waiting'], 'working': state['working'],
+                'lanes': state['lanes']}
+
     def fail_link(self, panel):
         """Mark the link down if `panel` is still the connected one; the check and the flag cannot be split by a reconnect."""
         with self.link_lock:
             if panel is self.panel:
                 self.connection_failed.set()
+                self.t3.detach()
                 return True
         return False
 
@@ -1212,6 +1218,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
                                      lambda: f'http://127.0.0.1:{self.api.server.server_port}', self.api.add_grant,
                                      self.api.remove_grant, log=self.log)
         self.pc.start()
+        self.t3.start()
         # Standalone Deck host: the USB owner only handles buttons and assets.
         startup_fired = False
         retry_at, connect_error = 0.0, None  # triggers, timers and plugins keep running while no panel is connected
@@ -1232,8 +1239,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
                     self.panel = None
                     try:
                         self.take_link(*self.open_panel())
-                        if self.question_open():  # after the flag: the worker skips a question while the link is down
-                            self.enqueue(('question',))
+                        self.attach_t3()
                         connect_error = None
                         threading.Thread(target=self.reader_loop, args=(self.panel,), daemon=True).start()
                         self.clock_sent_at = float('-inf')
@@ -1266,7 +1272,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
                     startup_fired = True
                 now = time.monotonic()
                 for tick, arguments in ((self.agent_tick, (now,)), (self.stats_tick, (now,)), (self.ambient_tick, (now,)),
-                                        (self.plugin_tick, (now,)), (self.cockpit_tick, (now,)), (self.agent_notice_tick, (now,)), (self.live_tick, ()), (self.brightness_tick, ()), (self.focus_tick, ()),
+                                        (self.plugin_tick, (now,)), (self.cockpit_tick, (now,)), (self.live_tick, ()), (self.brightness_tick, ()), (self.focus_tick, ()),
                                         (self.port_tick, ()), (self.reload_profiles, ())):
                     try:
                         tick(*arguments)
