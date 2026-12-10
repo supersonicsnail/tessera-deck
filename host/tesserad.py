@@ -224,6 +224,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
         self.connection_failed = threading.Event()
         self.link_lock = threading.Lock()  # take_link and fail_link: which panel is connected, and whether it failed
         self.passed_over = {}  # port -> [its USB serial number, why it is not the panel, silent answers so far]
+        self.runtime_lock = threading.Lock()  # publish_runtime runs on the main, reader and worker threads: one file
         self.folder_stack = []
         self.button_states = {}
         self.profile_stamp = Path(args.profiles).stat().st_mtime_ns
@@ -323,16 +324,17 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
                  'plugins': self.plugins.status(self.config.get('plugins')) if self.plugins else [],
                  'last_action': self.last_action}
         body = json.dumps(dict(state, updated=0), ensure_ascii=False)
-        # Nothing changed: write it anyway before readers call it stale (5 s), not every 1.5 s.
-        if not force and body == getattr(self, 'runtime_body', None) and now - self.runtime_written < 3:
-            return
-        temporary = self.runtime_path.with_suffix('.tmp')
-        try:
-            temporary.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
-            os.replace(temporary, self.runtime_path)
-            self.runtime_written, self.runtime_body = now, body
-        except OSError:
-            pass
+        with self.runtime_lock:  # two threads writing the one .tmp file at once could publish a mix of both
+            # Nothing changed: write it anyway before readers call it stale (5 s), not every 1.5 s.
+            if not force and body == getattr(self, 'runtime_body', None) and now - self.runtime_written < 3:
+                return
+            temporary = self.runtime_path.with_suffix('.tmp')
+            try:
+                temporary.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
+                os.replace(temporary, self.runtime_path)
+                self.runtime_written, self.runtime_body = now, body
+            except OSError:
+                pass
 
     def variables(self):
         return dict(time=widgets.clock_text(datetime.now(), self.clock_format() == '12h'), date=time.strftime('%d.%m'),
@@ -1233,10 +1235,11 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
                     except (ValueError, OSError, AttributeError):
                         pass
                 if (self.panel is None or self.connection_failed.is_set()) and time.monotonic() >= retry_at:
-                    if self.panel:
+                    with self.state_lock:  # the worker and the control API read self.panel under this lock
+                        old, self.panel = self.panel, None
+                    if old:
                         with contextlib.suppress(OSError):  # a port that is gone can fail to close
-                            self.panel.close()
-                    self.panel = None
+                            old.close()
                     try:
                         self.take_link(*self.open_panel())
                         self.attach_t3()
@@ -1271,11 +1274,16 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
                     self.fire_trigger({'type': 'startup'})
                     startup_fired = True
                 now = time.monotonic()
-                for tick, arguments in ((self.agent_tick, (now,)), (self.stats_tick, (now,)), (self.ambient_tick, (now,)),
-                                        (self.plugin_tick, (now,)), (self.cockpit_tick, (now,)), (self.live_tick, ()), (self.brightness_tick, ()), (self.focus_tick, ()),
-                                        (self.port_tick, ()), (self.reload_profiles, ())):
+                # Ticks that change what the worker also changes (profile, ambient screen, rail, panel) run under
+                # state_lock; their slow parts (sound sessions) let go of it. The others only read or keep their own.
+                for tick, arguments, locked in ((self.agent_tick, (now,), False), (self.stats_tick, (now,), False),
+                                                (self.ambient_tick, (now,), True), (self.plugin_tick, (now,), False),
+                                                (self.cockpit_tick, (now,), True), (self.live_tick, (), False),
+                                                (self.brightness_tick, (), True), (self.focus_tick, (), True),
+                                                (self.port_tick, (), False), (self.reload_profiles, (), False)):
                     try:
-                        tick(*arguments)
+                        with self.state_lock if locked else contextlib.nullcontext():
+                            tick(*arguments)
                     except Exception as exc:
                         self.log(f'Background task failed: {exc!r}')
                 command_path = Path(__file__).with_name('deck-command.local.json')

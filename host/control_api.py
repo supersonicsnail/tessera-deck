@@ -241,8 +241,9 @@ class ControlServer:
         self.daemon.submit(('api-press', button))
 
     def show_page(self, data):
-        config = self.daemon.config['profiles']
-        profile = data.get('profile', self.daemon.profile)
+        with self.daemon.state_lock:  # the main thread may swap in a reloaded configuration meanwhile
+            config, current = self.daemon.config['profiles'], self.daemon.profile
+        profile = data.get('profile', current)
         if profile not in config:
             raise ApiError(f'Unknown profile: {profile}. Profiles: {", ".join(config)}')
         page = data.get('page', next(iter(config[profile]['pages'])))
@@ -281,13 +282,19 @@ class ControlServer:
 
     def snapshot(self):
         daemon = self.daemon
-        return {'profile': daemon.profile, 'page': daemon.page, 'connected': daemon.panel is not None
-                and not daemon.connection_failed.is_set(), 'dimmed': daemon.dimmed, 'locked': daemon.locked,
-                'variables': dict(daemon.custom_vars), 'agents': dict(daemon.agents),
-                'profile_locked': daemon.profile_locked is True, 'grid': str(_grid_of(daemon)),
-                'profiles': {name: list(profile.get('pages', {})) for name, profile in daemon.config.get('profiles', {}).items()},
-                'queue': {'pending': daemon.jobs.qsize(), 'capacity': daemon.jobs.maxsize,
-                          'dropped': daemon.dropped_jobs, 'slow_running': len(daemon.slow_running)}}
+        # Under the daemon's locks: the worker changes these dicts while a request reads them (a dict that changes size
+        # while it is copied raises), and one snapshot must not mix two pages. Actions that wait let go of state_lock.
+        with daemon.state_lock:
+            result = {'profile': daemon.profile, 'page': daemon.page, 'connected': daemon.panel is not None
+                      and not daemon.connection_failed.is_set(), 'dimmed': daemon.dimmed, 'locked': daemon.locked,
+                      'variables': dict(daemon.custom_vars), 'agents': dict(daemon.agents),
+                      'profile_locked': daemon.profile_locked is True, 'grid': str(_grid_of(daemon)),
+                      'profiles': {name: list(profile.get('pages', {})) for name, profile in daemon.config.get('profiles', {}).items()}}
+        with daemon.slow_lock:
+            slow = len(daemon.slow_running)
+        result['queue'] = {'pending': daemon.jobs.qsize(), 'capacity': daemon.jobs.maxsize,
+                           'dropped': daemon.dropped_jobs, 'slow_running': slow}
+        return result
 
     # --- HTTP plumbing ---------------------------------------------------------------
     def make_handler(self):

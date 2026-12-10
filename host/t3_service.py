@@ -33,6 +33,7 @@ class T3Service:
         self.jobs: queue.Queue = queue.Queue(maxsize=50)
         self.stop_event = threading.Event()
         self.lock = threading.Lock()
+        self.fresh_panel = threading.Event()  # set by attach: the T3 thread sends everything again on its next tick
         self.send_line = None           # the panel's send_line while a panel that has the T3 screen is connected
         self.told = False               # whether that panel has been told T3 is not set up or not signed in
         self.link: t3_link.T3Link | None = None
@@ -126,7 +127,8 @@ class T3Service:
             return self.pending_login is not None
 
     def finish_login(self, redirected_to: str) -> None:
-        pending = self.pending_login
+        with self.login_lock:
+            pending = self.pending_login
         if not self.login_waiting():
             raise t3_link.T3AuthError('The sign-in took too long; start it again')
         token = t3_link.finish_login(pending, redirected_to)  # a network call: no lock is held over it
@@ -207,10 +209,7 @@ class T3Service:
         """A panel with the T3 screen connected: send it everything again."""
         self.send_line = send_line
         self.told = False
-        with self.lock:
-            if self.link is not None:
-                self.link.last_line, self.link.opened, self.link.listed_at = '', '', 0.0
-                self.link.problem = ''
+        self.fresh_panel.set()  # the link's own fields are reset on the T3 thread, never while a tick is using them
 
     def detach(self) -> None:
         self.send_line = None
@@ -252,6 +251,9 @@ class T3Service:
                     if self.link is None:  # not set up or signed in: the file change above starts it again at once
                         self.retry_at = time.monotonic() + RETRY_SECONDS
                 link = self.link
+            if link is not None and self.fresh_panel.is_set():
+                self.fresh_panel.clear()
+                link.last_line, link.opened, link.listed_at, link.problem = '', '', 0.0, ''
             if link is None:
                 # Not set up or not signed in: tell a newly attached panel at once (its screen would otherwise say
                 # there are no threads), and again whenever it is tapped.

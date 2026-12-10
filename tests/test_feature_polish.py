@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import threading
 import tempfile
 import unittest
 import urllib.error
@@ -210,6 +211,7 @@ class ControlTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.daemon = Mock()
+        self.daemon.state_lock, self.daemon.slow_lock = threading.RLock(), threading.Lock()  # real locks: the API takes them
         self.daemon.config = {'profiles': {'main': {'pages': {'home': [], 'tools': []}}, 'work': {'pages': {'start': []}}}}
         self.daemon.events = plugins.EventLog()
         self.daemon.jobs.qsize.return_value = 0
