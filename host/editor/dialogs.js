@@ -179,8 +179,9 @@ function renderStyle(propRow) {
   const row = (label, key, fallback) => {
     const input = element('input', {type: 'color', value: appearance()[key] || fallback, 'aria-label': label});
     input.addEventListener('input', () => mutate(() => { appearance()[key] = input.value.toUpperCase(); }, false, editKey('style', key)));
-    return element('div', {class: 'appearance-row'}, text('span', label, 'hint'), input,
-      button('Reset', () => mutate(() => { delete appearance()[key]; }), 'text-button', `${label}: back to the theme's color`));
+    const reset = button('Reset', () => mutate(() => { delete appearance()[key]; }), 'text-button', `${label}: back to the theme's color`);
+    reset.hidden = !appearance()[key];  // only a color of the key's own can be reset
+    return element('div', {class: 'appearance-row'}, text('span', label, 'hint'), input, reset);
   };
   const result = propRow('Key colors', row('Background', 'bg', '#172329'), row('Label text', 'text_color', '#E8F4EF'), row('Outline', 'border', '#31444D'));
   result.classList.add('prop-row-colors');
@@ -387,9 +388,9 @@ function themeSettings() {
   const current = Object.entries(THEMES).find(([, preset]) => preset.bg === theme.bg && preset.text_color === theme.text_color && preset.border === theme.border)?.[0] || (Object.keys(theme).length ? 'custom' : 'default');
   dialog('Key colors', [
     {name: 'preset', label: 'Theme', options: [['default', 'Default'], ...Object.entries(THEMES).map(([id, preset]) => [id, preset.name]), ['custom', 'Custom colors below']], value: current},
-    {name: 'bg', label: 'Key background (custom)', type: 'color', value: theme.bg || '#172329'},
-    {name: 'text_color', label: 'Label text (custom)', type: 'color', value: theme.text_color || '#E8F4EF'},
-    {name: 'border', label: 'Key outline (custom)', type: 'color', value: theme.border || '#31444D', note: 'Applies to every key that has no colors of its own. Pick Default to go back to the standard look.'}
+    {name: 'bg', label: 'Key background', type: 'color', value: theme.bg || '#172329'},
+    {name: 'text_color', label: 'Label text', type: 'color', value: theme.text_color || '#E8F4EF'},
+    {name: 'border', label: 'Key outline', type: 'color', value: theme.border || '#31444D', note: 'The three colors are used with Theme: Custom colors below, on every key that has no colors of its own.'}
   ], values => mutate(() => {
     if (values.preset === 'default') delete config.theme;
     else if (values.preset === 'custom') config.theme = {bg: values.bg.toUpperCase(), text_color: values.text_color.toUpperCase(), border: values.border.toUpperCase()};
@@ -403,7 +404,7 @@ async function openBackups() {
   document.querySelectorAll('.more-menu').forEach(menu => { menu.hidden = true; });
   const {backups} = await api('command/backups', {}), list = $('#backup-list');
   list.replaceChildren();
-  if (!backups.length) list.append(text('p', 'No backups yet. The first one is made when you change something.', 'hint'));
+  if (!backups.length) list.append(text('p', 'No backups yet. The first one is made when you change something.', 'hint empty-note'));
   for (const item of backups) {
     list.append(element('div', {class: 'backup-row'},
       element('div', {}, text('strong', item.saved), text('small', backupDetail(item))),
@@ -754,7 +755,7 @@ function showGallery(index) {
   const covered = new Set(template.page.flatMap(key => Array.from({length: (key.span || 1) - 1}, (_, n) => key.id + n + 1)));
   $('#gallery-grid').replaceChildren(...Array.from({length: gridKeys(g)}, (_, slot) => slot + 1).filter(slot => !covered.has(slot)).map(slot => {
     const key = placed.get(slot);
-    return element('div', {class: 'gallery-key' + (key ? '' : ' empty'), style: (key ? `--c:${key.color};` : '') + (key?.span > 1 ? `grid-column:span ${key.span}` : '')}, key ? text('span', key.label) : '');
+    return element('div', {class: 'gallery-key' + (key ? '' : ' empty'), style: (key ? `--c:${key.color};` : '') + (key?.span > 1 ? `grid-column:span ${key.span}` : '')}, ...(key ? [iconVisual(key.icon, key.color, 'gallery-icon'), text('span', key.label)] : []));
   }));
   const used = template.page.length;
   $('#gallery-info').textContent = (template.pages > 1 ? `${template.pages} pages. The first: ` : '') + (used ? `${used} keys, ${gridKeys(g) - used} free.` : `${gridKeys(g)} free keys.`);
@@ -1089,8 +1090,8 @@ function drawAuto(focus = document.activeElement?.dataset?.auto) {
         onclick: () => { autoDraft.splice(index, 1); drawAuto(index < autoDraft.length ? `${index}-remove` : 'add'); }}, '✕')),
       ...(fields.length ? [element('div', {class: 'auto-when'}, ...fields)] : []),
       element('div', {class: 'rail-steps'}, copy, text('small', rule.actions?.length ? stepSummary(rule.actions) : 'No steps yet: copy them from a key', 'hint')));
-  }), element('button', {class: 'rail-add-short', type: 'button', 'data-auto': 'add', onclick: () => { autoDraft.push({when: {type: 'startup'}, actions: []}); drawAuto(`${autoDraft.length - 1}-kind`); }}, '+ Add an automatic action'),
-  ...(autoDraft.length ? [] : [text('p', 'No automatic actions yet.', 'hint')]));
+  }), ...(autoDraft.length ? [] : [text('p', 'No automatic actions yet. Add one to run steps at startup, on a schedule or when something changes.', 'hint empty-note')]),
+  element('button', {class: 'rail-add-short', type: 'button', 'data-auto': 'add', onclick: () => { autoDraft.push({when: {type: 'startup'}, actions: []}); drawAuto(`${autoDraft.length - 1}-kind`); }}, '+ Add an automatic action'));
   if (!focus) return;
   const node = $(`#auto-list [data-auto="${focus}"]`);  // a moved row's arrow is disabled at the top or the bottom: then its kind
   (node && !node.disabled ? node : $(`#auto-list [data-auto="${focus.split('-')[0]}-kind"]`) || $('#auto-list [data-auto="add"]'))?.focus();

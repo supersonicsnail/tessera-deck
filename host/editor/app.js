@@ -693,6 +693,9 @@ function renderPanelStatus() {
     ['Firmware',device.firmware?device.firmware+(versionOlder(device.firmware,d.host_version)?' (update available)':''):'Unknown'],['Tessera',d.host_version||'Unknown']];
   $('#panel-status-list').replaceChildren(...rows.flatMap(([name,value])=>[element('dt',{text:name}),element('dd',{text:value})]));
   $('#panel-status-next').textContent=state?state[1]+(state[3]?` (${state[3]})`:''):'Everything works. Press a key on the panel to try it.';
+  // the fix for what is wrong (Start host, ...) is the main button; Panel firmware steps back beside the log
+  const act=$('#panel-status-action'),fix=state?.[2];act.hidden=!fix;$('#panel-status-firmware').className=fix?'outline':'primary';
+  if(fix){act.textContent=fix[0];act.onclick=()=>{$('#panel-status').close();fix[1]();};}
 }
 $('#panel-status-open').onclick=()=>{renderPanelStatus();$('#panel-status').showModal();};
 $('#panel-status-close').onclick=()=>$('#panel-status').close();
@@ -853,7 +856,10 @@ async function start() {
   $('#host-toggle').onclick=startHost;
   api('command/setup-state',{}).then(state=>{setupState=state;renderStatusBar();}).catch(()=>{});  // without it the firmware hint just shows
   $('#reload').onclick=async()=>{if(dirty&&!await confirmDialog('Reload the configuration?','Your unsaved changes here are discarded and the configuration is read again from the PC.',{ok:'Discard and reload',danger:true}))return;try{const state=await api('config');config=toEditing(state.config);savedBase=clone(state.config);revision=state.revision;dirty=false;conflicted=false;configError=state.error||'';history=[];future=[];$('#reload').hidden=true;renderAll();renderStatusBar();setSaveState('✓ Configuration reloaded');}catch(error){showError(error);}};
-  setupLibraryDrawer();setupMoreMenu();fitDevice();window.addEventListener('resize',fitDevice);tickClock();setInterval(tickClock,10000);
+  setupLibraryDrawer();setupMoreMenu();fitDevice();window.addEventListener('resize',fitDevice);
+  // the deck column also changes width without a window resize (Getting started opens or closes, the library folds)
+  {let width=0;new ResizeObserver(([entry])=>{const now=Math.round(entry.contentRect.width);if(now!==width){width=now;fitDevice();}}).observe($('#device-frame'));}
+  tickClock();setInterval(tickClock,10000);
   $('#sync').onchange=()=>{if($('#sync').checked)syncPanel();};
   pollStatus();setInterval(()=>pollStatus(true),1500);document.addEventListener('visibilitychange',()=>{if(!document.hidden)pollStatus(true);});
 }

@@ -547,3 +547,38 @@ html body .page-pill{justify-content:flex-start}
 html body .more-menu [role=menuitem]{font-size:14px;font-weight:600;color:var(--text);line-height:1.35}
 html body .more-menu [role=menuitem] small{display:block;margin-top:2px;font-size:12.5px;font-weight:400;color:var(--muted)}
 html body .more-menu [role=menuitem].danger{color:var(--red)}
+
+/* Review round 2 (2026-12-10) */
+/* While Getting started shows, the deck gets that much shorter, so all four rows stay in view; steps keep their names. */
+html body:has(#welcome:not([hidden])){--col:calc((100vh / var(--z,1) - 250px - 215px - var(--sb,0px)) * 1.586)}
+html body .welcome-steps li:not(.active) b{display:inline;max-width:14ch}
+html body .welcome-steps li:not(.active){padding:5px 10px 5px 5px}
+/* Key settings: fields wrapped in a label had a 7 px top margin, so the button under them touched the field. */
+html body #inspector .prop-value>label>input,html body #inspector .prop-value>label>select{margin-top:0}
+html body #inspector .prop-value{row-gap:8px}
+html body #inspector .prop-value>.text-button{align-self:center}
+html body #inspector .prop-row-icon .prop-value>button:not(.prop-field){flex:none !important;min-width:auto}
+html body #inspector .prop-row-icon .prop-value>.prop-field{flex:1 1 auto !important;min-width:0}
+html body #inspector .prop-preview:is(.span-2,.span-3){flex-direction:column;gap:6px}
+html body #inspector .prop-preview .prop-label{font-size:12px;font-weight:400;max-width:92%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+html body #inspector .prop-card{row-gap:14px}
+html body #inspector .prop-row-text select{flex:1 1 80px !important;min-width:0}
+html body #inspector .prop-row-text .prop-value{flex-wrap:nowrap}
+html body #inspector .prop-row-text .prop-value>button{flex:none;padding:0 10px !important}
+/* Templates: keys with their icons, the name above its description, and the dialog fits the window. */
+html body .gallery-key{flex-direction:column;align-items:center;justify-content:flex-end;gap:4px}
+html body .gallery-key .gallery-icon{width:22px;height:22px;font-size:18px;line-height:22px;object-fit:contain;flex:none}
+html body .gallery-title{flex-direction:column;align-items:flex-start;gap:2px}
+html body #gallery-dialog[open]{max-height:88vh;display:flex;flex-direction:column}
+html body #gallery-dialog .gallery{min-height:0;flex:1 1 auto}
+html body #gallery-dialog .gallery-list{overflow:auto}
+html body #gallery-dialog .gallery-main{overflow:auto}
+/* The button row lines up with the scrolled fields above it. */
+html body #form-dialog .dialog-buttons{padding-right:6px}
+html body .empty-note{margin:12px 0;padding:12px 14px;border-radius:12px;background:var(--card2);color:var(--muted)}
+html body .welcome-steps li.active{flex:none}
+html body .welcome-steps li.active b{max-width:none;overflow:visible}
+html body .welcome-steps li:not(.active){min-width:44px}
+/* Panel status: three buttons (log, firmware, the fix) fit side by side. */
+html body #panel-status{width:min(580px,94vw)}
+html body #panel-status .dialog-buttons{flex-wrap:wrap;justify-content:flex-end}
