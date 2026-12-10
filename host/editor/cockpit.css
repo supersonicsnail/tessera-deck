@@ -582,3 +582,16 @@ html body .welcome-steps li:not(.active){min-width:44px}
 /* Panel status: three buttons (log, firmware, the fix) fit side by side. */
 html body #panel-status{width:min(580px,94vw)}
 html body #panel-status .dialog-buttons{flex-wrap:wrap;justify-content:flex-end}
+
+/* Review round 3 (2026-12-10) */
+/* Key settings: one rhythm. A row's name sits close to its field; rows stand clearly apart. */
+html body #inspector .prop-card{row-gap:18px}
+html body #inspector .prop-row{row-gap:6px}
+html body #inspector .prop-row-colors .prop-value{justify-content:flex-start;gap:16px}
+html body #inspector .appearance-row input[type=color]{width:52px !important;height:36px !important}
+html body #inspector .prop-value>.steps-button{flex:none;padding:0 14px !important}
+html body #inspector .inspector-note{font-size:12.5px;margin-top:4px}
+/* Getting started: the two shortcuts under the steps read as buttons. */
+html body .welcome-foot{display:flex;gap:8px;margin-top:10px}
+html body .welcome-foot .text-button{padding:6px 12px !important;border:1px solid var(--line2);border-radius:999px;font-size:12.5px;color:var(--soft);background:var(--card2)}
+html body .welcome-foot .text-button:hover{color:var(--text);border-color:var(--accent)}

@@ -193,9 +193,18 @@ const iconGroups={
 };
 const searchAliases={mic:['microphone'],sound:['audio','volume','speaker'],music:['headphones','audio'],screen:['monitor','display'],wifi:['network','ethernet'],light:['lamp','bulb'],email:['mail','inbox'],time:['clock','timer'],delete:['trash'],power:['plug','battery'],game:['joystick','dice'],settings:['sliders'],code:['terminal','braces'],tool:['wrench','hammer'],work:['briefcase','calendar','chart']};
 
+// Old built-in icon names (still used by bundled templates) drawn with the matching Lucide icon.
+const legacyIconNames={bolt:'zap',close:'x',edit:'pencil',help:['circle-help','circle-question-mark','help-circle'],home:'house',loop:'repeat',ok:'check',refresh:'refresh-cw',stop:'square',trash:'trash-2'};
+let packByName=null;
+function packItem(id) {
+  const item=packIcons.get(id);
+  if(item||!id||id.includes(':')||!packIcons.size)return item;
+  packByName??=new Map([...packIcons.values()].map(icon=>[icon.name,icon]));
+  for(const name of [legacyIconNames[id]||id].flat())if(packByName.has(name))return packByName.get(name);
+}
 function iconVisual(id,color,cls='key-symbol') {
   if(id?.startsWith('im:'))return element('img',{class:cls,src:'/api/image/'+id,alt:'',draggable:'false'});
-  const item=packIcons.get(id);
+  const item=packItem(id);
   if(!item)return text('span',icons[id]||icons.ok,cls);
   const tint=/^#[0-9a-f]{6}$/i.test(color||'')?color:'#92edba';
   const svg=item.svg.replaceAll('currentColor',tint);
@@ -204,6 +213,7 @@ function iconVisual(id,color,cls='key-symbol') {
 async function loadIconPack() {
   if(iconPack)return;
   const value=await api('icons');iconPack=value;iconPreferences=value.preferences||iconPreferences;
+  packByName=null;
   packIcons=new Map(value.icons.map(item=>{
     item.search=[item.name,...item.aliases,...item.tags].join(' ').replaceAll('-',' ').toLowerCase();
     item.groups=Object.entries(iconGroups).filter(([,pattern])=>pattern.test(item.search)).map(([name])=>name);

@@ -387,15 +387,20 @@ function themeSettings() {
   const theme = config.theme || {};
   const current = Object.entries(THEMES).find(([, preset]) => preset.bg === theme.bg && preset.text_color === theme.text_color && preset.border === theme.border)?.[0] || (Object.keys(theme).length ? 'custom' : 'default');
   dialog('Key colors', [
-    {name: 'preset', label: 'Theme', options: [['default', 'Default'], ...Object.entries(THEMES).map(([id, preset]) => [id, preset.name]), ['custom', 'Custom colors below']], value: current},
+    {name: 'preset', label: 'Theme', options: [['default', 'Default'], ...Object.entries(THEMES).map(([id, preset]) => [id, preset.name]), ['custom', 'Custom']], value: current},
     {name: 'bg', label: 'Key background', type: 'color', value: theme.bg || '#172329'},
     {name: 'text_color', label: 'Label text', type: 'color', value: theme.text_color || '#E8F4EF'},
-    {name: 'border', label: 'Key outline', type: 'color', value: theme.border || '#31444D', note: 'The three colors are used with Theme: Custom colors below, on every key that has no colors of its own.'}
+    {name: 'border', label: 'Key outline', type: 'color', value: theme.border || '#31444D', note: 'Keys with colors of their own keep them. Changing a color here switches the theme to Custom.'}
   ], values => mutate(() => {
     if (values.preset === 'default') delete config.theme;
     else if (values.preset === 'custom') config.theme = {bg: values.bg.toUpperCase(), text_color: values.text_color.toUpperCase(), border: values.border.toUpperCase()};
     else { const {bg, text_color, border} = THEMES[values.preset]; config.theme = {bg, text_color, border}; }
   }), 'Apply');
+  // The swatches always show the chosen theme's colors; touching one makes the theme Custom.
+  const form = $('#form-dialog form'), preset = form.elements.preset, defaults = {bg: '#172329', text_color: '#E8F4EF', border: '#31444D'};
+  preset.onchange = () => { const colors = THEMES[preset.value] || (preset.value === 'default' ? defaults : null); if (colors) for (const name of Object.keys(defaults)) form.elements[name].value = colors[name].toLowerCase(); };
+  for (const name of Object.keys(defaults)) form.elements[name].oninput = () => { preset.value = 'custom'; };
+  if (current !== 'custom') preset.onchange();
 }
 $('#theme-open').onclick = themeSettings;
 
@@ -661,6 +666,7 @@ function firmwareOlder(firmware, host) {
   return false;
 }
 /* [done, title, what to do or what happened, optional [label, action]] per step, in order. */
+const WELCOME_SHORT = ['Host', 'Panel', 'Firmware', 'Add a key', 'Press it'];  // chip names; the step to do now shows its full name
 function welcomeSteps() {
   const d = dashboard || {}, device = d.device || {}, firmware = () => openFirmware().catch(showError);
   const older = device.connected && device.firmware && firmwareOlder(device.firmware, d.host_version);
@@ -701,9 +707,9 @@ function renderWelcome() {
     : 'Five steps get your panel working; each one ticks itself off.';
   // One row of numbered steps, then the step to do now with its button: the card stays short, so the deck stays in view.
   $('#welcome-steps').replaceChildren(...steps.map(([done, title, detail], index) => element('li',
-    {class: done ? 'done' : index === active ? 'active' : '', 'aria-current': index === active ? 'step' : null, title: detail},
+    {class: done ? 'done' : index === active ? 'active' : '', 'aria-current': index === active ? 'step' : null, title: `${title}: ${detail}`},
     element('span', {class: 'welcome-mark', 'aria-hidden': 'true', text: done ? '✓' : String(index + 1)}),
-    element('div', {class: 'welcome-step-text'}, text('b', title)))));
+    element('div', {class: 'welcome-step-text'}, text('b', index === active ? title : WELCOME_SHORT[index] || title)))));
   let now = $('#welcome-now');
   if (!now) { now = element('div', {id: 'welcome-now', class: 'welcome-now', 'aria-live': 'polite'}); $('#welcome-steps').after(now); }
   const [, , detail, action] = steps[active] || [];

@@ -195,7 +195,7 @@ function renderInspector() {
   // Test is in the card's head; the footer has what acts on the whole key
   panel.append(element('div',{class:'inspector-footer'},element('div',{class:'inspector-tools'},button('Copy',copyButton,'outline'),button('Paste',pasteButton,'outline'),button('Clear',clearButton,'quiet danger','Clear this key')),
     field('Move to',String(selected),value=>moveSlot(selected,Number(value)),{values:allSlots().map(slot=>[String(slot),slotName(slot)])}),
-    text('p','Changes are saved automatically. Nothing runs in the editor. Keys run only when you press them on the panel, or with Test and then Run now.','hint')));
+    text('p','Saved automatically. Keys run only on the panel, or with Test.','hint inspector-note')));
   if(focusAt>=0)panel.querySelectorAll(controls)[focusAt]?.focus();
 }
 const ICON_COLORS=[['#35D07F','Green'],['#4DD0E1','Cyan'],['#64B5F6','Blue'],['#B388FF','Purple'],['#FF80AB','Pink'],['#FF5252','Red'],['#FFB74D','Orange'],['#E8F4EF','White']];
@@ -207,7 +207,7 @@ function actionRow(first,toActions,row) {
   const input=main.querySelector('input');main.querySelector('span').remove();input.setAttribute('aria-label',k.label);
   const extra=first.type==='hotkey'?button('⌨ Record',()=>startRecording(0,input,extra),'outline record')
     :button('Choose program …',async()=>{try{const result=await api('command/pick',{kind:'program'});if(result.target)applyProgramDetails(result,0);}catch(error){showError(error);}},'outline');
-  return row('Action',main,extra,button('Steps …',toActions,'text-button','Show all steps of this key'));
+  return row('Action',main,extra,button('Edit steps',toActions,'outline steps-button','Show all steps of this key'));
 }
 /* The same corner marks as the panel: a ring for a long press, two dots for a double press (150 px key, positions in %). */
 function gestureMarks(base) {
