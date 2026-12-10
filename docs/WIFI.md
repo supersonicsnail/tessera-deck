@@ -110,8 +110,12 @@ The console reads lines from USB and from every Wi-Fi session. It switches sourc
 |---|---|
 | A `pc` device connects (or USB) | keys, saved brightness |
 | PC locks or sleeps | the host dims the panel (as today over USB) |
-| No `pc` link for 6 s | the away clock, which the panel keeps on its own time (SNTP over Wi-Fi) |
-| Away for the clock time (default 10 min) | dark: backlight 0. A touch shows the clock again for 30 s, with "Laptop not connected" |
+| No line from a computer for 6 s | the away clock with "Laptop not connected". The panel keeps the time the computer last set (`AD_TIME`); it has no network clock yet |
+| Away for 10 minutes | dark: backlight 0. A touch lights the clock again for 30 s, then it goes dark again |
+
+This applies only to a panel paired with at least one `pc` device. A panel used only over USB keeps showing its keys
+with *NO PC*, as before. The T3 bridge on a server doesn't count as a computer here. The firmware side is
+`presence_tick` in `esp/main/main.cpp`.
 
 ## The Zima server
 
