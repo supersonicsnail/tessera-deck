@@ -61,6 +61,9 @@ float key_scale=1;bool key_large=false;
 /* Titles go one size up from the design on 7 x 4 keys too (16 px is under 3 mm on the 10.1" glass); 8 x 4 keeps them. */
 bool title_up=false;
 int ks(int v) {return static_cast<int>(std::lround(v*key_scale));}
+/* A key's icon stays at the font's own 60 px when the key is within 10% of that size: a scaled glyph is drawn through a
+ * layer, which doubled the cost of drawing a page of 28 keys for 1 or 2 px of size nobody sees. */
+int key_icon_px() {const int px=ks(60);return px>=54&&px<=66?60:px;}
 const lv_font_t *kfit(const lv_font_t *font) {return fit_to(font,key_large);}
 /* From a label's top to its baseline. */
 int ascent(lv_obj_t *shown) {const auto *font=lv_obj_get_style_text_font(shown,LV_PART_MAIN);return lv_font_get_line_height(font)-font->base_line;}
@@ -405,9 +408,9 @@ void create_key(int slot,const deck_button_t& value,int Cols,int KeyW,int KeyH,i
         auto& target=images[slot];target.image=image;target.widget=lv_image_create(tile);
         lv_obj_set_pos(target.widget,cx-image->width/2,cy-image->height/2);lv_obj_set_clickable(target.widget,false);
         image_frame(target);
-    } else if(!(glyph_label[slot]=glyph(tile,value.icon,cx,cy,ks(60),value.color))){
+    } else if(!(glyph_label[slot]=glyph(tile,value.icon,cx,cy,key_icon_px(),value.color))){
         const char *symbol=fallback_icon(value.icon);
-        if(!symbol)glyph_label[slot]=glyph(tile,"lc:e426",cx,cy,ks(60),value.color);  /* an app window: neutral, never a check mark */
+        if(!symbol)glyph_label[slot]=glyph(tile,"lc:e426",cx,cy,key_icon_px(),value.color);  /* an app window: neutral, never a check mark */
         else{auto *shown=glyph_label[slot]=label(tile,symbol,0,cy-26,KeyW,&lv_font_montserrat_48,value.color);  /* icon size, not scaled */
             lv_obj_set_style_text_align(shown,LV_TEXT_ALIGN_CENTER,0);}
     }

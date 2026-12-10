@@ -803,7 +803,7 @@ static void test_screen_type(){
     ui_show_view(0);updates();
     auto font_of=[](const char* text){auto* found=find(lv_screen_active(),text);assert(found);return lv_obj_get_style_text_font(found,LV_PART_MAIN);};
     deck_button_t keys[DECK_MAX_BUTTONS]{};int n=0;
-    assert(deck_model_buttons_from_json(R"({"buttons":[{"id":1,"label":"Plain"},{"id":2,"label":"Wide","sub":"second line","span":2}]})",keys,DECK_MAX_BUTTONS,&n)&&deck_model_replace_buttons(keys,n));
+    assert(deck_model_buttons_from_json(R"({"buttons":[{"id":1,"label":"Plain","icon":"lc:e038"},{"id":2,"label":"Wide","sub":"second line","span":2}]})",keys,DECK_MAX_BUTTONS,&n)&&deck_model_replace_buttons(keys,n));
     deck_model_set_context("main","type",false);updates();
     assert(font_of("Type")==&fq_font_dejavu_bold_34);  /* the page heading */
     assert(font_of("Plain")==&fq_font_dejavu_20);  /* 6 x 3: 172 x 217 keys on 1280 x 800 */
@@ -811,6 +811,12 @@ static void test_screen_type(){
     auto* tile=lv_obj_get_parent(find(lv_screen_active(),"Plain"));
     {
         assert(lv_obj_get_width(tile)>=140&&lv_obj_get_width(tile)<=150&&lv_obj_get_height(tile)>=155&&lv_obj_get_height(tile)<=165);
+        /* The icon is drawn at the font's own size: a scaled glyph goes through a layer and doubled a page's draw time. */
+        int icons=0;
+        for(uint32_t i=0;i<lv_obj_get_child_count(tile);++i){auto* child=lv_obj_get_child(tile,i);
+            if(lv_obj_check_type(child,&lv_label_class)&&lv_obj_get_style_text_font(child,LV_PART_MAIN)!=lv_obj_get_style_text_font(find(lv_screen_active(),"Plain"),LV_PART_MAIN)){
+                ++icons;assert(lv_obj_get_style_transform_scale_x(child,LV_PART_MAIN)==LV_SCALE_NONE&&lv_obj_get_style_transform_scale_y(child,LV_PART_MAIN)==LV_SCALE_NONE);}}
+        assert(icons==1);
         capture("keys-7x4-type.ppm");
     }
     assert(font_of("Plain")==&fq_font_dejavu_20&&font_of("Wide")==&fq_font_dejavu_bold_24);  /* 7 x 4 keys: the title one size up, read from arm's length */
