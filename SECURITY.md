@@ -57,11 +57,11 @@ Tessera makes these connections, each only after you ask for it:
 
 Setup installs Python packages from PyPI, pinned by SHA-256 hash in `host/requirements.lock`. `tools\setup_sensors.ps1` downloads Libre Hardware Monitor and checks its SHA-256. The copy that runs with administrator rights (`Tessera.cmd --sensors` and the start at the end of setup) is downloaded and checked again into `%ProgramFiles%\Tessera\LibreHardwareMonitor`, where only administrators can write. It is never started from the Tessera folder. A firewall rule blocks its port 8085 from the network; Tessera reads it on 127.0.0.1. Releases carry a build attestation and `SHA256SUMS`; [Install](docs/INSTALL.md) shows how to check a download.
 
-## Claude Code's permission questions
+## T3 Code
 
-*Connect Claude Code* adds hooks to `~/.claude/settings.json`, after a backup, and keeps your other hooks. A question then appears on the panel's agents screen, and only a touch on **Allow** or **Deny** answers it.
+The T3 Code screen talks to the T3 Code address you enter, over its MCP endpoint, with a token from a one-time approval on T3 Code's own page (OAuth with PKCE). The token is sealed for your account (Windows DPAPI, Linux keyring) in `host/t3.local.json`, which is private to your account and never goes into a profile, an export or the editor's page. *Sign out* or another address removes it.
 
-Tessera never allows anything on its own. Claude Code falls back to its own dialog when there is no panel, when nobody answers within 25 seconds, or when the request is longer than 150 characters.
+The approval sends your browser to `http://127.0.0.1:<editor port>/t3-callback`. That page only shows the address so you can paste it into the editor; it changes nothing. The editor checks the pasted address against the sign-in it started (the same callback and a random `state`), and the code works once. A thread is answered, sent a reply or stopped only by a touch on the panel.
 
 ## Reporting a security problem
 

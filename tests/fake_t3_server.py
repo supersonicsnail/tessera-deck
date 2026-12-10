@@ -47,6 +47,7 @@ class FakeT3Server(ThreadingHTTPServer):
         self.threads = [dict(thread) for thread in DEFAULT_THREADS]
         self.pending = {'thread-waiting-1': QUESTION}
         self.deny = False
+        self.token_form = 'token-{}'  # a test can hand out a token that looks sealed already
         self.calls: list[str] = []
         self.thread = threading.Thread(target=self.serve_forever, daemon=True)
 
@@ -148,7 +149,7 @@ class Handler(BaseHTTPRequestHandler):
             if (form.get('grant_type') != 'authorization_code' or not issued or issued['client_id'] != form.get('client_id')
                     or issued['redirect_uri'] != form.get('redirect_uri') or issued['challenge'] != challenge):
                 return self.reply(400, {'error': 'invalid_grant'})
-            token = 'token-' + secrets.token_urlsafe(24)
+            token = self.server.token_form.format(secrets.token_urlsafe(24))
             self.server.tokens.add(token)
             return self.reply(200, {'access_token': token, 'token_type': 'Bearer', 'expires_in': 3600})
         if path == '/mcp':

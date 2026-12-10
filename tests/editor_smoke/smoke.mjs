@@ -86,6 +86,9 @@ try {
     await signIn.click();
     const approval = page.getByRole('link', {name: 'open the approval page'});
     await approval.waitFor({timeout: 5000});
+    const pendingAxe = await new AxeBuilder({page}).include('#screens-view').analyze();
+    for (const v of pendingAxe.violations.filter(item => ['serious', 'critical'].includes(item.impact)))
+      check(false, `axe on the waiting sign-in ${v.impact} ${v.id}: ${v.help}`);
     const tab = await context.newPage();  // the user's browser: T3 Code approves and sends it to the editor's page
     await tab.goto(await approval.getAttribute('href'));
     const landed = await tab.locator('textarea').inputValue();

@@ -84,6 +84,7 @@ html body .context-menu button:hover{background:var(--card2);color:var(--text)}
 html body #toast{background:var(--card2);color:var(--text);border:1px solid var(--line2);border-radius:14px}
 html body .gallery-item[aria-selected=true],html body .rail-item.on{background:var(--card2)}
 html body .screen-card,html body .screen-fader,html body .screen-stat{background:var(--card);border-color:var(--line);border-radius:18px}
+html body .screen-card.lane-working{border-left-color:#4dd0e1}html body .screen-card.lane-waiting{border-left-color:#ffb74d}html body .screen-card.lane-done{border-left-color:#58e09b}html body .screen-card.lane-failed{border-left-color:#ef5350}html body .screen-card.lane-stopped{border-left-color:#7a8a92}
 
 /* The older themes set these with ids or !important; they have to be beaten explicitly. */
 html body #deck-grid .deck-key{background:var(--card) !important;border:1px solid transparent !important;border-radius:20px !important;box-shadow:none !important}

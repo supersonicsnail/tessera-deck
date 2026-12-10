@@ -214,5 +214,60 @@ class T3DesktopTest(unittest.TestCase):
         self.assertFalse(self.status()['t3']['signed_in'])
 
 
+    def test_saving_the_same_address_changes_nothing_and_another_forgets_the_old_token(self):
+        self.sign_in()
+        path = self.folder / t3_service.FILE_NAME
+        before, sealed = path.stat().st_mtime_ns, json.loads(path.read_text('utf-8'))['token']
+        time.sleep(0.02)
+        self.assertTrue(self.command('t3-address', {'url': self.t3.url + '/'})['signed_in'])
+        self.assertEqual(path.stat().st_mtime_ns, before, 'the host is not restarted for nothing')
+        with patch.object(t3_service.T3Service, '_forget') as forget:
+            self.command('t3-address', {'url': 'http://other:3773'})
+        forget.assert_called_once_with(sealed)
+
+    def test_an_old_approval_is_dropped_and_shows_sign_in_again(self):
+        self.command('t3-address', {'url': self.t3.url})
+        self.command('t3-sign-in')
+        self.editor.t3.pending_login['started'] -= t3_service.LOGIN_SECONDS + 1
+        self.assertFalse(self.status()['t3']['pending'])
+        self.assertIn('start it again', self.refused('t3-finish', {'address': self.approve()}))
+
+    def test_a_sign_in_cancelled_while_its_token_is_fetched_is_not_saved(self):
+        self.command('t3-address', {'url': self.t3.url})
+        self.command('t3-sign-in')
+        landed = self.approve()
+        real = t3_service.t3_link.finish_login
+
+        def slow(pending, address):
+            token = real(pending, address)
+            self.command('t3-cancel')  # the user pressed Cancel while T3 Code answered
+            return token
+        with patch.object(t3_service.t3_link, 'finish_login', side_effect=slow):
+            self.assertIn('cancelled', self.refused('t3-finish', {'address': landed}))
+        self.assertFalse(self.status()['t3']['signed_in'])
+
+    def test_a_token_that_looks_sealed_already_is_refused(self):
+        self.t3.token_form = '$(dpapi:{})'
+        self.command('t3-address', {'url': self.t3.url})
+        self.command('t3-sign-in')
+        self.assertIn('does not accept', self.refused('t3-finish', {'address': self.approve()}))
+        self.assertFalse(self.status()['t3']['signed_in'])
+
+    def test_a_file_the_host_cannot_read_for_a_moment_is_read_again(self):
+        self.sign_in()
+        until(lambda: self.status()['t3']['connected'])
+        real, calls = t3_service.T3Service._read, []
+
+        def flaky(service):
+            calls.append(1)
+            if len(calls) == 1:
+                raise PermissionError('being replaced')
+            return real(service)
+        with patch.object(t3_service.T3Service, '_read', flaky):
+            self.command('t3-sign-out')
+            until(lambda: not self.status()['t3']['lanes'])
+        self.assertGreaterEqual(len(calls), 2, 'read again on the next tick')
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -41,7 +41,7 @@ The screen connects to the board's MIPI-DSI connector with the flat cable that c
 - Firmware, host and editor are open source (MIT), with over 1,400 automated tests, a documented serial protocol and a plugin API.
 - You flash the board from the editor without a toolchain.
 
-| The default page on 7 × 4 keys | Answer Claude Code from the panel |
+| The default page on 7 × 4 keys | Answer a T3 Code thread from the panel |
 |---|---|
 | <img src="docs/images/panel-main.png" alt="The main page on 7 by 4 keys: apps, volume, media and page keys, with free slots to fill"> | <img src="docs/images/panel-t3.png" alt="The T3 Code screen: a thread asks a question, with its options and Stop the thread"> |
 

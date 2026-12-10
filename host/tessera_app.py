@@ -325,7 +325,7 @@ class Editor:
         return dict(result, t3=t3, autostart=autostart_enabled(), host_version=self.version())
 
     def t3_state(self):
-        return {'url': self.t3.url(), 'signed_in': self.t3.signed_in(), 'pending': self.t3.pending_login is not None}
+        return {'url': self.t3.url(), 'signed_in': self.t3.signed_in(), 'pending': self.t3.login_waiting()}
 
     def t3_command(self, command, data):
         """The T3 Code page: its address, the one-time approval in the browser, and signing out."""

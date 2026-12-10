@@ -38,6 +38,7 @@ class T3Service:
         self.link: t3_link.T3Link | None = None
         self.thread: threading.Thread | None = None
         self.pending_login: dict | None = None
+        self.login_lock = threading.Lock()  # the editor's requests run on threads of their own
         self.state = {'connected': False, 'waiting': 0, 'working': 0, 'problem': '', 'lanes': []}
         self.waiting_seen: set[str] = set()
         self.retry_at = 0.0  # when a missing set-up or sign-in is looked for again (a keyring read on Linux)
@@ -47,10 +48,18 @@ class T3Service:
 
     def settings(self) -> dict:
         try:
-            data = json.loads(self.path.read_text('utf-8'))
-            return data if isinstance(data, dict) else {}
+            return self._read()
         except (OSError, ValueError):
             return {}
+
+    def _read(self) -> dict:
+        """The settings; {} when there is no file. OSError or ValueError while it is being replaced or scanned."""
+        try:
+            text = self.path.read_text('utf-8')
+        except FileNotFoundError:
+            return {}
+        data = json.loads(text)
+        return data if isinstance(data, dict) else {}
 
     def _save(self, data: dict) -> None:
         # In one step, so the host never reads half a file, and private to this account (an ACL on Windows).
@@ -73,11 +82,13 @@ class T3Service:
 
     def set_url(self, url: str) -> None:
         url = clean_url(url)
-        self.pending_login = None  # an approval started for another address can't finish here
-        data = self.settings()
-        if url != data.get('url'):
-            data = {'url': url}  # another server: the old sign-in belongs to the old one
-        self._save(data)
+        with self.login_lock:
+            self.pending_login = None  # an approval started for another address can't finish here
+            data = self.settings()
+            if url == data.get('url') and self.path.exists():
+                return  # the same server: still signed in, and the host has nothing to start again
+            self._forget(data.get('token'))  # another server: the old sign-in belongs to the old one
+            self._save({'url': url})
         self._reset()
 
     def signed_in(self) -> bool:
@@ -86,9 +97,10 @@ class T3Service:
         return bool(data.get('token')) and not (isinstance(expires, (int, float)) and expires < time.time())
 
     def sign_out(self) -> None:
-        self.pending_login = None
-        self._forget(self.settings().get('token'))
-        self._save({'url': self.url()})
+        with self.login_lock:
+            self.pending_login = None
+            self._forget(self.settings().get('token'))
+            self._save({'url': self.url()})
         self._reset()
 
     # --- the one-time approval --------------------------------------------------------------------------------------
@@ -100,18 +112,29 @@ class T3Service:
         self.pending_login = dict(pending, started=time.time())
         return address
 
+    def login_waiting(self) -> bool:
+        """Whether an approval was started and can still be finished; an old one is dropped."""
+        pending = self.pending_login
+        if pending and time.time() - pending['started'] > LOGIN_SECONDS:
+            self.pending_login = None
+        return self.pending_login is not None
+
     def finish_login(self, redirected_to: str) -> None:
         pending = self.pending_login
-        if not pending or time.time() - pending['started'] > LOGIN_SECONDS:
+        if not self.login_waiting():
             raise t3_link.T3AuthError('The sign-in took too long; start it again')
-        token = t3_link.finish_login(pending, redirected_to)
-        self.pending_login = None
+        token = t3_link.finish_login(pending, redirected_to)  # a network call: no lock is held over it
         try:
             sealed = secrets_store.protect(token['token'])
         except OSError as error:  # Linux without a running keyring: nothing is stored in plain text
             raise t3_link.T3Error(f'The sign-in could not be stored safely: {error}') from None
-        self._forget(self.settings().get('token'))
-        self._save({'url': pending['base'], 'token': sealed, 'expires_at': token['expires_at']})
+        with self.login_lock:
+            if self.pending_login is not pending:  # cancelled, signed out or another address meanwhile
+                self._forget(sealed)
+                raise t3_link.T3AuthError('The sign-in was cancelled; start it again')
+            self.pending_login = None
+            self._forget(self.settings().get('token'))
+            self._save({'url': pending['base'], 'token': sealed, 'expires_at': token['expires_at']})
         self._reset()
         self.log('T3 Code: signed in')
 
@@ -208,8 +231,12 @@ class T3Service:
                 message = None
             stamp = self._stamp()
             if stamp != self.seen_file:  # signed in, out or to another address from the editor
-                self.seen_file = stamp
-                self._reset()
+                try:
+                    self._read()  # Windows may refuse it for a moment while it is replaced or scanned: next tick
+                    self.seen_file = stamp
+                    self._reset()
+                except (OSError, ValueError):
+                    pass
             with self.lock:
                 if self.link is None and time.monotonic() >= self.retry_at:
                     self.link = self._make_link()

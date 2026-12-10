@@ -807,15 +807,19 @@ const t3Draft = {url: null, paste: '', address: '', busy: false};
 /* One T3 Code command; `done(state)` runs before the page is drawn again, and the focus goes back to `focus`. */
 async function t3Do(command, data = {}, done = () => {}, focus = '') {
   if (t3Draft.busy) return;
+  const back = document.activeElement?.id || '';
+  let failed = false;
   t3Draft.busy = true; renderScreen();
   try {
     const state = await api('command/' + command, data);
     dashboard.t3 = {...(dashboard.t3 || {}), ...state};
     done(state);
-  } catch (error) { showError(error); }
+  } catch (error) { showError(error); failed = true; }
   finally {
     t3Draft.busy = false; lastScreenLive = ''; renderScreen();
-    (focus && document.getElementById(focus) || document.querySelector('#screens-view .t3-card button:not([disabled])'))?.focus();
+    // After a refusal the field the user was in gets the focus back, to correct it; otherwise `focus`, if given
+    const target = failed ? back : focus;
+    if (target) document.getElementById(target)?.focus();
   }
 }
 $('#t3-open').onclick = () => { document.querySelectorAll('.more-menu').forEach(menu => { menu.hidden = true; }); setEditorView('t3'); };
@@ -879,7 +883,7 @@ function t3Screen(head) {
   if (t3Draft.url === null && dashboard.t3) t3Draft.url = t3.url || '';
   const url = element('input', {type: 'text', id: 't3-url', value: t3Draft.url ?? '', placeholder: 'http://zima:3773', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'T3 Code address', oninput: event => { t3Draft.url = event.target.value; },
     onkeydown: event => { if (event.key === 'Enter') { event.preventDefault(); saveUrl(); } }});
-  const saveUrl = () => t3Do('t3-address', {url: t3Draft.url}, state => { t3Draft.url = state.url; toast(state.url ? 'Saved. Now sign in.' : 'The T3 Code address was removed.'); });
+  const saveUrl = () => t3Do('t3-address', {url: t3Draft.url}, state => { t3Draft.url = state.url; toast(!state.url ? 'The T3 Code address was removed.' : state.signed_in ? 'Saved.' : 'Saved. Now sign in.'); });
   const address = element('div', {class: 'screen-card t3-card'},
     element('div', {}, text('strong', 'T3 Code address'), text('small', 'Where T3 Code runs, for example http://zima:3773. Another address signs you out.')),
     element('div', {class: 't3-row'}, url, element('button', {type: 'button', class: 'outline', text: 'Save', disabled: busy, onclick: saveUrl})));
@@ -893,7 +897,7 @@ function t3Screen(head) {
     status = !hostRunning ? 'Signed in. Start the host to show your threads on the panel.' : t3.connected ? 'Signed in and connected.' : t3.problem ? 'Signed in, but: ' + t3.problem : 'Signed in. Connecting …';
     actions = [button('Sign out', () => askDialog('Sign out of T3 Code?', 'The panel’s T3 screen stops showing your threads until you sign in again.', {ok: 'Sign out', danger: true}).then(ok => ok && t3Do('t3-sign-out', {}, () => toast('Signed out of T3 Code.'))), 'outline')];
   }
-  const sign = element('div', {class: 'screen-card t3-card lane-' + (signedIn && t3.connected ? 'working' : t3.pending ? 'waiting' : 'off')},
+  const sign = element('div', {class: 'screen-card t3-card lane-' + (!t3.url ? 'off' : t3.pending ? 'waiting' : signedIn && t3.problem ? 'failed' : signedIn && t3.connected ? 'working' : 'idle')},
     element('div', {}, text('strong', 'Sign-in'), element('small', {role: 'status', id: 't3-status', text: status})), element('div', {class: 't3-row'}, ...actions));
   const steps = [];
   if (t3.pending) {
