@@ -536,7 +536,8 @@ extern "C" int uart_read_bytes(uart_port_t, void *buf, uint32_t length, TickType
 // ------------------------------------------------------------------------------------------------------------- NVS
 namespace {
 std::mutex nvs_lock;
-std::map<std::string, std::map<std::string, int>> nvs;  // u8 values only: all the firmware stores
+// u8 values as a number, blobs (Wi-Fi and paired devices, link_store.c) as "b:" and hex
+std::map<std::string, std::map<std::string, std::string>> nvs;
 std::map<nvs_handle_t, std::pair<std::string, bool>> nvs_handles;
 nvs_handle_t nvs_next = 1;
 bool nvs_ready = false;
@@ -552,8 +553,7 @@ extern "C" esp_err_t nvs_flash_init(void) {
     std::lock_guard<std::mutex> hold(nvs_lock);
     nvs.clear();
     std::ifstream file(nvs_path());
-    std::string space, key;
-    int value;
+    std::string space, key, value;
     while (file >> space >> key >> value) nvs[space][key] = value;
     nvs_ready = true;
     return ESP_OK;
@@ -581,14 +581,15 @@ extern "C" esp_err_t nvs_get_u8(nvs_handle_t handle, const char *key, uint8_t *o
     auto &space = nvs[h->second.first];
     auto found = space.find(key);
     if (found == space.end()) return ESP_ERR_NVS_NOT_FOUND;
-    *out = static_cast<uint8_t>(found->second);
+    if (found->second.rfind("b:", 0) == 0) return ESP_ERR_NVS_TYPE_MISMATCH;
+    *out = static_cast<uint8_t>(atoi(found->second.c_str()));
     return ESP_OK;
 }
 extern "C" esp_err_t nvs_set_u8(nvs_handle_t handle, const char *key, uint8_t value) {
     std::lock_guard<std::mutex> hold(nvs_lock);
     auto h = nvs_handles.find(handle);
     if (h == nvs_handles.end() || !h->second.second) return ESP_ERR_INVALID_ARG;
-    nvs[h->second.first][key] = value;
+    nvs[h->second.first][key] = std::to_string(value);
     nvs_save_locked();
     sim_count("nvs_writes", 1);  // flash wear: the firmware rate-limits these
     sim_trace("nvs_set", "\"ns\":\"%s\",\"key\":\"%s\",\"value\":%u", h->second.first.c_str(), key, value);
@@ -601,6 +602,37 @@ extern "C" esp_err_t nvs_erase_key(nvs_handle_t handle, const char *key) {
     if (!nvs[h->second.first].erase(key)) return ESP_ERR_NVS_NOT_FOUND;
     nvs_save_locked();
     sim_count("nvs_writes", 1);
+    return ESP_OK;
+}
+extern "C" esp_err_t nvs_get_blob(nvs_handle_t handle, const char *key, void *out, size_t *length) {
+    std::lock_guard<std::mutex> hold(nvs_lock);
+    auto h = nvs_handles.find(handle);
+    if (h == nvs_handles.end()) return ESP_ERR_INVALID_ARG;
+    auto &space = nvs[h->second.first];
+    auto found = space.find(key);
+    if (found == space.end()) return ESP_ERR_NVS_NOT_FOUND;
+    if (found->second.rfind("b:", 0) != 0) return ESP_ERR_NVS_TYPE_MISMATCH;
+    const size_t size = (found->second.size() - 2) / 2;
+    if (!out) { *length = size; return ESP_OK; }
+    if (*length < size) return ESP_ERR_NVS_INVALID_LENGTH;
+    for (size_t i = 0; i < size; ++i)
+        static_cast<uint8_t *>(out)[i] = static_cast<uint8_t>(std::stoi(found->second.substr(2 + 2 * i, 2), nullptr, 16));
+    *length = size;
+    return ESP_OK;
+}
+extern "C" esp_err_t nvs_set_blob(nvs_handle_t handle, const char *key, const void *value, size_t length) {
+    std::lock_guard<std::mutex> hold(nvs_lock);
+    auto h = nvs_handles.find(handle);
+    if (h == nvs_handles.end() || !h->second.second) return ESP_ERR_INVALID_ARG;
+    if (sim_fault("nvs_write_fail")) return ESP_FAIL;
+    std::string text = "b:";
+    char hex[3];
+    for (size_t i = 0; i < length; ++i) { snprintf(hex, sizeof(hex), "%02x", static_cast<const uint8_t *>(value)[i]); text += hex; }
+    if (!length) text += "-";  // the file reader splits on spaces: an empty blob is one dash
+    nvs[h->second.first][key] = text;
+    nvs_save_locked();
+    sim_count("nvs_writes", 1);
+    sim_trace("nvs_set", "\"ns\":\"%s\",\"key\":\"%s\",\"blob\":%zu", h->second.first.c_str(), key, length);
     return ESP_OK;
 }
 extern "C" esp_err_t nvs_commit(nvs_handle_t) { return ESP_OK; }

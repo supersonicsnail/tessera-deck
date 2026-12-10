@@ -5,6 +5,7 @@ import json
 
 import key_grid
 from platform_support import load
+import queue
 import threading
 import time
 import zlib
@@ -17,7 +18,7 @@ except ImportError:
 # The one panel Tessera runs on: the Waveshare ESP32-P4-WIFI6-DB with the 10.1" screen (docs/WS10.md).
 BOARD_IDS = ('tessera-p4-ws10',)
 # 5: the key grid (docs/GRID.md). Its firmware has always spoken 5; older protocols were for other boards.
-SUPPORTED_PROTOCOLS = (5,)
+SUPPORTED_PROTOCOLS = (5, 6)  # 6: the Wi-Fi link (docs/WIFI.md), otherwise the same lines
 GRID_PROTOCOL = 5
 HANDSHAKE_SECONDS = 2.5
 # On Linux the kernel raises DTR and RTS when the port opens, before pyserial can lower them. The board's CH343P bridge
@@ -107,6 +108,7 @@ class PanelSerial:
         self.asset_done = threading.Event()
         self.asset_reply = ''
         self.assets_sent = OrderedDict()  # name -> decoded bytes on the panel, oldest first
+        self.answers = queue.Queue(maxsize=32)  # AD_WIFI_* and AD_LINK_* answers, for the daemon's wifi_ask
         self.ser = serial.Serial()
         if baud is None:
             from host_runtime import port_baud

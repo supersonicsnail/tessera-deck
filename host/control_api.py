@@ -138,7 +138,9 @@ class ControlServer:
         self.unknown_logged, self.unknown_skipped = float('-inf'), 0
         self.routes = {'var': self.set_variable, 'vars': self.set_variables, 'press': self.press, 'page': self.show_page,
                        'state': self.set_state, 'feedback': self.feedback, 'display': self.display,
-                       'notify': self.notify}
+                       'notify': self.notify, 'wifi': self.wifi, 'wifi-pair': self.wifi_pair,
+                       'wifi-forget': self.wifi_forget, 'wifi-clear': self.wifi_clear, 'wifi-address': self.wifi_address,
+                       'wifi-server': self.wifi_server}
 
     # --- scoped tokens for plugins -----------------------------------------------------
     def add_grant(self, name, routes, prefix=None, events=False, read=False) -> str:
@@ -241,8 +243,9 @@ class ControlServer:
         self.daemon.submit(('api-press', button))
 
     def show_page(self, data):
-        config = self.daemon.config['profiles']
-        profile = data.get('profile', self.daemon.profile)
+        with self.daemon.state_lock:  # the main thread may swap in a reloaded configuration meanwhile
+            config, current = self.daemon.config['profiles'], self.daemon.profile
+        profile = data.get('profile', current)
         if profile not in config:
             raise ApiError(f'Unknown profile: {profile}. Profiles: {", ".join(config)}')
         page = data.get('page', next(iter(config[profile]['pages'])))
@@ -279,15 +282,64 @@ class ControlServer:
             raise ApiError(f'seconds must be a whole number from {NOTIFY_SECONDS[0]} to {NOTIFY_SECONDS[1]}')
         self.daemon.submit(('notify', text.strip(), level, seconds))
 
+    # --- Wi-Fi (docs/WIFI.md): owner only, plugins never get these routes ----------------------------------------------
+    def _wifi(self, call, *args):
+        try:
+            return call(*args)
+        except (OSError, ValueError) as exc:
+            raise ApiError(str(exc)) from None
+
+    def wifi(self, data):
+        return self._wifi(self.daemon.wifi_status)
+
+    def wifi_pair(self, data):
+        ssid, password, name = data.get('ssid'), data.get('password', ''), data.get('name')
+        if not isinstance(ssid, str) or not 0 < len(ssid) <= 32 or not ssid.isprintable():
+            raise ApiError('ssid must be the network name, 1 to 32 characters')
+        if not isinstance(password, str) or len(password) > 64 or (password and len(password) < 8):
+            raise ApiError('password must be empty (an open network) or 8 to 64 characters')
+        if name is not None and (not isinstance(name, str) or not 0 < len(name.strip()) <= 24 or not name.isprintable()):
+            raise ApiError('name must be 1 to 24 printable characters')
+        return self._wifi(self.daemon.wifi_pair, ssid, password, name.strip() if name else None)
+
+    def wifi_forget(self, data):
+        device = data.get('id')
+        if device is not None and not (isinstance(device, str) and len(device) == 16
+                                       and all(c in '0123456789abcdef' for c in device)):
+            raise ApiError('id must be a device id from the panel\'s list (16 hex digits)')
+        return self._wifi(self.daemon.wifi_forget, device)
+
+    def wifi_clear(self, data):
+        return self._wifi(self.daemon.wifi_clear)
+
+    def wifi_address(self, data):
+        address = data.get('address', '')
+        if not isinstance(address, str) or len(address) > 100 or any(c.isspace() or not c.isprintable() for c in address):
+            raise ApiError('address must be an IP address or a host name')
+        self.daemon.link_settings().set_manual(address)
+        return self._wifi(self.daemon.wifi_status)
+
+    def wifi_server(self, data):
+        name = data.get('name', 'Zima server')
+        if not isinstance(name, str) or not 0 < len(name.strip()) <= 24 or not name.isprintable():
+            raise ApiError('name must be 1 to 24 printable characters')
+        return self._wifi(self.daemon.wifi_add_server, name.strip())
+
     def snapshot(self):
         daemon = self.daemon
-        return {'profile': daemon.profile, 'page': daemon.page, 'connected': daemon.panel is not None
-                and not daemon.connection_failed.is_set(), 'dimmed': daemon.dimmed, 'locked': daemon.locked,
-                'variables': dict(daemon.custom_vars), 'agents': dict(daemon.agents),
-                'profile_locked': daemon.profile_locked is True, 'grid': str(_grid_of(daemon)),
-                'profiles': {name: list(profile.get('pages', {})) for name, profile in daemon.config.get('profiles', {}).items()},
-                'queue': {'pending': daemon.jobs.qsize(), 'capacity': daemon.jobs.maxsize,
-                          'dropped': daemon.dropped_jobs, 'slow_running': len(daemon.slow_running)}}
+        # Under the daemon's locks: the worker changes these dicts while a request reads them (a dict that changes size
+        # while it is copied raises), and one snapshot must not mix two pages. Actions that wait let go of state_lock.
+        with daemon.state_lock:
+            result = {'profile': daemon.profile, 'page': daemon.page, 'connected': daemon.panel is not None
+                      and not daemon.connection_failed.is_set(), 'dimmed': daemon.dimmed, 'locked': daemon.locked,
+                      'variables': dict(daemon.custom_vars), 'agents': dict(daemon.agents),
+                      'profile_locked': daemon.profile_locked is True, 'grid': str(_grid_of(daemon)),
+                      'profiles': {name: list(profile.get('pages', {})) for name, profile in daemon.config.get('profiles', {}).items()}}
+        with daemon.slow_lock:
+            slow = len(daemon.slow_running)
+        result['queue'] = {'pending': daemon.jobs.qsize(), 'capacity': daemon.jobs.maxsize,
+                           'dropped': daemon.dropped_jobs, 'slow_running': slow}
+        return result
 
     # --- HTTP plumbing ---------------------------------------------------------------
     def make_handler(self):

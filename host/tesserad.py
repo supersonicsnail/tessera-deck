@@ -54,6 +54,7 @@ from config_check import BETA_STEP, _check_display, in_quiet_hours, validate_con
 from daemon_display import DisplayMixin
 from daemon_presses import DOUBLE_PRESS_SECONDS, PressMixin  # noqa: F401
 from daemon_ticks import BackgroundMixin
+from daemon_wifi import WifiMixin
 from panel_serial import (OFFLINE_LAYOUT_BYTES, SUPPORTED_PROTOCOLS, DeviceRejected, GridChanged,  # noqa: F401
                           PanelSerial, layout_bytes, restart_report, serial)
 
@@ -174,7 +175,7 @@ def port_trouble(port, exc):
     return f'{port}: {exc}'
 
 
-class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
+class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
     def __init__(self, args, panel_factory=PanelSerial):
         self.args = args
         self.config = self.load_profiles(args.profiles)
@@ -223,6 +224,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
         self.panel = None
         self.connection_failed = threading.Event()
         self.link_lock = threading.Lock()  # take_link and fail_link: which panel is connected, and whether it failed
+        self.runtime_lock = threading.Lock()  # publish_runtime runs on the main, reader and worker threads: one file
         self.passed_over = {}  # port -> [its USB serial number, why it is not the panel, silent answers so far]
         self.folder_stack = []
         self.button_states = {}
@@ -323,16 +325,17 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
                  'plugins': self.plugins.status(self.config.get('plugins')) if self.plugins else [],
                  'last_action': self.last_action}
         body = json.dumps(dict(state, updated=0), ensure_ascii=False)
-        # Nothing changed: write it anyway before readers call it stale (5 s), not every 1.5 s.
-        if not force and body == getattr(self, 'runtime_body', None) and now - self.runtime_written < 3:
-            return
-        temporary = self.runtime_path.with_suffix('.tmp')
-        try:
-            temporary.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
-            os.replace(temporary, self.runtime_path)
-            self.runtime_written, self.runtime_body = now, body
-        except OSError:
-            pass
+        with self.runtime_lock:  # two threads writing the one .tmp file at once could publish a mix of both
+            # Nothing changed: write it anyway before readers call it stale (5 s), not every 1.5 s.
+            if not force and body == getattr(self, 'runtime_body', None) and now - self.runtime_written < 3:
+                return
+            temporary = self.runtime_path.with_suffix('.tmp')
+            try:
+                temporary.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
+                os.replace(temporary, self.runtime_path)
+                self.runtime_written, self.runtime_body = now, body
+            except OSError:
+                pass
 
     def variables(self):
         return dict(time=widgets.clock_text(datetime.now(), self.clock_format() == '12h'), date=time.strftime('%d.%m'),
@@ -858,6 +861,8 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
         try:
             while not self.stop.is_set() and panel is self.panel:
                 for line in panel.read_lines():
+                    if self.note_answer(panel, line):  # AD_WIFI_* and AD_LINK_*: for wifi_ask
+                        continue
                     if line.startswith('AD_CFG_END '):
                         panel.cfg_reply = line
                         panel.cfg_done.set()
@@ -1137,7 +1142,8 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
             self.note_grid(grid if isinstance(grid, key_grid.Grid) else key_grid.DEFAULT)
             self.note_panel_restart(previous_boot)
             self.cockpit_sent = {}
-            remember_port(port, self.device_state_path)
+            if not str(port).startswith('wifi:'):  # a USB port; the Wi-Fi address is kept in link.local.json
+                remember_port(port, self.device_state_path)
             self.drop_queued_presses()
             self.connection_failed.clear()
 
@@ -1177,6 +1183,18 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
                 self.forget_unplugged(_installed_ports())
 
     def open_panel(self):
+        """USB first, when a panel is plugged in; otherwise the panel over Wi-Fi, if this computer is paired with it."""
+        try:
+            return self.open_usb()
+        except OSError as usb:
+            if pinned_port(self.device_state_path.parent) or self.args.port or not self.link_settings().paired():
+                raise
+            try:
+                return self.open_wifi()
+            except OSError as wifi:
+                raise OSError(f'{usb}; {wifi}') from wifi
+
+    def open_usb(self):
         """Open the first candidate port that completes the identity and protocol handshake."""
         failures = []
         # the user named the panel's port: no other device is opened, and the panel is not followed to another port
@@ -1233,10 +1251,11 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
                     except (ValueError, OSError, AttributeError):
                         pass
                 if (self.panel is None or self.connection_failed.is_set()) and time.monotonic() >= retry_at:
-                    if self.panel:
+                    with self.state_lock:  # the worker and the control API read self.panel under this lock
+                        old, self.panel = self.panel, None
+                    if old:
                         with contextlib.suppress(OSError):  # a port that is gone can fail to close
-                            self.panel.close()
-                    self.panel = None
+                            old.close()
                     try:
                         self.take_link(*self.open_panel())
                         self.attach_t3()
@@ -1255,7 +1274,8 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
                             self.panel.send_line('AD_SCREEN deck')  # a restarted host may find the ambient clock showing
                         self.publish_runtime(True, force=True)
                         missed = self.reconnect.recovered()
-                        self.log(f'USB ready on {self.port}' + (f' after {missed} failed attempts' if missed > 1 else ''))
+                        self.log(f'{"Wi-Fi" if self.on_wifi_link() else "USB"} ready on {self.port}'
+                                 + (f' after {missed} failed attempts' if missed > 1 else ''))
                     except Exception as exc:  # whatever went wrong, try again: an error here used to end the host
                         reason = str(exc) if isinstance(exc, (OSError, ValueError)) else f'{type(exc).__name__}: {exc}'
                         wait, show = self.reconnect.failed(reason)
@@ -1271,11 +1291,16 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin):
                     self.fire_trigger({'type': 'startup'})
                     startup_fired = True
                 now = time.monotonic()
-                for tick, arguments in ((self.agent_tick, (now,)), (self.stats_tick, (now,)), (self.ambient_tick, (now,)),
-                                        (self.plugin_tick, (now,)), (self.cockpit_tick, (now,)), (self.live_tick, ()), (self.brightness_tick, ()), (self.focus_tick, ()),
-                                        (self.port_tick, ()), (self.reload_profiles, ())):
+                # Ticks that change what the worker also changes (profile, ambient screen, rail, panel) run under
+                # state_lock; their slow parts (sound sessions) let go of it. The others only read or keep their own.
+                for tick, arguments, locked in ((self.agent_tick, (now,), False), (self.stats_tick, (now,), False),
+                                                (self.ambient_tick, (now,), True), (self.plugin_tick, (now,), False),
+                                                (self.cockpit_tick, (now,), True), (self.live_tick, (), False),
+                                                (self.brightness_tick, (), True), (self.focus_tick, (), True),
+                                                (self.port_tick, (), False), (self.reload_profiles, (), False)):
                     try:
-                        tick(*arguments)
+                        with self.state_lock if locked else contextlib.nullcontext():
+                            tick(*arguments)
                     except Exception as exc:
                         self.log(f'Background task failed: {exc!r}')
                 command_path = Path(__file__).with_name('deck-command.local.json')

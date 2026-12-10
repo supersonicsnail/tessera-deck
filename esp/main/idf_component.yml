@@ -5,3 +5,7 @@ dependencies:
     version: 9.6.*
     public: true
   espressif/esp_lvgl_port: "^2.9.0"
+  # Wi-Fi through the ESP32-C5 over SDIO (docs/WIFI.md). Off until a network is stored.
+  espressif/esp_wifi_remote: "^1.6.5"
+  espressif/esp_hosted: ">=3.0.10"
+  espressif/mdns: "^1.8.2"

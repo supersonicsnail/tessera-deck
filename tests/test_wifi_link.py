@@ -1,0 +1,319 @@
+"""The Wi-Fi link (docs/WIFI.md): the Noise handshake, the encrypted port, pairing, roles and routing.
+
+The first tests run everywhere (Windows too). The VirtualPanelWifi tests run the real firmware on this PC
+(tests/sim) and connect to it over TCP exactly as the laptop connects to the board.
+"""
+import json
+from pathlib import Path
+import socket
+import struct
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / 'host'))
+import noise_link  # noqa: E402
+import panel_link  # noqa: E402
+
+PSK = bytes(range(32))
+PROLOGUE = b'tessera-link 1ABCDEFGH'
+E_HOST = bytes(0x40 + i for i in range(32))
+# Made by esp/main/link/noise.c (Monocypher) with the same inputs and the panel's ephemeral key 0x80..0x9f. The C and
+# the Python side (the `cryptography` package, RFC 8439) must agree byte for byte.
+C_MESSAGE1 = '79a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51aa06ff729d5940d4bf5a028b5377ee7cb'
+C_MESSAGE2 = '493e82fc74464a59268817623d2053c5eb8e2cc4a988b4fee179ec6b010d531da1b3a7552f6b328339177087cb7203cb'
+C_HELLO = 'f9436dcc1ff31542e4250727c386324577af0fff1c'  # "hello", the host's first transport message
+
+
+class Responder:
+    """The panel's half, for tests without the firmware: the same steps as noise_respond in noise.c."""
+
+    def __init__(self, psk, prologue, ephemeral=None):
+        from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+        self.state = noise_link.Initiator.__new__(noise_link.Initiator)
+        self.state.h = noise_link.PROTOCOL_NAME.ljust(64, b'\0')
+        self.state.ck, self.state.k, self.state.n = self.state.h, None, 0
+        self.state._mix_hash(prologue)
+        self.state._mix_key_and_hash(psk)
+        self.e = X25519PrivateKey.from_private_bytes(ephemeral) if ephemeral else X25519PrivateKey.generate()
+
+    def respond(self, message1):
+        from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+        from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        s = self.state
+        remote, tag = message1[:32], message1[32:]
+        s._mix_hash(remote)
+        s._mix_key(remote)
+        ChaCha20Poly1305(s.k).decrypt(noise_link._nonce(s.n), tag, s.h)  # raises on a wrong key
+        s.n += 1
+        s._mix_hash(tag)
+        public = self.e.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+        s._mix_hash(public)
+        s._mix_key(public)
+        s._mix_key(self.e.exchange(X25519PublicKey.from_public_bytes(remote)))
+        tag2 = ChaCha20Poly1305(s.k).encrypt(noise_link._nonce(s.n), b'', s.h)
+        s._mix_hash(tag2)
+        first, second = noise_link._hkdf(s.ck, b'', 2)
+        return public + tag2, noise_link.CipherState(second[:32]), noise_link.CipherState(first[:32])
+
+
+class HandshakeTests(unittest.TestCase):
+    def test_python_matches_the_firmware_byte_for_byte(self):
+        initiator = noise_link.Initiator(PSK, PROLOGUE, E_HOST)
+        self.assertEqual(initiator.message1().hex(), C_MESSAGE1)
+        send, _ = initiator.finish(bytes.fromhex(C_MESSAGE2))
+        self.assertEqual(send.encrypt(b'hello').hex(), C_HELLO)
+
+    def test_both_halves_agree_and_a_wrong_key_fails(self):
+        initiator = noise_link.Initiator(PSK, PROLOGUE)
+        message2, panel_send, panel_recv = Responder(PSK, PROLOGUE).respond(initiator.message1())
+        send, recv = initiator.finish(message2)
+        self.assertEqual(panel_recv.decrypt(send.encrypt(b'AD_PING\n')), b'AD_PING\n')
+        self.assertEqual(recv.decrypt(panel_send.encrypt(b'{"type":"info"}\n')), b'{"type":"info"}\n')
+        with self.assertRaises(Exception):
+            Responder(bytes(32), PROLOGUE).respond(noise_link.Initiator(PSK, PROLOGUE).message1())
+
+    def test_a_replayed_or_changed_message_is_refused(self):
+        initiator = noise_link.Initiator(PSK, PROLOGUE)
+        message2, _, panel_recv = Responder(PSK, PROLOGUE).respond(initiator.message1())
+        send, _ = initiator.finish(message2)
+        sealed = send.encrypt(b'AD_PING\n')
+        panel_recv.decrypt(sealed)
+        with self.assertRaises(noise_link.NoiseError):
+            panel_recv.decrypt(sealed)  # the nonce moved on
+        with self.assertRaises(noise_link.NoiseError):
+            panel_recv.decrypt(bytes([sealed[0] ^ 1]) + sealed[1:])
+
+
+class FakePanel:
+    """A TCP server that speaks the link's hello, handshake and framing, and echoes `{"type":"info"}` to get_info."""
+
+    def __init__(self, device_id, key):
+        self.device_id, self.key = device_id, key
+        self.server = socket.socket()
+        self.server.bind(('127.0.0.1', 0))
+        self.server.listen(2)
+        self.port = self.server.getsockname()[1]
+        self.received = []
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            try:
+                conn, _ = self.server.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.session, args=(conn,), daemon=True).start()
+
+    def session(self, conn):
+        def exact(count):
+            data = b''
+            while len(data) < count:
+                chunk = conn.recv(count - len(data))
+                if not chunk:
+                    raise ConnectionError
+                data += chunk
+            return data
+        try:
+            hello = exact(14)
+            if hello[:4] != b'TSL1' or hello[4:12] != self.device_id:
+                return
+            message1 = exact(struct.unpack('>H', hello[12:])[0])
+            message2, send, recv = Responder(self.key, b'tessera-link 1' + self.device_id).respond(message1)
+            conn.sendall(struct.pack('>H', len(message2)) + message2)
+            buffer = b''
+            while True:
+                plain = recv.decrypt(exact(struct.unpack('>H', exact(2))[0]))
+                buffer += plain
+                while b'\n' in buffer:
+                    line, _, buffer = buffer.partition(b'\n')
+                    self.received.append(line.decode())
+                    if line == b'{"cmd":"get_info"}':
+                        info = {'type': 'info', 'boardId': 'tessera-p4-ws10', 'protocol': 6, 'cols': 7, 'rows': 4,
+                                'grids': [[7, 4]], 'bootId': 1}
+                        sealed = send.encrypt(json.dumps(info).encode() + b'\n')
+                        conn.sendall(struct.pack('>H', len(sealed)) + sealed)
+        except Exception:  # noqa: BLE001 - a wrong key or a closed connection ends the session
+            pass
+        finally:
+            conn.close()
+
+    def close(self):
+        self.server.close()
+
+
+class PanelLinkTests(unittest.TestCase):
+    def setUp(self):
+        self.device_id, self.key = noise_link.new_device_id(), noise_link.new_key()
+        self.fake = FakePanel(self.device_id, self.key)
+        self.addCleanup(self.fake.close)
+
+    def test_the_link_identifies_the_panel_like_usb(self):
+        panel = panel_link.PanelLink('127.0.0.1', print, self.device_id, self.key, port=self.fake.port)
+        self.addCleanup(panel.close)
+        self.assertEqual(panel.info['protocol'], 6)
+        self.assertEqual(str(panel.grid), '7x4')
+        panel.send_line('AD_PING')
+        deadline = time.monotonic() + 3
+        while 'AD_PING' not in self.fake.received and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertIn('AD_PING', self.fake.received)
+
+    def test_a_wrong_key_says_to_pair_again(self):
+        with self.assertRaises(ConnectionRefusedError) as caught:
+            panel_link.PanelLink('127.0.0.1', print, self.device_id, bytes(32), port=self.fake.port)
+        self.assertIn('pair it again', str(caught.exception))
+
+    def test_settings_keep_the_key_sealed_and_try_the_last_address_first(self):
+        with tempfile.TemporaryDirectory() as folder:
+            settings = panel_link.LinkSettings(Path(folder))
+            with patch.object(panel_link.secrets_store, 'protect', side_effect=lambda text: f'$(sealed:{text[::-1]})'), \
+                    patch.object(panel_link.secrets_store, 'unprotect', side_effect=lambda text: text[9:-1][::-1]):
+                device_id, key = settings.new_pairing()
+                self.assertNotIn(key.hex(), (Path(folder) / panel_link.FILE_NAME).read_text())
+                self.assertEqual(settings.credentials(), (device_id, key))
+                settings.remember('192.168.1.40')
+                settings.set_manual('10.0.0.9')
+                with patch.object(panel_link, 'mdns_lookup', return_value='192.168.1.41'):
+                    self.assertEqual(settings.addresses(), ['192.168.1.40', '192.168.1.41', '10.0.0.9'])
+                settings.forget()
+                self.assertIsNone(settings.credentials())
+
+    def test_an_mdns_answer_is_read(self):
+        labels = b'\x07tessera\x05local\x00'
+        answer = struct.pack('>HHHHHH', 0, 0x8400, 0, 1, 0, 0) + labels + struct.pack('>HHIH', 1, 0x8001, 120, 4)
+        self.assertEqual(panel_link._answer_address(answer + bytes([192, 168, 1, 40]), labels), '192.168.1.40')
+        self.assertIsNone(panel_link._answer_address(answer[:20], labels))
+
+
+if sys.platform == 'linux':
+    import virtual_panel as vp
+    EXE = vp.find_exe()
+else:
+    vp = EXE = None
+
+
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        return probe.getsockname()[1]
+
+
+@unittest.skipUnless(EXE, 'build/sim/virtual_panel is missing (run `.local/devenv/dev sim-build`)')
+class VirtualPanelWifi(unittest.TestCase):
+    """The firmware's own link code, reached over TCP after pairing over the USB line."""
+
+    def setUp(self):
+        from test_virtual_panel import Link
+        self.port = free_port()
+        self.panel = vp.VirtualPanel(env={'SIM_LINK_PORT': str(self.port)})
+        self.panel.start()
+        self.panel.wait_booted(20)
+        self.usb = Link(self.panel)
+        self.addCleanup(self.finish)
+
+    def finish(self):
+        self.usb.close()
+        self.panel.cleanup()
+
+    def pair(self, role='pc', name='Laptop'):
+        device_id, key = noise_link.new_device_id(), noise_link.new_key()
+        self.assertEqual(self.usb.request('AD_WIFI_SET {"ssid":"Home","password":"secret-pass"}', 'AD_WIFI_SET'),
+                         'AD_WIFI_SET OK')
+        line = json.dumps({'id': device_id.hex(), 'name': name, 'role': role, 'key': key.hex()})
+        self.assertEqual(self.usb.request('AD_LINK_PAIR ' + line, 'AD_LINK_PAIR'), 'AD_LINK_PAIR OK')
+        return device_id, key
+
+    def connect(self, device_id, key):
+        deadline = time.monotonic() + 5
+        while True:  # the server starts listening once Wi-Fi is "connected"
+            try:
+                panel = panel_link.PanelLink('127.0.0.1', print, device_id, key, port=self.port)
+                self.addCleanup(panel.close)
+                return panel
+            except ConnectionRefusedError:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.1)
+
+    def answer(self, panel, line, prefix, seconds=5):
+        panel.send_line(line)
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            for got in panel.read_lines():
+                if got.startswith(prefix):
+                    return got
+        raise TimeoutError(f'no answer to {line!r}')
+
+    def test_pair_over_usb_then_talk_over_wifi(self):
+        device_id, key = self.pair()
+        status = json.loads(self.usb.request('AD_WIFI_STATUS', '{"type":"wifi"'))
+        self.assertEqual((status['state'], status['ssid']), ('connected', 'Home'))
+        self.assertNotIn('secret-pass', json.dumps(status))
+        panel = self.connect(device_id, key)
+        self.assertEqual(panel.info['protocol'], 6)
+        self.assertEqual(panel.info['wifi']['state'], 'connected')
+        self.assertEqual(panel.info['devices'], 1)
+        listed = json.loads(self.answer(panel, 'AD_LINK_LIST', '{"type":"devices"'))
+        self.assertEqual(listed['devices'], [{'id': device_id.hex(), 'name': 'Laptop', 'role': 'pc', 'online': True}])
+        self.assertNotIn(key.hex(), json.dumps(listed))
+        # a layout over Wi-Fi: the same lines as over USB
+        payload = json.dumps({'grid': [7, 4], 'buttons': [{'id': 0, 'label': 'Wi-Fi'}]}, separators=(',', ':'))
+        panel.send_line('AD_CFG_BEGIN')
+        panel.send_line('AD_CFG_DATA ' + payload)
+        self.assertTrue(self.answer(panel, 'AD_CFG_END', 'AD_CFG_END').startswith('AD_CFG_END OK'))
+
+    def test_an_unknown_device_or_wrong_key_gets_no_session(self):
+        device_id, key = self.pair()
+        self.connect(device_id, key).close()
+        with self.assertRaises(ConnectionRefusedError):
+            panel_link.PanelLink('127.0.0.1', print, device_id, bytes(32), port=self.port)
+        with self.assertRaises(ConnectionRefusedError):
+            panel_link.PanelLink('127.0.0.1', print, noise_link.new_device_id(), key, port=self.port)
+
+    def test_a_server_device_may_only_drive_the_t3_screen(self):
+        device_id, key = self.pair(role='server', name='Zima')
+        server = self.connect(device_id, key)
+        self.assertEqual(self.answer(server, 'AD_CFG_BEGIN', 'AD_CFG_BEGIN'), 'AD_CFG_BEGIN DENIED')
+        self.assertEqual(self.answer(server, 'AD_WIFI_CLEAR', 'AD_WIFI_CLEAR'), 'AD_WIFI_CLEAR DENIED')
+        self.assertTrue(self.answer(server, 'AD_T3 {"t3":[]}', 'AD_T3 ').startswith('AD_T3 '))
+        self.assertNotIn('DENIED', self.answer(server, 'AD_T3 {"t3":[]}', 'AD_T3 '))
+
+    def test_forgetting_a_device_ends_its_session(self):
+        device_id, key = self.pair()
+        panel = self.connect(device_id, key)
+        self.assertEqual(self.usb.request(f'AD_LINK_FORGET {device_id.hex()}', 'AD_LINK_FORGET'), 'AD_LINK_FORGET OK')
+        with self.assertRaises(OSError):
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                panel.send_line('AD_PING')
+                panel.read_lines()
+                time.sleep(0.05)
+        with self.assertRaises(ConnectionRefusedError):
+            panel_link.PanelLink('127.0.0.1', print, device_id, key, port=self.port)
+
+    def test_key_presses_go_to_wifi_once_usb_is_quiet(self):
+        device_id, key = self.pair()
+        panel = self.connect(device_id, key)
+        payload = json.dumps({'grid': [7, 4], 'buttons': [{'id': 0, 'label': 'Go'}]}, separators=(',', ':'))
+        panel.send_line('AD_CFG_BEGIN')
+        panel.send_line('AD_CFG_DATA ' + payload)
+        self.answer(panel, 'AD_CFG_END', 'AD_CFG_END')
+        time.sleep(6.5)  # the USB line has been quiet for longer than HOST_LINK_IDLE_US
+        for _ in range(3):
+            panel.send_line('{"cmd":"get_info","heartbeat":true}')
+            time.sleep(0.3)
+        self.assertEqual(json.loads(self.answer(panel, '{"cmd":"get_info"}', '{"type":"info"'))['link'], 'wifi')
+        self.panel.tap_text('Go')
+        event = json.loads(self.answer(panel, 'AD_PING', '{"type":"deck_event"'))
+        self.assertEqual(event['button'], 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import socket
 import sys
+import threading
 import tempfile
 import time
 import unittest
@@ -22,6 +23,7 @@ class ControlApiTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.daemon = Mock()
+        self.daemon.state_lock, self.daemon.slow_lock = threading.RLock(), threading.Lock()  # real locks: the API takes them
         self.daemon.config = {'profiles': {}}
         self.daemon.events = plugins.EventLog()
         self.daemon.jobs.qsize.return_value = 0
@@ -35,6 +37,23 @@ class ControlApiTests(unittest.TestCase):
         self.api.start()  # binds port 0: a free port
         self.addCleanup(self.api.stop)
         self.port = self.api.server.server_port
+
+    def test_a_snapshot_waits_for_the_worker_to_finish_its_change(self):
+        held, done = threading.Event(), threading.Event()
+        release = threading.Event()
+
+        def worker():
+            with self.daemon.state_lock:
+                held.set()
+                release.wait(5)
+
+        threading.Thread(target=worker, daemon=True).start()
+        held.wait(5)
+        reader = threading.Thread(target=lambda: (self.api.snapshot(), done.set()), daemon=True)
+        reader.start()
+        self.assertFalse(done.wait(0.2))  # blocked while the worker holds the state
+        release.set()
+        self.assertTrue(done.wait(5))
 
     def test_a_route_that_fails_unexpectedly_answers_and_leaves_a_line_in_the_log(self):
         self.api.routes['page'] = Mock(side_effect=KeyError('pages'))

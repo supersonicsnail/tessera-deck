@@ -130,6 +130,23 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(json.loads(sent[0].split(' ', 1)[1]), {'t3': [], 'e': 'Sign in to T3 Code', 'auth': 1})
         time.sleep(t3_service.TICK_SECONDS * 1.5)
         self.assertEqual(len(sent), 1)  # told once, not on every tick
+    def test_attach_leaves_the_link_to_the_t3_thread(self):
+        # attach runs on the reader thread: it must not touch the link while the T3 thread is in a tick with it
+        link = type('Link', (), {})()
+        link.last_line, link.opened, link.listed_at, link.problem = 'old', 'a1', 5.0, 'x'
+        self.service.link = link
+        self.service.attach(lambda line: None)
+        self.assertEqual((link.last_line, link.opened, link.listed_at, link.problem), ('old', 'a1', 5.0, 'x'))
+        self.assertTrue(self.service.fresh_panel.is_set())
+        ticked = []
+        link.tick = lambda: ticked.append((link.last_line, link.opened, link.listed_at, link.problem))
+        self.service.start()
+        deadline = time.time() + 5
+        while time.time() < deadline and not ticked:
+            time.sleep(0.02)
+        self.assertEqual(ticked[0], ('', '', 0.0, ''))  # reset on the T3 thread, before its next tick
+        self.assertFalse(self.service.fresh_panel.is_set())
+
 
 if __name__ == '__main__':
     unittest.main()

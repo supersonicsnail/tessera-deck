@@ -124,6 +124,7 @@ class ScopeTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.daemon = Mock()
+        self.daemon.state_lock, self.daemon.slow_lock = threading.RLock(), threading.Lock()  # real locks: the API takes them
         self.daemon.config = {'profiles': {}}
         self.daemon.events = plugins.EventLog()
         self.daemon.jobs.qsize.return_value = 0
@@ -470,6 +471,7 @@ class EndToEndTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         daemon = Mock()
+        daemon.state_lock, daemon.slow_lock = threading.RLock(), threading.Lock()  # real locks: the API takes them
         daemon.config = {'profiles': {}}
         daemon.events = plugins.EventLog()
         daemon.jobs.qsize.return_value = 0

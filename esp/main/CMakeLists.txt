@@ -5,6 +5,14 @@ idf_component_register(
         "deck_model.c"
         "deck_images.cpp"
         "frame_bench.cpp"
+        "link_commands.c"
+        "wifi_service.c"
+        "link/host_link.c"
+        "link/link_server.c"
+        "link/link_store.c"
+        "link/noise.c"
+        "link/monocypher.c"
+        "link/monocypher-ed25519.c"
         "ui/ui.cpp"
         "ui/fonts/deck_lucide_60.c"
         "ui/fonts/fq_dejavu_16.c"
@@ -38,4 +46,8 @@ idf_component_register(
         app_update
         spiffs
         esp_driver_uart
+        esp_wifi
+        esp_netif
+        esp_event
+        lwip
 )

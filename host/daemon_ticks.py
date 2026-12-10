@@ -223,7 +223,11 @@ class BackgroundMixin:
         if getattr(self, 'panel_view', None) == 2 or now - getattr(self, 'mixer_at', 0.0) >= 5:
             self.mixer_at = now
             try:
-                self.cockpit_mixer = cockpit.read_mixer(choice.get('apps'), choice.get('mic', True), choice.get('remote'))
+                with self.state_lock.suspended():  # 15-45 ms: a key press must not wait behind it
+                    mixer = cockpit.read_mixer(choice.get('apps'), choice.get('mic', True), choice.get('remote'))
+                if self.panel is None:
+                    return  # the link dropped meanwhile
+                self.cockpit_mixer = mixer
                 lines['AD_MIXER'] = cockpit.mixer_payload(self.cockpit_mixer)
             except (OSError, ImportError):
                 pass  # no sound device or no audio library: the mixer screen keeps what it had
