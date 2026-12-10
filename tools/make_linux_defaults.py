@@ -95,6 +95,22 @@ CHANGES = {
     ('system', 'Power & sleep'): (None, [launch('cinnamon-settings power', 'gnome-control-center power', 'systemsettings kcm_powerdevilprofilesconfig')]),
     ('system', 'Apps'): None,
     ('audio', 'Spotify'): (None, [launch('spotify')]),
+    ('audio', 'Sound output'): None,
+    ('audio', 'Media player'): None,
+    ('audio', 'Call mute'): None,
+    ('audio', 'Game Bar'): None,
+    ('tools', 'Paint'): (None, [launch('kolourpaint', 'pinta', 'drawing')]),
+    ('tools', 'Snipping Tool'): None,
+    ('tools', 'Clock & timer'): (None, [launch('gnome-clocks', 'kclock')]),
+    ('tools', 'Remote desktop'): (None, [launch('remmina', 'krdc')]),
+    ('tools', 'Character map'): (None, [launch('gnome-characters', 'kcharselect', 'gucharmap')]),
+    ('tools', 'Disk cleanup'): None,
+    ('tools', 'Device Manager'): None,
+    ('meetings', 'Camera app'): (None, [launch('snapshot', 'cheese', 'kamoso')]),
+    ('meetings', 'Sound settings'): (None, [launch('cinnamon-settings sound', 'gnome-control-center sound', 'systemsettings kcm_pulseaudio', 'pavucontrol')]),
+    ('meetings', 'Calendar'): (None, [launch('gnome-calendar', 'merkuro-calendar', 'korganizer')]),
+    ('status', 'Task Manager'): ('System monitor', [launch('gnome-system-monitor', 'plasma-systemmonitor', 'ksysguard', 'xfce4-taskmanager')]),
+    ('status', 'Resource Monitor'): None,
 }
 
 

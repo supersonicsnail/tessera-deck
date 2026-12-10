@@ -78,10 +78,14 @@ static int rail_x(){return 104/2;}
 static int rail_y(int n){return sc(84)+n*sc(76)+(sc(76)-sc(8))/2;}
 static int logo_y(){return sc(14)+sc(54)/2;}
 static int agent_x(){return rail_w+pad+content_w-sc(20)-sc(132)/2;}
-static int agent_y(int lane){return top+head_h+lane*sc(160)+sc(25)+sc(96)/2;}
+/* ui_init on 1280 x 800: Top 18, HeadH 58; three agent lanes share the height below the header, sc(14) apart, and a lane's
+ * buttons are centred in it. */
+static int lane_h(){return (800-18-58-18-2*sc(14))/3;}
+static int agent_y(int lane){return 18+58+lane*(lane_h()+sc(14))+lane_h()/2;}
 static int fader_x(){return rail_w+pad+fader_w/2;}
 static int fader_y(){return top+sc(64)+track_h/4;}
-static int mute_y(){return top+sc(64)+track_h+sc(20)+sc(36)+sc(80)/2;}
+/* The mixer's mute pill: sc(68) high, under the track (H - 2 Top - sc(216) high) and the name line. */
+static int mute_y(){return 18+sc(64)+(800-2*18-sc(216))+sc(20)+sc(36)+sc(68)/2;}
 /* The about card is sc(560) x sc(300), centred right of the 104 px rail; the slider runs across it at sc(224). */
 static int slider_x(){const int card=sc(560);return 104+(1280-104-card)/2+sc(40)+(card-sc(80))/2;}
 static int slider_y(){return (800-sc(300))/2+sc(224)+sc(20)/2;}
@@ -117,6 +121,9 @@ static void test_keys_layout(){
     ui_set_firmware_version("9.8.7");ui_init();updates();
     assert(visible("Main")&&visible("Chrome")&&visible("New tab")&&visible("Home")&&visible("45%"));
     assert(view_is("keys")&&strstr(status,"\"screen\":\"deck\"")&&strstr(status,"\"pc\":true"));
+    /* A page that can go back shows the Back button left of its name; a tap asks the host for the keys, as the rail does. */
+    {const int bh=sc(38),by=18+(58-bh)/2-sc(2);while(!taken().empty()){}
+     tap(104+28+sc(46)/2,by+bh/2);assert(taken()==R"({"type":"rail","i":0})"&&taken().empty());}
     capture("keys.ppm");
 }
 static void test_titles(){

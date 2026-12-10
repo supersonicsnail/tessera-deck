@@ -2861,7 +2861,7 @@
             },
             {
               "id": 8,
-              "label": "Back",
+              "label": "Page back",
               "icon": "lc:e048",
               "color": "#64B5F6",
               "actions": [
@@ -2873,7 +2873,7 @@
             },
             {
               "id": 9,
-              "label": "Forward",
+              "label": "Page fwd",
               "icon": "lc:e049",
               "color": "#64B5F6",
               "actions": [
@@ -3017,13 +3017,13 @@
             },
             {
               "id": 21,
-              "label": "Developer",
-              "icon": "lc:e093",
+              "label": "View source",
+              "icon": "lc:e206",
               "color": "#B388FF",
               "actions": [
                 {
-                  "type": "folder",
-                  "page": "developer"
+                  "type": "hotkey",
+                  "keys": "ctrl+u"
                 }
               ]
             },
@@ -3084,6 +3084,18 @@
                 {
                   "type": "hotkey",
                   "keys": "f11"
+                }
+              ]
+            },
+            {
+              "id": 27,
+              "label": "Developer",
+              "icon": "lc:e093",
+              "color": "#B388FF",
+              "actions": [
+                {
+                  "type": "folder",
+                  "page": "developer"
                 }
               ]
             }
@@ -3175,54 +3187,6 @@
             },
             {
               "id": 8,
-              "label": "Zoom in",
-              "icon": "lc:e1b6",
-              "color": "#64B5F6",
-              "actions": [
-                {
-                  "type": "hotkey",
-                  "keys": "ctrl+equals"
-                }
-              ]
-            },
-            {
-              "id": 9,
-              "label": "Zoom out",
-              "icon": "lc:e1b7",
-              "color": "#64B5F6",
-              "actions": [
-                {
-                  "type": "hotkey",
-                  "keys": "ctrl+minus"
-                }
-              ]
-            },
-            {
-              "id": 10,
-              "label": "Reset zoom",
-              "icon": "lc:e537",
-              "color": "#64B5F6",
-              "actions": [
-                {
-                  "type": "hotkey",
-                  "keys": "ctrl+0"
-                }
-              ]
-            },
-            {
-              "id": 11,
-              "label": "Full screen",
-              "icon": "lc:e112",
-              "color": "#35D07F",
-              "actions": [
-                {
-                  "type": "hotkey",
-                  "keys": "f11"
-                }
-              ]
-            },
-            {
-              "id": 12,
               "label": "Print",
               "icon": "lc:e141",
               "color": "#90A4AE",
@@ -3234,7 +3198,7 @@
               ]
             },
             {
-              "id": 13,
+              "id": 9,
               "label": "Save page",
               "icon": "lc:e14d",
               "color": "#35D07F",
@@ -3246,7 +3210,7 @@
               ]
             },
             {
-              "id": 14,
+              "id": 10,
               "label": "Bookmarks bar",
               "icon": "lc:e060",
               "color": "#FFB74D",
@@ -3258,7 +3222,7 @@
               ]
             },
             {
-              "id": 15,
+              "id": 11,
               "label": "Clear data",
               "icon": "lc:e18e",
               "color": "#FF7070",
@@ -3266,6 +3230,90 @@
                 {
                   "type": "hotkey",
                   "keys": "ctrl+shift+delete"
+                }
+              ]
+            },
+            {
+              "id": 12,
+              "label": "Network",
+              "icon": "lc:e125",
+              "color": "#64B5F6",
+              "actions": [
+                {
+                  "type": "hotkey",
+                  "keys": "ctrl+shift+p"
+                },
+                {
+                  "type": "delay",
+                  "ms": 250
+                },
+                {
+                  "type": "text",
+                  "text": "Show Network"
+                },
+                {
+                  "type": "delay",
+                  "ms": 250
+                },
+                {
+                  "type": "hotkey",
+                  "keys": "enter"
+                }
+              ]
+            },
+            {
+              "id": 13,
+              "label": "Sources",
+              "icon": "lc:e206",
+              "color": "#64B5F6",
+              "actions": [
+                {
+                  "type": "hotkey",
+                  "keys": "ctrl+shift+p"
+                },
+                {
+                  "type": "delay",
+                  "ms": 250
+                },
+                {
+                  "type": "text",
+                  "text": "Show Sources"
+                },
+                {
+                  "type": "delay",
+                  "ms": 250
+                },
+                {
+                  "type": "hotkey",
+                  "keys": "enter"
+                }
+              ]
+            },
+            {
+              "id": 14,
+              "label": "Performance",
+              "icon": "lc:e1bf",
+              "color": "#64B5F6",
+              "actions": [
+                {
+                  "type": "hotkey",
+                  "keys": "ctrl+shift+p"
+                },
+                {
+                  "type": "delay",
+                  "ms": 250
+                },
+                {
+                  "type": "text",
+                  "text": "Show Performance"
+                },
+                {
+                  "type": "delay",
+                  "ms": 250
+                },
+                {
+                  "type": "hotkey",
+                  "keys": "enter"
                 }
               ]
             },

@@ -60,7 +60,7 @@ class HostTests(HostCase):
     def test_status_page_has_full_live_dashboard(self):
         config = deck.Daemon.load_profiles(ROOT / 'host/profiles.default.json')
         status = config['profiles']['main']['pages']['status']
-        self.assertEqual(len(status), 21)
+        self.assertEqual(len(status), 23)
         labels = {item['label'] for item in status}
         for caption in ('CPU TEMP', 'CPU LOAD', 'GPU TEMP', 'GPU LOAD', 'VRAM', 'RAM', 'SENSORS', 'Back'):
             self.assertIn(caption, labels)

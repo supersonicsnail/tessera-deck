@@ -652,6 +652,18 @@
             "id": 19
           },
           {
+            "id": 21,
+            "label": "Task Manager",
+            "icon": "lc:e038",
+            "color": "#90A4AE",
+            "actions": [
+              {
+                "type": "hotkey",
+                "keys": "ctrl+shift+esc"
+              }
+            ]
+          },
+          {
             "label": "Processor",
             "icon": "lc:e0a9",
             "color": "#35D07F",
@@ -668,6 +680,18 @@
             "live": "gpu",
             "actions": [],
             "id": 24
+          },
+          {
+            "id": 26,
+            "label": "Resource Monitor",
+            "icon": "lc:e1bf",
+            "color": "#90A4AE",
+            "actions": [
+              {
+                "type": "open",
+                "target": "resmon.exe"
+              }
+            ]
           },
           {
             "label": "Back",
@@ -1226,13 +1250,13 @@
           },
           {
             "id": 14,
-            "label": "Meetings",
-            "icon": "lc:e1a4",
-            "color": "#FFB74D",
+            "label": "Sound output",
+            "icon": "lc:e0f1",
+            "color": "#4DD0E1",
             "actions": [
               {
-                "type": "folder",
-                "page": "meetings"
+                "type": "hotkey",
+                "keys": "win+ctrl+v"
               }
             ]
           },
@@ -1254,7 +1278,7 @@
             "label": "Volume",
             "icon": "lc:e1ab",
             "color": "#4DD0E1",
-            "span": 2,
+            "span": 3,
             "live": "volume",
             "actions": [],
             "id": 18
@@ -1271,7 +1295,67 @@
                 "reuse": true
               }
             ],
-            "id": 20
+            "id": 21
+          },
+          {
+            "id": 22,
+            "label": "YouTube Music",
+            "icon": "lc:e494",
+            "color": "#FF5252",
+            "actions": [
+              {
+                "type": "open",
+                "target": "https://music.youtube.com"
+              }
+            ]
+          },
+          {
+            "id": 23,
+            "label": "Media player",
+            "icon": "lc:e122",
+            "color": "#B388FF",
+            "actions": [
+              {
+                "type": "open",
+                "target": "mswindowsmusic:"
+              }
+            ]
+          },
+          {
+            "id": 24,
+            "label": "Call mute",
+            "icon": "lc:e119",
+            "color": "#FFB74D",
+            "actions": [
+              {
+                "type": "hotkey",
+                "keys": "win+alt+k"
+              }
+            ]
+          },
+          {
+            "id": 25,
+            "label": "Game Bar",
+            "icon": "lc:e0df",
+            "color": "#35D07F",
+            "actions": [
+              {
+                "type": "hotkey",
+                "keys": "win+g"
+              }
+            ]
+          },
+          {
+            "id": 26,
+            "label": "Meetings",
+            "icon": "lc:e1a4",
+            "color": "#FFB74D",
+            "actions": [
+              {
+                "type": "folder",
+                "page": "meetings"
+              }
+            ]
           },
           {
             "label": "Back",
@@ -1347,6 +1431,18 @@
             "id": 5
           },
           {
+            "id": 6,
+            "label": "Teams blur",
+            "icon": "lc:e064",
+            "color": "#64B5F6",
+            "actions": [
+              {
+                "type": "hotkey",
+                "keys": "ctrl+shift+p"
+              }
+            ]
+          },
+          {
             "id": 7,
             "label": "Teams leave",
             "icon": "lc:e138",
@@ -1419,6 +1515,18 @@
             ]
           },
           {
+            "id": 13,
+            "label": "Zoom record",
+            "icon": "lc:e345",
+            "color": "#FF5252",
+            "actions": [
+              {
+                "type": "hotkey",
+                "keys": "alt+r"
+              }
+            ]
+          },
+          {
             "id": 14,
             "label": "Zoom leave",
             "icon": "lc:e138",
@@ -1451,6 +1559,66 @@
               {
                 "type": "hotkey",
                 "keys": "ctrl+shift+d"
+              }
+            ]
+          },
+          {
+            "id": 17,
+            "label": "Discord answer",
+            "icon": "lc:e133",
+            "color": "#35D07F",
+            "actions": [
+              {
+                "type": "hotkey",
+                "keys": "ctrl+enter"
+              }
+            ]
+          },
+          {
+            "id": 18,
+            "label": "Discord decline",
+            "icon": "lc:e138",
+            "color": "#FF5252",
+            "actions": [
+              {
+                "type": "hotkey",
+                "keys": "escape"
+              }
+            ]
+          },
+          {
+            "id": 19,
+            "label": "Google Meet",
+            "icon": "lc:e1a5",
+            "color": "#35D07F",
+            "actions": [
+              {
+                "type": "open",
+                "target": "https://meet.google.com"
+              }
+            ]
+          },
+          {
+            "id": 20,
+            "label": "Camera app",
+            "icon": "lc:e064",
+            "color": "#90A4AE",
+            "actions": [
+              {
+                "type": "open",
+                "target": "microsoft.windows.camera:"
+              }
+            ]
+          },
+          {
+            "id": 21,
+            "label": "Sound settings",
+            "icon": "lc:e154",
+            "color": "#90A4AE",
+            "actions": [
+              {
+                "type": "open",
+                "target": "ms-settings:sound"
               }
             ]
           },
@@ -1495,6 +1663,18 @@
               }
             ],
             "bind": "mic_muted"
+          },
+          {
+            "id": 26,
+            "label": "Calendar",
+            "icon": "lc:e063",
+            "color": "#64B5F6",
+            "actions": [
+              {
+                "type": "open",
+                "target": "outlookcal:"
+              }
+            ]
           },
           {
             "label": "Back",
@@ -1714,6 +1894,54 @@
             "id": 17
           },
           {
+            "id": 18,
+            "label": "Paint",
+            "icon": "lc:e1dd",
+            "color": "#FF8A65",
+            "actions": [
+              {
+                "type": "open",
+                "target": "mspaint.exe"
+              }
+            ]
+          },
+          {
+            "id": 19,
+            "label": "Snipping Tool",
+            "icon": "lc:e14e",
+            "color": "#4DD0E1",
+            "actions": [
+              {
+                "type": "open",
+                "target": "snippingtool.exe"
+              }
+            ]
+          },
+          {
+            "id": 20,
+            "label": "Clock & timer",
+            "icon": "lc:e03a",
+            "color": "#FFB74D",
+            "actions": [
+              {
+                "type": "open",
+                "target": "ms-clock:"
+              }
+            ]
+          },
+          {
+            "id": 21,
+            "label": "Remote desktop",
+            "icon": "lc:e3a2",
+            "color": "#64B5F6",
+            "actions": [
+              {
+                "type": "open",
+                "target": "mstsc.exe"
+              }
+            ]
+          },
+          {
             "label": "Date",
             "icon": "lc:e063",
             "color": "#B388FF",
@@ -1721,6 +1949,42 @@
             "live": "date",
             "actions": [],
             "id": 22
+          },
+          {
+            "id": 24,
+            "label": "Character map",
+            "icon": "lc:e198",
+            "color": "#90A4AE",
+            "actions": [
+              {
+                "type": "open",
+                "target": "charmap.exe"
+              }
+            ]
+          },
+          {
+            "id": 25,
+            "label": "Disk cleanup",
+            "icon": "lc:e0ed",
+            "color": "#90A4AE",
+            "actions": [
+              {
+                "type": "open",
+                "target": "cleanmgr.exe"
+              }
+            ]
+          },
+          {
+            "id": 26,
+            "label": "Device Manager",
+            "icon": "lc:e0a9",
+            "color": "#90A4AE",
+            "actions": [
+              {
+                "type": "open",
+                "target": "devmgmt.msc"
+              }
+            ]
           },
           {
             "label": "Back",
@@ -2562,7 +2826,7 @@
             "id": 17
           },
           {
-            "id": 22,
+            "id": 18,
             "label": "Undo commit",
             "icon": "lc:e148",
             "color": "#FF7070",
@@ -2578,6 +2842,230 @@
               {
                 "type": "text",
                 "text": "Git: Undo Last Commit"
+              },
+              {
+                "type": "delay",
+                "ms": 250
+              },
+              {
+                "type": "hotkey",
+                "keys": "enter"
+              }
+            ]
+          },
+          {
+            "id": 19,
+            "label": "Amend",
+            "icon": "lc:e130",
+            "color": "#FFA868",
+            "actions": [
+              {
+                "type": "hotkey",
+                "keys": "ctrl+shift+p"
+              },
+              {
+                "type": "delay",
+                "ms": 250
+              },
+              {
+                "type": "text",
+                "text": "Git: Commit (Amend)"
+              },
+              {
+                "type": "delay",
+                "ms": 250
+              },
+              {
+                "type": "hotkey",
+                "keys": "enter"
+              }
+            ]
+          },
+          {
+            "id": 20,
+            "label": "Unstage all",
+            "icon": "lc:e2a1",
+            "color": "#FFA868",
+            "actions": [
+              {
+                "type": "hotkey",
+                "keys": "ctrl+shift+p"
+              },
+              {
+                "type": "delay",
+                "ms": 250
+              },
+              {
+                "type": "text",
+                "text": "Git: Unstage All Changes"
+              },
+              {
+                "type": "delay",
+                "ms": 250
+              },
+              {
+                "type": "hotkey",
+                "keys": "enter"
+              }
+            ]
+          },
+          {
+            "id": 21,
+            "label": "Checkout",
+            "icon": "lc:e0e3",
+            "color": "#FFA868",
+            "actions": [
+              {
+                "type": "hotkey",
+                "keys": "ctrl+shift+p"
+              },
+              {
+                "type": "delay",
+                "ms": 250
+              },
+              {
+                "type": "text",
+                "text": "Git: Checkout to..."
+              },
+              {
+                "type": "delay",
+                "ms": 250
+              },
+              {
+                "type": "hotkey",
+                "keys": "enter"
+              }
+            ]
+          },
+          {
+            "id": 22,
+            "label": "Create tag",
+            "icon": "lc:e17f",
+            "color": "#FFA868",
+            "actions": [
+              {
+                "type": "hotkey",
+                "keys": "ctrl+shift+p"
+              },
+              {
+                "type": "delay",
+                "ms": 250
+              },
+              {
+                "type": "text",
+                "text": "Git: Create Tag"
+              },
+              {
+                "type": "delay",
+                "ms": 250
+              },
+              {
+                "type": "hotkey",
+                "keys": "enter"
+              }
+            ]
+          },
+          {
+            "id": 23,
+            "label": "Rename branch",
+            "icon": "lc:e1f4",
+            "color": "#FFA868",
+            "actions": [
+              {
+                "type": "hotkey",
+                "keys": "ctrl+shift+p"
+              },
+              {
+                "type": "delay",
+                "ms": 250
+              },
+              {
+                "type": "text",
+                "text": "Git: Rename Branch..."
+              },
+              {
+                "type": "delay",
+                "ms": 250
+              },
+              {
+                "type": "hotkey",
+                "keys": "enter"
+              }
+            ]
+          },
+          {
+            "id": 24,
+            "label": "Delete branch",
+            "icon": "lc:e18e",
+            "color": "#FF7070",
+            "actions": [
+              {
+                "type": "hotkey",
+                "keys": "ctrl+shift+p"
+              },
+              {
+                "type": "delay",
+                "ms": 250
+              },
+              {
+                "type": "text",
+                "text": "Git: Delete Branch..."
+              },
+              {
+                "type": "delay",
+                "ms": 250
+              },
+              {
+                "type": "hotkey",
+                "keys": "enter"
+              }
+            ]
+          },
+          {
+            "id": 25,
+            "label": "Open changes",
+            "icon": "lc:e317",
+            "color": "#FFA868",
+            "actions": [
+              {
+                "type": "hotkey",
+                "keys": "ctrl+shift+p"
+              },
+              {
+                "type": "delay",
+                "ms": 250
+              },
+              {
+                "type": "text",
+                "text": "Git: Open Changes"
+              },
+              {
+                "type": "delay",
+                "ms": 250
+              },
+              {
+                "type": "hotkey",
+                "keys": "enter"
+              }
+            ]
+          },
+          {
+            "id": 26,
+            "label": "Git output",
+            "icon": "lc:e20a",
+            "color": "#FFA868",
+            "actions": [
+              {
+                "type": "hotkey",
+                "keys": "ctrl+shift+p"
+              },
+              {
+                "type": "delay",
+                "ms": 250
+              },
+              {
+                "type": "text",
+                "text": "Git: Show Git Output"
               },
               {
                 "type": "delay",
@@ -2835,6 +3323,18 @@
             ]
           },
           {
+            "id": 14,
+            "label": "Interrupt",
+            "icon": "lc:e083",
+            "color": "#FF7070",
+            "actions": [
+              {
+                "type": "hotkey",
+                "keys": "escape"
+              }
+            ]
+          },
+          {
             "id": 15,
             "label": "Review",
             "icon": "lc:e1ff",
@@ -2911,6 +3411,30 @@
             "id": 19
           },
           {
+            "id": 20,
+            "label": "Newline",
+            "icon": "lc:e0a1",
+            "color": "#35D07F",
+            "actions": [
+              {
+                "type": "hotkey",
+                "keys": "ctrl+j"
+              }
+            ]
+          },
+          {
+            "id": 21,
+            "label": "Paste image",
+            "icon": "lc:e1f7",
+            "color": "#35D07F",
+            "actions": [
+              {
+                "type": "hotkey",
+                "keys": "ctrl+v"
+              }
+            ]
+          },
+          {
             "label": "AI agents",
             "icon": "lc:e1bb",
             "color": "#35D07F",
@@ -2918,6 +3442,22 @@
             "live": "agents",
             "actions": [],
             "id": 22
+          },
+          {
+            "id": 25,
+            "label": "Quit",
+            "icon": "lc:e10e",
+            "color": "#FF7070",
+            "actions": [
+              {
+                "type": "text",
+                "text": "/quit"
+              },
+              {
+                "type": "hotkey",
+                "keys": "enter"
+              }
+            ]
           },
           {
             "id": 26,
@@ -3299,13 +3839,13 @@
           },
           {
             "id": 21,
-            "label": "More",
-            "icon": "lc:e0b6",
-            "color": "#64B5F6",
+            "label": "Cancel",
+            "icon": "lc:e167",
+            "color": "#FF7070",
             "actions": [
               {
-                "type": "folder",
-                "page": "more"
+                "type": "hotkey",
+                "keys": "ctrl+c"
               }
             ]
           },
@@ -3336,18 +3876,6 @@
           },
           {
             "id": 26,
-            "label": "Cancel",
-            "icon": "lc:e167",
-            "color": "#FF7070",
-            "actions": [
-              {
-                "type": "hotkey",
-                "keys": "ctrl+c"
-              }
-            ]
-          },
-          {
-            "id": 27,
             "label": "Send",
             "icon": "lc:e0a1",
             "color": "#35D07F",
@@ -3355,6 +3883,18 @@
               {
                 "type": "hotkey",
                 "keys": "enter"
+              }
+            ]
+          },
+          {
+            "id": 27,
+            "label": "More",
+            "icon": "lc:e0b6",
+            "color": "#64B5F6",
+            "actions": [
+              {
+                "type": "folder",
+                "page": "more"
               }
             ]
           }
@@ -3848,7 +4388,7 @@
           },
           {
             "id": 8,
-            "label": "Back",
+            "label": "Page back",
             "icon": "lc:e048",
             "color": "#64B5F6",
             "actions": [
@@ -3860,7 +4400,7 @@
           },
           {
             "id": 9,
-            "label": "Forward",
+            "label": "Page fwd",
             "icon": "lc:e049",
             "color": "#64B5F6",
             "actions": [
@@ -4004,13 +4544,13 @@
           },
           {
             "id": 21,
-            "label": "Developer",
-            "icon": "lc:e093",
+            "label": "View source",
+            "icon": "lc:e206",
             "color": "#B388FF",
             "actions": [
               {
-                "type": "folder",
-                "page": "developer"
+                "type": "hotkey",
+                "keys": "ctrl+u"
               }
             ]
           },
@@ -4071,6 +4611,18 @@
               {
                 "type": "hotkey",
                 "keys": "f11"
+              }
+            ]
+          },
+          {
+            "id": 27,
+            "label": "Developer",
+            "icon": "lc:e093",
+            "color": "#B388FF",
+            "actions": [
+              {
+                "type": "folder",
+                "page": "developer"
               }
             ]
           }
@@ -4162,54 +4714,6 @@
           },
           {
             "id": 8,
-            "label": "Zoom in",
-            "icon": "lc:e1b6",
-            "color": "#64B5F6",
-            "actions": [
-              {
-                "type": "hotkey",
-                "keys": "ctrl+equals"
-              }
-            ]
-          },
-          {
-            "id": 9,
-            "label": "Zoom out",
-            "icon": "lc:e1b7",
-            "color": "#64B5F6",
-            "actions": [
-              {
-                "type": "hotkey",
-                "keys": "ctrl+minus"
-              }
-            ]
-          },
-          {
-            "id": 10,
-            "label": "Reset zoom",
-            "icon": "lc:e537",
-            "color": "#64B5F6",
-            "actions": [
-              {
-                "type": "hotkey",
-                "keys": "ctrl+0"
-              }
-            ]
-          },
-          {
-            "id": 11,
-            "label": "Full screen",
-            "icon": "lc:e112",
-            "color": "#35D07F",
-            "actions": [
-              {
-                "type": "hotkey",
-                "keys": "f11"
-              }
-            ]
-          },
-          {
-            "id": 12,
             "label": "Print",
             "icon": "lc:e141",
             "color": "#90A4AE",
@@ -4221,7 +4725,7 @@
             ]
           },
           {
-            "id": 13,
+            "id": 9,
             "label": "Save page",
             "icon": "lc:e14d",
             "color": "#35D07F",
@@ -4233,7 +4737,7 @@
             ]
           },
           {
-            "id": 14,
+            "id": 10,
             "label": "Bookmarks bar",
             "icon": "lc:e060",
             "color": "#FFB74D",
@@ -4245,7 +4749,7 @@
             ]
           },
           {
-            "id": 15,
+            "id": 11,
             "label": "Clear data",
             "icon": "lc:e18e",
             "color": "#FF7070",
@@ -4253,6 +4757,90 @@
               {
                 "type": "hotkey",
                 "keys": "ctrl+shift+delete"
+              }
+            ]
+          },
+          {
+            "id": 12,
+            "label": "Network",
+            "icon": "lc:e125",
+            "color": "#64B5F6",
+            "actions": [
+              {
+                "type": "hotkey",
+                "keys": "ctrl+shift+p"
+              },
+              {
+                "type": "delay",
+                "ms": 250
+              },
+              {
+                "type": "text",
+                "text": "Show Network"
+              },
+              {
+                "type": "delay",
+                "ms": 250
+              },
+              {
+                "type": "hotkey",
+                "keys": "enter"
+              }
+            ]
+          },
+          {
+            "id": 13,
+            "label": "Sources",
+            "icon": "lc:e206",
+            "color": "#64B5F6",
+            "actions": [
+              {
+                "type": "hotkey",
+                "keys": "ctrl+shift+p"
+              },
+              {
+                "type": "delay",
+                "ms": 250
+              },
+              {
+                "type": "text",
+                "text": "Show Sources"
+              },
+              {
+                "type": "delay",
+                "ms": 250
+              },
+              {
+                "type": "hotkey",
+                "keys": "enter"
+              }
+            ]
+          },
+          {
+            "id": 14,
+            "label": "Performance",
+            "icon": "lc:e1bf",
+            "color": "#64B5F6",
+            "actions": [
+              {
+                "type": "hotkey",
+                "keys": "ctrl+shift+p"
+              },
+              {
+                "type": "delay",
+                "ms": 250
+              },
+              {
+                "type": "text",
+                "text": "Show Performance"
+              },
+              {
+                "type": "delay",
+                "ms": 250
+              },
+              {
+                "type": "hotkey",
+                "keys": "enter"
               }
             ]
           },

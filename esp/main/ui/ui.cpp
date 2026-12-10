@@ -730,7 +730,12 @@ void draw_fader(int i) {
     set_color(fader_value[i],LV_STYLE_TEXT_COLOR,fader.muted?0xFF8A8A:mix(fader.color,Text,.35f));
     set_color(fader_mute[i],LV_STYLE_BG_COLOR,fader.muted?0x3A1D24:Card);
     set_color(fader_mute[i],LV_STYLE_BORDER_COLOR,fader.muted?Red:Line);
-    if(fader_icon[i])set_color(fader_icon[i],LV_STYLE_TEXT_COLOR,fader.muted?0xFF8A8A:Muted);
+    if(fader_icon[i]) {  /* muted: the crossed-out speaker or microphone */
+        set_color(fader_icon[i],LV_STYLE_TEXT_COLOR,fader.muted?0xFF8A8A:Muted);
+        char packed[5]{};
+        if(deck_lucide_glyph(fader.mic?(fader.muted?"lc:e119":"lc:e118"):(fader.muted?"lc:e1ac":"lc:e1ab"),packed)&&strcmp(lv_label_get_text(fader_icon[i]),packed))
+            lv_label_set_text(fader_icon[i],packed);
+    }
 }
 void fader_touch(lv_event_t *event) {
     const int i=slot_of(event);
@@ -774,7 +779,9 @@ void build_faders() {
         fader_fill[i]=box(zone,(TrackW-bar)/2,0,bar,TrackH,bar/2,faders[i].color);
         fader_knob[i]=box(zone,(TrackW-knob)/2,0,knob,sc(44),sc(12),Text);
         for(auto code:{LV_EVENT_PRESSED,LV_EVENT_PRESSING,LV_EVENT_RELEASED})lv_obj_add_event_cb(zone,fader_touch,code,slot_data(i));
-        auto *name=label(card,faders[i].name,sc(4),name_y,FaderW-2*sc(4),fit(&fq_font_dejavu_20),Soft);lv_obj_set_style_text_align(name,LV_TEXT_ALIGN_CENTER,0);
+        const lv_font_t *name_font=fit(&fq_font_dejavu_20);
+        auto *name=label(card,faders[i].name,sc(4),name_y,FaderW-2*sc(4),name_font,Soft);lv_obj_set_style_text_align(name,LV_TEXT_ALIGN_CENTER,0);
+        lv_label_set_long_mode(name,LV_LABEL_LONG_DOT);lv_obj_set_height(name,lv_font_get_line_height(name_font));  /* one line, dots */
         /* Mute: a pill as wide as the strip allows, easier to hit than a disc. */
         const int pill_w=FaderW-2*sc(14);
         auto *mute=fader_mute[i]=lv_button_create(card);flat(mute,Card);
@@ -1042,12 +1049,15 @@ void update_lock() {
 }
 
 /* The keys fade while the panel is locked (a pill says how to unlock) and, less, while no PC answers. */
-lv_obj_t *lock_pill=nullptr;
+lv_obj_t *lock_pill=nullptr,*keys_veil=nullptr;
+/* Locked or without the PC, a veil in the background colour dims the keys: one rectangle blended over them, where an
+ * opacity on keys_area would draw the whole key area into a layer on every redraw. The veil takes no touches. */
 void dim_keys() {
-    if(!keys_area)return;
+    if(!keys_veil)return;
     const bool locked=lock_subject&&lv_subject_get_int(lock_subject)==1,linked=link_subject&&lv_subject_get_int(link_subject)==1;
-    const lv_opa_t opa=locked?LV_OPA_30:linked?LV_OPA_COVER:LV_OPA_60;
-    if(lv_obj_get_style_opa(keys_area,LV_PART_MAIN)!=opa)lv_obj_set_style_opa(keys_area,opa,0);
+    const lv_opa_t veil=locked?LV_OPA_70:linked?LV_OPA_TRANSP:LV_OPA_40;
+    lv_obj_set_hidden(keys_veil,veil==LV_OPA_TRANSP);
+    if(lv_obj_get_style_bg_opa(keys_veil,LV_PART_MAIN)!=veil&&veil!=LV_OPA_TRANSP)lv_obj_set_style_bg_opa(keys_veil,veil,0);
     if(lock_pill)lv_obj_set_hidden(lock_pill,!locked);
 }
 void update_link() {
@@ -1261,9 +1271,9 @@ void notice_tapped(lv_event_t *) {if(notice)lv_obj_delete_async(notice);notice=n
 void show_notice(const char *text,int level,int seconds) {
     close_notice();
     /* inset: above and below the text, so one line stays over the header and leaves the keys clear */
-    const int width=sc(760),inset=sc(14),side=sc(18),border=2,mark=sc(6),text_x=side+mark+sc(16),text_w=width-2*border-text_x-side;
+    const int width=W-Rail-2*Pad,inset=sc(14),side=sc(18),border=2,mark=sc(6),text_x=side+mark+sc(16),text_w=width-2*border-text_x-side;
     const lv_font_t *font=fit(&fq_font_dejavu_24);const int line=lv_font_get_line_height(font);
-    notice=box(lv_layer_top(),Rail+(W-Rail-width)/2,0,width,line,sc(16),Card);lv_obj_set_clickable(notice,true);
+    notice=box(lv_layer_top(),Rail+Pad,0,width,line,sc(16),Card);  /* over the whole header: back, title and chip */lv_obj_set_clickable(notice,true);
     lv_obj_set_style_border_width(notice,border,0);lv_obj_set_style_border_color(notice,lv_color_hex(Line),0);
     /* The text is the host's: set as it is, never formatted. One or two lines; a longer one ends in dots. */
     auto *words=label(notice,text,text_x,inset,text_w,font,Text);
@@ -1371,6 +1381,8 @@ extern "C" void ui_init(void) {
     /* Swipes end here (keys bubble them up); clickable so a swipe may start between keys too. */
     lv_obj_set_clickable(keys_area,true);lv_obj_set_gesture_bubble(keys_area,false);
     lv_obj_add_event_cb(keys_area,swipe,LV_EVENT_GESTURE,nullptr);
+    keys_veil=box(views[ViewKeys],Pad,Top+HeadH,ContentW,H-Top-HeadH-Top,0,Bg);lv_obj_set_clickable(keys_veil,false);
+    lv_obj_set_hidden(keys_veil,true);
     /* Agents */
     head(views[ViewAgents],"Agents",&agents_summary);
     agents_area=clear_box(views[ViewAgents],Pad,Top+HeadH,ContentW,H-Top-HeadH);
