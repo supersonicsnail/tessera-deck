@@ -589,6 +589,40 @@ return sent.slice(1).map(item => [item.profiles.Main.pages.First[0].label, item.
 ''')
         self.assertEqual(sent, [['Edited', {'brightness': 40}], ['Copy', {'brightness': 40}], ['Edited', {'brightness': 40}]])
 
+    def test_a_save_the_server_merged_keeps_the_tray_value_for_the_next_save(self):
+        found = run_editor(self, r'''
+const base = {default_profile: 'Main', profiles: {Main: {match: [], pages: {First: [{id: 1, label: 'Copy', icon: 'ok', actions: []}]}}},
+  display: {brightness: 100}, notifications: true};
+config = clone(base); savedBase = clone(base); revision = 'r1'; profile = 'Main'; page = 'First'; selected = 1;
+mutate(() => { config.profiles.Main.pages.First[0].label = 'Edited'; });
+const sent = [];
+api = async (path, data) => {
+  sent.push(clone(data.config));
+  // The server's rebase kept the tray's brightness and notifications, changed while this save was on its way.
+  return {config: {...clone(data.config), display: {brightness: 40}, notifications: false}, revision: 'r' + (sent.length + 1)};
+};
+await save();
+const after = {brightness: config.display.brightness, notifications: config.notifications};
+mutate(() => { config.profiles.Main.pages.First[0].label = 'Again'; });
+await save();
+undo();
+return {after, second: [sent[1].display, sent[1].notifications], undone: [config.display, config.notifications]};
+''')
+        self.assertEqual(found['after'], {'brightness': 40, 'notifications': False})
+        self.assertEqual(found['second'], [{'brightness': 40}, False], 'the next save must not send the old tray values back')
+        self.assertEqual(found['undone'], [{'brightness': 40}, False], 'an undo must not bring the old tray values back')
+
+    def test_a_restored_backup_is_edited_in_the_panels_grid(self):
+        found = run_editor(self, r'''
+viewGrid = [7, 4];
+const restored = {default_profile: 'Main', profiles: {Main: {match: [], pages: {First: [{id: 8, label: 'Row 2', icon: 'ok', actions: []}]}}}};
+askDialog = async () => true;
+api = async () => ({config: clone(restored), revision: 'r9'});
+await restoreBackup({name: 'backup.json', saved: 'today'});
+return {restored: config, loaded: toEditing(clone(restored))};
+''')
+        self.assertEqual(found['restored'], found['loaded'], 'a restore must convert the layout like every other load')
+
     def test_automatic_actions_keep_unfinished_steps_out(self):
         found = run_editor(self, r'''
 config = {default_profile: 'Main', profiles: {Main: {match: [], pages: {First: []}}}}; profile = 'Main'; page = 'First';

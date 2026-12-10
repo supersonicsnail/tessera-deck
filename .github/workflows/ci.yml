@@ -33,7 +33,7 @@ jobs:
           firmware=true
           if [ "${{ github.event_name }}" = pull_request ]; then
             files=$(git diff --name-only HEAD^1 HEAD)
-            grep -qE '^(esp/|tests/native/|tests/cache_bench\.py$|tools/package_firmware\.py$|vendor/|VERSION$|\.github/workflows/)' <<< "$files" || firmware=false
+            grep -qE '^(esp/|tests/native/|tests/sim/|tests/(test_)?virtual_panel\.py$|tests/hardware_smoke\.py$|tools/fw_check\.py$|tests/cache_bench\.py$|tools/package_firmware\.py$|vendor/|VERSION$|\.github/workflows/)' <<< "$files" || firmware=false
           fi
           echo "firmware=$firmware" >> "$GITHUB_OUTPUT"
 
@@ -139,6 +139,12 @@ jobs:
         run: >
           cppcheck --enable=warning,portability --inline-suppr --std=c++17 --error-exitcode=1 --quiet
           -I esp/main -I esp/main/ui esp/main/main.cpp esp/main/deck_model.c esp/main/deck_images.cpp esp/main/frame_bench.cpp esp/main/time_service.c esp/main/ui/ui.cpp
+      - name: Check the board's display and drawing sources
+        if: needs.changes.outputs.firmware == 'true'
+        run: >
+          cppcheck --enable=warning,portability --inline-suppr --std=c11 --error-exitcode=1 --quiet
+          -I esp/components/tessera_ws10 -I esp/components/tessera_ws10/include
+          esp/components/tessera_ws10/display_bench.c esp/components/tessera_ws10/frame_pipe.c esp/components/tessera_ws10/tessera_ws10.c esp/components/tessera_ws10/turned_draw.c
 
   firmware:
     name: Firmware build and native LVGL tests
@@ -156,6 +162,10 @@ jobs:
           cd esp
           idf.py -B build/idf6 build
           ls -l build/idf6/tessera.bin
+      - name: Firmware checks (sizes, partition table, sdkconfig, constants shared with the host)
+        if: needs.changes.outputs.firmware == 'true'
+        shell: bash
+        run: python3 tools/fw_check.py --build esp/build/idf6
       - name: Package firmware
         if: needs.changes.outputs.firmware == 'true'
         shell: bash
@@ -185,3 +195,32 @@ jobs:
           /tmp/bench/bin/python tests/cache_bench.py --exe build/native/cache_bench --check
           /tmp/bench/bin/python tests/cache_bench.py --exe build/native/cache_bench --grid 6x3 --check
           /tmp/bench/bin/python tests/cache_bench.py --exe build/native/cache_bench --grid 8x4 --check
+
+  virtual-panel:
+    name: Virtual panel (the firmware on Linux, under ASan and UBSan)
+    needs: changes
+    runs-on: ubuntu-latest
+    container: ${{ needs.changes.outputs.firmware == 'true' && 'espressif/idf:v6.1.1' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.changes.outputs.firmware == 'true'
+      - name: Build the virtual panel
+        if: needs.changes.outputs.firmware == 'true'
+        shell: bash
+        run: |
+          . $IDF_PATH/export.sh
+          # The firmware's sdkconfig.h and managed components (LVGL) come from a configure of esp/
+          (cd esp && idf.py -B build/idf6 reconfigure >/dev/null)
+          cmake -S tests/sim -B build/sim-asan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSIM_SANITIZE=ON
+          cmake --build build/sim-asan --parallel
+          ls -l build/sim-asan/virtual_panel
+      - name: Protocol, persistence, restarts, OTA and tearing tests
+        if: needs.changes.outputs.firmware == 'true'
+        shell: bash
+        env:
+          TESSERA_SIM_EXE: build/sim-asan/virtual_panel  # without it every test would be skipped
+        run: |
+          python3 -m venv /tmp/vp
+          /tmp/vp/bin/pip install --quiet pyserial==3.5 psutil==7.2.2 Pillow==13.0.0  # the versions in host/requirements.lock
+          /tmp/vp/bin/python -m unittest -v tests.test_virtual_panel 2>&1 | tee vp.log
+          ! grep -q "skipped 'build/sim" vp.log  # a missing panel must fail here, not pass as skipped

@@ -33,10 +33,16 @@ class RepoHygieneTests(unittest.TestCase):
 
     def test_cppcheck_covers_every_firmware_source(self):
         ci = read('.github/workflows/ci.yml')
-        sources = {p.relative_to(ROOT).as_posix() for p in (ROOT / 'esp/main').rglob('*')
+        sources = {p.relative_to(ROOT).as_posix() for folder in ('esp/main', 'esp/components') for p in (ROOT / folder).rglob('*')
                    if p.suffix in ('.c', '.cpp') and 'fonts' not in p.parts}
         self.assertTrue(sources)
         self.assertFalse({s for s in sources if s not in ci}, 'add the new firmware source to the cppcheck step')
+
+    def test_ci_runs_the_virtual_panel_and_the_firmware_checks(self):
+        ci = read('.github/workflows/ci.yml')
+        self.assertIn('tools/fw_check.py', ci)
+        self.assertIn('tests.test_virtual_panel', ci)
+        self.assertIn('-DSIM_SANITIZE=ON', ci)
 
     def test_contributing_runs_the_same_lint_as_ci(self):
         command = re.search(r'ruff check [^\n]+', read('.github/workflows/ci.yml')).group(0)

@@ -344,7 +344,7 @@ class Editor:
         elif command == 't3-finish':
             self.t3.finish_login(str(data.get('address', '')))
         elif command == 't3-cancel':
-            self.t3.pending_login = None
+            self.t3.cancel_login()
         elif command == 't3-sign-out':
             self.t3.sign_out()
         return self.t3_state()

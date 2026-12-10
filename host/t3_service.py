@@ -29,7 +29,7 @@ LOGIN_SECONDS = 600  # an approval page left open longer than this has to be sta
 class T3Service:
     def __init__(self, folder: Path, log=print, notify=None, client_factory=t3_link.McpClient):
         self.path = Path(folder) / FILE_NAME
-        self.log, self.notify, self.client_factory = log, notify or (lambda title, text: None), client_factory
+        self.log, self.notify, self.client_factory = log, notify, client_factory  # notify: None when nobody shows them
         self.jobs: queue.Queue = queue.Queue(maxsize=50)
         self.stop_event = threading.Event()
         self.lock = threading.Lock()
@@ -109,15 +109,21 @@ class T3Service:
         if not self.url():
             raise ValueError('Enter the T3 Code address first')
         address, pending = t3_link.begin_login(self.url(), redirect_uri)
-        self.pending_login = dict(pending, started=time.time())
+        with self.login_lock:
+            self.pending_login = dict(pending, started=time.time())
         return address
+
+    def cancel_login(self) -> None:
+        with self.login_lock:
+            self.pending_login = None
 
     def login_waiting(self) -> bool:
         """Whether an approval was started and can still be finished; an old one is dropped."""
-        pending = self.pending_login
-        if pending and time.time() - pending['started'] > LOGIN_SECONDS:
-            self.pending_login = None
-        return self.pending_login is not None
+        with self.login_lock:
+            pending = self.pending_login
+            if pending and time.time() - pending['started'] > LOGIN_SECONDS:
+                self.pending_login = None
+            return self.pending_login is not None
 
     def finish_login(self, redirected_to: str) -> None:
         pending = self.pending_login
@@ -193,7 +199,7 @@ class T3Service:
                           working=sum(lane.get('s') == 'r' for lane in lanes))
         waiting = {lane['id'] for lane in lanes if lane.get('s') == 'w'}
         for lane in lanes:
-            if lane['id'] in waiting - self.waiting_seen:
+            if lane['id'] in waiting - self.waiting_seen and self.notify is not None:
                 self.notify('T3: waiting for you', lane.get('n', ''))
         self.waiting_seen = waiting
 
@@ -220,8 +226,11 @@ class T3Service:
             self.thread = threading.Thread(target=self._run, name='t3', daemon=True)
             self.thread.start()
 
-    def stop(self) -> None:
+    def stop(self, wait: float = 0.0) -> None:
         self.stop_event.set()
+        thread = self.thread
+        if wait and thread is not None and thread is not threading.current_thread():
+            thread.join(wait)  # a network call in flight ends by its own timeout; the thread is a daemon either way
 
     def _run(self) -> None:
         while not self.stop_event.is_set():
@@ -258,8 +267,7 @@ class T3Service:
                         self.log(f'T3 Code: {message.get("do")}: {reason}')
                     elif message.get('do') in ('answer', 'reply', 'stop'):
                         self.log(f'T3 Code: {message["do"]} from the panel')
-                if self.send_line is not None or self.notify:
-                    link.tick()
+                link.tick()  # with no panel too: the editor's thread list and the notifications read this state
             except Exception as error:  # noqa: BLE001 - this thread must outlive any surprise from the network
                 self.log(f'T3 Code: {error!r}')
                 time.sleep(2)
