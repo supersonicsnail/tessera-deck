@@ -123,13 +123,13 @@ const kinds = {
   script:{name:'Run script',icon:'settings',field:'path',label:'Script file',placeholder:'Full path of a .py, .pyw, .ps1, .bat, .cmd, .ahk or .js file',group:'Advanced'},
   http:{name:'HTTP request',icon:'wifi',field:'url',label:'Address',placeholder:'https://…',group:'Advanced'},
   press:{name:'Trigger another key',icon:'loop',field:'id',label:'Key number',group:'Advanced'},
-  audio:{name:'Mute / unmute audio',icon:'settings',field:'target',label:'Device',group:'On the computer'},
+  audio:{name:'Mute / unmute audio',icon:'settings',symbol:'mute',field:'target',label:'Device',group:'On the computer'},
   media:{name:'Shuffle / repeat',icon:'loop',field:'op',label:'Media player option',group:'On the computer'},
   remote_media:{name:'Remote media',icon:'play',field:'op',label:'Media control of a paired device',group:'Other devices',library:false},
   counter:{name:'Counter',icon:'plus',field:'name',label:'Counter name',placeholder:'for example laps',group:'On the computer'},
-  mouse:{name:'Mouse',icon:'settings',field:'op',label:'Mouse operation',group:'On the computer'},
+  mouse:{name:'Mouse',icon:'settings',symbol:'mouse',field:'op',label:'Mouse operation',group:'On the computer'},
   screen:{name:'Switch screen',icon:'home',field:'show',label:'Show on the panel',group:'More actions'},
-  timer:{name:'Timer',icon:'pause',field:'name',label:'Timer name',placeholder:'for example tea',group:'On the computer'},
+  timer:{name:'Timer',icon:'pause',symbol:'timer',field:'name',label:'Timer name',placeholder:'for example tea',group:'On the computer'},
   set:{name:'Set variable',icon:'edit',field:'variable',label:'Variable name',group:'Advanced'},
   state:{name:'Set key state',icon:'loop',field:'button',label:'Key number',group:'Advanced'},
   home:{name:'Go home',icon:'home',field:null,label:'Go to the first page of the default profile',group:'Navigation'},
@@ -194,7 +194,7 @@ const iconGroups={
 const searchAliases={mic:['microphone'],sound:['audio','volume','speaker'],music:['headphones','audio'],screen:['monitor','display'],wifi:['network','ethernet'],light:['lamp','bulb'],email:['mail','inbox'],time:['clock','timer'],delete:['trash'],power:['plug','battery'],game:['joystick','dice'],settings:['sliders'],code:['terminal','braces'],tool:['wrench','hammer'],work:['briefcase','calendar','chart']};
 
 // Old built-in icon names (still used by bundled templates) drawn with the matching Lucide icon.
-const legacyIconNames={bolt:'zap',close:'x',edit:'pencil',help:['circle-help','circle-question-mark','help-circle'],home:'house',loop:'repeat',ok:'check',refresh:'refresh-cw',stop:'square',trash:'trash-2'};
+const legacyIconNames={app:'app-window',bolt:'zap',close:'x',edit:'pencil',help:['circle-help','circle-question-mark','help-circle'],home:'house',loop:'repeat',ok:'check',refresh:'refresh-cw',stop:'square',trash:'trash-2'};
 let packByName=null;
 function packItem(id) {
   const item=packIcons.get(id);
@@ -865,9 +865,11 @@ function addAction(key,id=null) {
 /* The steps of a key as one readable line: "1 Open program: chrome.exe → 2 Hotkey: ctrl+t". */
 function stepDetail(action) {
   const value = action.type === 'plugin' ? [action.plugin, action.command].filter(item => typeof item === 'string' && item).join(' ') : ['target', 'path', 'keys', 'text', 'url', 'command', 'name', 'page', 'profile', 'variable', 'op'].map(key => action[key]).find(item => typeof item === 'string' && item);
-  const shown = value === action.op && OP_NAMES[value] || value;  // "Play / pause", not "playpause"
+  const shown = value === action.op && OP_NAMES[value] || value === action.keys && MEDIA_KEYS[value] || value;  // "Play / pause", not "playpause"
   return shown ? `${kindName(action.type)}: ${shown.length > 28 ? shown.slice(0, 27) + '…' : shown}` : kindName(action.type);
 }
+// A hotkey that is one media key reads as what it does.
+const MEDIA_KEYS = {volumemute: 'Mute / unmute', volumedown: 'Volume down', volumeup: 'Volume up', playpause: 'Play / pause', medianext: 'Next track', mediaprev: 'Previous track', mediastop: 'Stop'};
 const OP_NAMES = {playpause: 'Play / pause', play: 'Play', pause: 'Pause', next: 'Next track', previous: 'Previous track', stop: 'Stop',
   volumeup: 'Volume up', volumedown: 'Volume down', shuffle: 'Shuffle on / off', repeat: 'Repeat', toggle: 'Start / stop', start: 'Start',
   reset: 'Reset', inc: 'Count up', dec: 'Count down', set: 'Set', minimize: 'Minimize', maximize: 'Maximize', close: 'Close',
@@ -898,6 +900,9 @@ const ACTION_SVG = {
   pause: '<rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/>',
   play: '<polygon points="6 3 20 12 6 21 6 3"/>',
   plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  mute: '<path d="M11 5 6 9H2v6h4l5 4z"/><path d="m22 9-6 6"/><path d="m16 9 6 6"/>',
+  mouse: '<rect x="5" y="2" width="14" height="20" rx="7"/><path d="M12 6v4"/>',
+  timer: '<path d="M10 2h4"/><path d="M12 14l3-3"/><circle cx="12" cy="14" r="8"/>',
   refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/>',
   wifi: '<path d="M5 13a10 10 0 0 1 14 0"/><path d="M8.5 16.5a5 5 0 0 1 7 0"/><path d="M2 8.82a15 15 0 0 1 20 0"/><line x1="12" x2="12.01" y1="20" y2="20"/>'

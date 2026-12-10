@@ -398,9 +398,12 @@ function themeSettings() {
   }), 'Apply');
   // The swatches always show the chosen theme's colors; touching one makes the theme Custom.
   const form = $('#form-dialog form'), preset = form.elements.preset, defaults = {bg: '#172329', text_color: '#E8F4EF', border: '#31444D'};
-  preset.onchange = () => { const colors = THEMES[preset.value] || (preset.value === 'default' ? defaults : null); if (colors) for (const name of Object.keys(defaults)) form.elements[name].value = colors[name].toLowerCase(); };
-  for (const name of Object.keys(defaults)) form.elements[name].oninput = () => { preset.value = 'custom'; };
-  if (current !== 'custom') preset.onchange();
+  // Your own colors are kept while you look at presets, and come back when you choose Custom again.
+  const own = {bg: theme.bg || defaults.bg, text_color: theme.text_color || defaults.text_color, border: theme.border || defaults.border};
+  const show = () => { const colors = preset.value === 'custom' ? own : THEMES[preset.value] || defaults; for (const name of Object.keys(defaults)) form.elements[name].value = colors[name].toLowerCase(); };
+  preset.addEventListener('change', show);
+  for (const name of Object.keys(defaults)) form.elements[name].addEventListener('input', () => { preset.value = 'custom'; for (const key of Object.keys(defaults)) own[key] = form.elements[key].value; });
+  show();
 }
 $('#theme-open').onclick = themeSettings;
 
@@ -549,7 +552,7 @@ async function renderPlugins() {
     const box = element('div', {class: 'plugin-row'});
     const toggle = element('label', {class: 'check-option'}, element('input', {type: 'checkbox'}), element('span', {},
       text('strong', `${plugin.name} ${plugin.version}`),
-      text('small', `${plugin.enabled ? plugin.state : 'off'} · may use: ${plugin.permissions.join(', ') || 'nothing'}`)));
+      text('small', `${plugin.enabled ? String(plugin.state || 'on').replace(/^./, c => c.toUpperCase()) : 'Off'} · Needs: ${plugin.permissions.join(', ') || 'nothing'}`)));
     const check = toggle.querySelector('input');
     check.checked = plugin.enabled;
     check.onchange = async () => {

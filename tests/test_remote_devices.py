@@ -510,7 +510,8 @@ class ValidationTests(unittest.TestCase):
             self.assertEqual((pack['group'], pack.get('also')), ('Media', ['Other devices']), pack['name'])
         icons = {pack['name']: pack['icon'] for pack in remote_packs}
         self.assertEqual((icons['Remote previous track'], icons['Remote next track']), ('lc:e15f', 'lc:e160'), 'skip-back and skip-forward')
-        self.assertEqual((icons['Remote volume +'], icons['Remote volume -']), ('plus', 'minus'), 'as the PC volume keys')
+        pc = {pack['name']: pack['icon'] for pack in catalog['packs']}
+        self.assertEqual((icons['Remote volume +'], icons['Remote volume -']), (pc['Volume up'], pc['Volume down']), 'as the PC volume keys')
         self.assertEqual([pack['actions'][0]['op'] for pack in remote_packs[3:]], ['volumeup', 'volumedown'])
         ids = {item['id']: item['name'] for item in json.loads((ROOT / 'vendor/lucide/catalog.json').read_text(encoding='utf-8'))['icons']}
         self.assertEqual((ids['lc:e15f'], ids['lc:e160']), ('skip-back', 'skip-forward'))
