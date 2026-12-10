@@ -202,7 +202,7 @@ const ICON_COLORS=[['#35D07F','Green'],['#4DD0E1','Cyan'],['#64B5F6','Blue'],['#
 /* The Look tab's Action row: the field a key needs most (Record for a hotkey, Choose program for open), else a summary that opens the steps. */
 function actionRow(first,toActions,row) {
   const all=activeActions()||[],k=first&&kinds[first.type];
-  if(all.length!==1||!['hotkey','open'].includes(first.type)||first.type==='hotkey'&&MEDIA_KEYS[first.keys])return row('Action',button(first?stepSummary(all):'No action yet · Add a step',toActions,'prop-field'));
+  if(all.length!==1||!['hotkey','open'].includes(first.type)||first.type==='hotkey'&&MEDIA_KEYS[String(first.keys).toLowerCase()])return row('Action',button(first?stepSummary(all):'No action yet · Add a step',toActions,'prop-field'));
   const main=field(k.label,first[k.field],value=>editAction(0,k.field,value),{placeholder:k.placeholder});
   const input=main.querySelector('input');main.querySelector('span').remove();input.setAttribute('aria-label',k.label);
   const extra=first.type==='hotkey'?button('⌨ Record',()=>startRecording(0,input,extra),'outline record')
@@ -415,7 +415,9 @@ function dialog(title,fields,onSave,saveLabel='Save') {
       return element('label',{class:'check-option'},input,element('span',{},text('strong',f.label),f.note?text('small',f.note):null));}
     const label=element('label',{class:'form-field'+(f.type==='color'?' color-field':'')},text('span',f.label));const input=f.options?element('select',{name:f.name}):element(f.multiline?'textarea':'input',{name:f.name,type:f.type||'text',required:f.required?'required':undefined,placeholder:f.placeholder,maxlength:f.maxLength});if(f.options)options(input,f.options,f.value||f.options[0][0]);else input.value=f.value||'';label.append(input);if(f.note)label.append(text('small',f.note,'hint'));return label;}));
   d.querySelector('form').onsubmit=event=>{event.preventDefault();const form=new FormData(event.target);const values={};for(const f of fields)values[f.name]=f.type==='checkbox'?form.has(f.name):form.get(f.name);try{onSave(values);d.close();}catch(error){$('#dialog-error').textContent=error.message;}};
-  d.showModal();setTimeout(()=>d.querySelector('input,textarea')?.focus(),30);
+  // a fade at the bottom only while more fields wait below
+  const box=$('#dialog-fields'),fade=()=>box.classList.toggle('more-below',box.scrollHeight-box.scrollTop-box.clientHeight>4);
+  box.onscroll=fade;d.showModal();requestAnimationFrame(fade);setTimeout(()=>d.querySelector('input,textarea')?.focus(),30);
 }
 /* link: the step at `index` becomes a folder to the new page, which gets a Back key; either way the editor opens the new page. */
 function newPage(link=false,index=0,suggested='',onCancel=null) {let made=false;dialog(link?'Create a subpage':'New page',[{name:'name',label:'Page name',required:true,value:suggested,maxLength:100}],values=>{

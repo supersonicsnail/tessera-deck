@@ -604,12 +604,14 @@ html body input[type=checkbox]:checked{background:var(--accent);border-color:var
 html body input[type=checkbox]:checked::after{content:'';width:9px;height:5px;margin-top:-2px;border:2px solid #12251a;border-top:0;border-right:0;transform:rotate(-45deg)}
 html body .form-field input[type=checkbox]{margin:8px 0 4px}
 /* Long dialogs: a soft fade shows there is more below the fold. */
-html body #dialog-fields{mask-image:linear-gradient(to bottom,#000 calc(100% - 28px),transparent);-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 28px),transparent);padding-bottom:20px}
+html body #dialog-fields.more-below{mask-image:linear-gradient(to bottom,#000 calc(100% - 28px),transparent);-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 28px),transparent)}
+html body input[type=checkbox]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+html body input[type=checkbox]:disabled{opacity:.5;cursor:default}
 /* Getting started on a short window: the step to do now and the two shortcuts share one line, and the deck keeps that room. */
 @media (max-height:900px){
   html body #welcome{display:flex;flex-wrap:wrap;align-items:center;column-gap:8px}
   html body #welcome>*{flex:1 1 100%;min-width:0}
   html body #welcome>.welcome-now{flex:1 1 0}
   html body #welcome>.welcome-foot{flex:none;margin-top:10px;flex-direction:column;gap:6px}
-  html body:has(#welcome:not([hidden])){--col:calc((100vh / var(--z,1) - 250px - 190px - var(--sb,0px)) * 1.586)}
+  html body:has(#welcome:not([hidden])){--col:calc((100vh / var(--z,1) - 250px - 215px - var(--sb,0px)) * 1.586)}
 }

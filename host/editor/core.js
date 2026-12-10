@@ -865,7 +865,7 @@ function addAction(key,id=null) {
 /* The steps of a key as one readable line: "1 Open program: chrome.exe → 2 Hotkey: ctrl+t". */
 function stepDetail(action) {
   const value = action.type === 'plugin' ? [action.plugin, action.command].filter(item => typeof item === 'string' && item).join(' ') : ['target', 'path', 'keys', 'text', 'url', 'command', 'name', 'page', 'profile', 'variable', 'op'].map(key => action[key]).find(item => typeof item === 'string' && item);
-  const shown = value === action.op && OP_NAMES[value] || value === action.keys && MEDIA_KEYS[value] || value;  // "Play / pause", not "playpause"
+  const shown = value === action.op && OP_NAMES[value] || value && value === action.keys && MEDIA_KEYS[value.toLowerCase()] || value;  // "Play / pause", not "playpause"
   return shown ? `${kindName(action.type)}: ${shown.length > 28 ? shown.slice(0, 27) + '…' : shown}` : kindName(action.type);
 }
 // A hotkey that is one media key reads as what it does.
