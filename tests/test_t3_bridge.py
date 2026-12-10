@@ -23,11 +23,15 @@ sys.path[:0] = [str(ROOT / 'host'), str(ROOT / 'docker' / 't3-bridge'), str(Path
 
 import bridge  # noqa: E402
 import noise_link  # noqa: E402
-import virtual_panel as vp  # noqa: E402
 from fake_t3_server import FakeT3Server  # noqa: E402
 
+if sys.platform == 'linux':  # the virtual panel needs pty, so it runs on Linux only
+    import virtual_panel as vp
+    EXE = vp.find_exe()
+else:
+    vp = EXE = None
+
 DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-EXE = vp.find_exe()
 
 
 def free_port():

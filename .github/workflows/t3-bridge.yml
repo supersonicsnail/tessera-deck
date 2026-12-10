@@ -67,7 +67,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Emulate arm64 and set up buildx
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user-static
+          # QEMU for arm64 from the binfmt image (the runner's apt no longer has qemu-user-static), pinned by digest
+          docker run --privileged --rm tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install arm64
           docker buildx create --name bridge --driver docker-container --use
           docker buildx inspect --bootstrap
       - name: Build both architectures
