@@ -694,7 +694,9 @@ constexpr int T3TextMaxH=4800;  /* about 170 lines; the host already cuts a mess
 char t3_open_id[9]="";deck_t3_lane_t t3_open_lane{};
 deck_t3_detail_t t3_info{};bool t3_has_info=false;
 uint32_t t3_info_seen=0,t3_text_seen=0,t3_text_hash=0;
-int t3_question=0;uint8_t t3_picks[DECK_T3_QUESTIONS_MAX]{};const char *t3_sent=nullptr;  /* what the panel just sent, until the thread moves on */
+int t3_question=0;uint8_t t3_picks[DECK_T3_QUESTIONS_MAX]{};
+char t3_sent_text[80]="";const char *t3_sent=nullptr;  /* what the panel just sent (t3_sent_text), until the thread moves on */
+void t3_mark_sent(const char *what) {snprintf(t3_sent_text,sizeof(t3_sent_text),"%s",what);t3_sent=t3_sent_text;}
 lv_obj_t *t3_back=nullptr,*t3_title=nullptr,*t3_chip=nullptr,*t3_scroll=nullptr,*t3_image=nullptr,*t3_side=nullptr,*t3_note=nullptr;
 lv_draw_buf_t *t3_picture=nullptr;char *t3_text=nullptr,*t3_clean=nullptr;
 int T3TextW=600,T3SideW=400,T3BodyH=600,T3ScrollH=560;  /* set by ui_init */
@@ -735,10 +737,11 @@ void t3_draw_text(const char *text) {
     lv_obj_update_layout(words);
     if(lv_obj_get_height(words)>T3TextMaxH){lv_label_set_long_mode(words,LV_LABEL_LONG_DOT);lv_obj_set_height(words,T3TextMaxH);lv_obj_update_layout(words);}
     lv_obj_set_height(page,lv_obj_get_height(words));lv_obj_update_layout(page);
-    lv_draw_buf_t *picture=lv_snapshot_take(page,LV_COLOR_FORMAT_RGB565);
-    lv_obj_delete(sheet);
+    /* The old picture goes first: two of the longest at once would be 12 MB of PSRAM. */
     const int32_t keep=lv_obj_get_scroll_y(t3_scroll);
     t3_drop_picture();
+    lv_draw_buf_t *picture=lv_snapshot_take(page,LV_COLOR_FORMAT_RGB565);
+    lv_obj_delete(sheet);
     if(!picture){t3_show_note("Not enough memory to show the message");return;}
     t3_picture=picture;lv_image_set_src(t3_image,t3_picture);
     lv_obj_set_hidden(t3_image,false);lv_obj_set_hidden(t3_note,true);
@@ -767,7 +770,7 @@ void build_t3_side() {
     lv_obj_clean(t3_side);
     const uint8_t state=t3_has_info?t3_info.state:t3_open_lane.state;
     const int ButtonH=sc(62),Gap=sc(12);  /* two lines of type fit */
-    int y=0;
+    int y=sc(16);  /* level with the message's first line, clear of the header */
     auto heading=[&](const char *text,uint32_t color){auto *shown=label(t3_side,text,0,y,T3SideW,fit(&fq_font_dejavu_bold_20),color);y+=lv_font_get_line_height(fit(&fq_font_dejavu_bold_20))+sc(10);return shown;};
     auto words=[&](const char *text,uint32_t color,int lines){
         auto *shown=label(t3_side,text,0,y,T3SideW,fit(&fq_font_dejavu_20),color);
@@ -807,10 +810,10 @@ void t3_side_pressed(int data) {
     /* Locked: nothing is answered from the panel. No host: nobody would receive it. */
     if(deck_model_locked()||!deck_model_host_linked(HostTimeoutMs)||!t3_open_id[0]||!t3_has_info||t3_sent)return;
     const int action=data>>8,index=data&0xFF;
-    if(action==T3Stop){t3_line("stop","");t3_sent="Stop";build_t3_side();return;}
+    if(action==T3Stop){t3_line("stop","");t3_mark_sent("Stop");build_t3_side();return;}
     if(action==T3Reply){
         if(index>=t3_info.reply_count)return;
-        char rest[16];snprintf(rest,sizeof(rest),",\"r\":%d",index);t3_line("reply",rest);t3_sent=t3_info.replies[index];build_t3_side();return;
+        char rest[16];snprintf(rest,sizeof(rest),",\"r\":%d",index);t3_line("reply",rest);t3_mark_sent(t3_info.replies[index]);build_t3_side();return;
     }
     if(t3_question>=t3_info.question_count)return;
     const auto& question=t3_info.questions[t3_question];
@@ -827,10 +830,11 @@ void t3_side_pressed(int data) {
         n+=snprintf(rest+n,sizeof(rest)-n,"%s%s",q?",":"",multi?"[":"");
         for(int i=0,first=1;i<DECK_T3_OPTIONS_MAX;++i)if(t3_picks[q]>>i&1){n+=snprintf(rest+n,sizeof(rest)-n,"%s%d",first?"":",",i);first=0;if(!multi)break;}
         n+=snprintf(rest+n,sizeof(rest)-n,"%s",multi?"]":"");
+        if(n>=sizeof(rest))return;  /* cannot happen at 3 questions of 4 options (about 37 bytes); never send half */
     }
     snprintf(rest+n,sizeof(rest)-n,"]");
     t3_line("answer",rest);
-    t3_sent=t3_info.question_count==1&&!question.multi?question.options[index]:"Your answers";
+    t3_mark_sent(t3_info.question_count==1&&!question.multi?question.options[index]:"Your answers");
     build_t3_side();
 }
 void t3_header() {
@@ -849,7 +853,7 @@ void t3_header() {
 void open_t3(const deck_t3_lane_t& lane) {
     snprintf(t3_open_id,sizeof(t3_open_id),"%s",lane.id);t3_open_lane=lane;
     deck_model_t3_detail_clear();  /* another thread's question must not show under this one's name */
-    t3_info_seen=deck_model_t3_detail_version();uint32_t text_version=0;deck_model_t3_text(nullptr,0,&text_version);t3_text_seen=text_version;
+    t3_info_seen=deck_model_t3_detail_version();uint32_t text_version=0;deck_model_t3_text(nullptr,nullptr,0,&text_version);t3_text_seen=text_version;
     t3_has_info=false;t3_question=0;memset(t3_picks,0,sizeof(t3_picks));t3_sent=nullptr;
     t3_drop_picture();t3_show_note("Loading the latest message\xE2\x80\xA6");lv_obj_scroll_to_y(t3_scroll,0,LV_ANIM_OFF);
     t3_header();build_t3_side();
@@ -861,6 +865,7 @@ void close_t3() {
     t3_line("close","");
     t3_open_id[0]='\0';deck_model_t3_detail_clear();t3_drop_picture();
     lv_obj_set_hidden(t3_detail,true);lv_obj_set_hidden(t3_list,false);
+    if(t3_version!=deck_model_t3_version())build_t3();  /* lanes that changed while the thread was open */
 }
 /* A new question, state or message for the opened thread. */
 void sync_t3_open() {
@@ -871,16 +876,21 @@ void sync_t3_open() {
         if(deck_model_t3_detail(&next)&&!strcmp(next.id,t3_open_id)){
             const bool same=t3_has_info&&next.state==t3_info.state&&next.question_count==t3_info.question_count&&
                             !memcmp(next.questions,t3_info.questions,sizeof(next.questions));
+            const bool shown_same=same&&next.reply_count==t3_info.reply_count&&!memcmp(next.replies,t3_info.replies,sizeof(next.replies));
             t3_info=next;t3_has_info=true;
             if(!same){t3_question=0;memset(t3_picks,0,sizeof(t3_picks));t3_sent=nullptr;}  /* the thread moved on */
-            t3_header();build_t3_side();
+            t3_header();
+            /* The host sends the detail again on every change of the thread: an unchanged column stays, so a finger on
+             * one of its buttons keeps it and nothing is redrawn. */
+            if(!shown_same)build_t3_side();
         }
     }
-    uint32_t version=0;deck_model_t3_text(nullptr,0,&version);
+    uint32_t version=0;deck_model_t3_text(nullptr,nullptr,0,&version);
     if(version==t3_text_seen)return;
     if(!t3_text)t3_text=static_cast<char*>(malloc(DECK_T3_TEXT_MAX));
     if(!t3_text)return;
-    if(deck_model_t3_text(t3_text,DECK_T3_TEXT_MAX,&version)<0)return;  /* pieces still missing: look again next tick */
+    /* Pieces still missing, or a late message for a thread closed since: look again next tick. */
+    if(deck_model_t3_text(t3_open_id,t3_text,DECK_T3_TEXT_MAX,&version)<0)return;
     t3_text_seen=version;
     uint32_t hash=2166136261u;for(const char *c=t3_text;*c;++c)hash=(hash^static_cast<uint8_t>(*c))*16777619u;
     if(hash==t3_text_hash&&t3_picture)return;  /* the same words again: the picture stays, and so does the scroll */
@@ -1094,7 +1104,7 @@ void set_view(int next) {
     if(next!=view)wait_release_all();  /* nor does any other touch: a hidden key would still get its click */
     view=next;
     for(int i=0;i<ViewCount;++i)lv_obj_set_hidden(views[i],i!=view);
-    if(view==ViewT3&&(t3_dirty||t3_version!=deck_model_t3_version()))build_t3();
+    if(view==ViewT3&&!t3_open_id[0]&&(t3_dirty||t3_version!=deck_model_t3_version()))build_t3();
     refresh_rail();
 }
 /* A short light on a rail button that ran something, so the tap is seen. */
@@ -1479,11 +1489,14 @@ void update(lv_timer_t*) {
     }
     if(context_version!=deck_model_context_version())update_context();
     if(rail_version!=deck_model_rail_version())build_rail();
+    /* The list is rebuilt only while it shows: behind an open thread or another screen only the rail dot follows. The
+     * open thread follows only while it shows, so a new message is never drawn behind the mixer or the clock. */
+    const bool t3_seen=view==ViewT3&&deck_model_screen()==DECK_SCREEN_DECK;
     if(t3_dirty||t3_version!=deck_model_t3_version()){
-        if(view==ViewT3)build_t3();
+        if(t3_seen&&!t3_open_id[0])build_t3();
         else if(t3_dot!=deck_model_t3_version()){t3_dot=deck_model_t3_version();update_rail_dot();}
     }
-    sync_t3_open();
+    if(t3_seen)sync_t3_open();
     /* A thread waiting for you only lights the dot on the rail: the panel never jumps to it by itself. */
     const int wanted=deck_model_take_view_request();
     if(wanted>=0)set_view(wanted);

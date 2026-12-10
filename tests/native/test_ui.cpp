@@ -340,7 +340,7 @@ static void test_t3_open_answer_close(){
     assert(deck_model_t3_text_from_json(R"({"id":"0000000a","i":0,"n":2,"t":"## The plan\n\nDraw the **message** once, "})"));
     assert(deck_model_t3_text_from_json(R"({"id":"0000000a","i":1,"n":2,"t":"then move the `picture`."})"));
     updates();assert(visible("How should long messages scroll?")&&visible("Snapshot")&&visible("Stop the thread"));
-    char text[128];uint32_t version=0;assert(deck_model_t3_text(text,sizeof(text),&version)>0&&strstr(text,"**message**"));
+    char text[128];uint32_t version=0;assert(deck_model_t3_text("0000000a",text,sizeof(text),&version)>0&&strstr(text,"**message**"));
     capture("t3-question.ppm");
     press("Label");assert(taken()==R"({"type":"t3","do":"answer","id":"0000000a","a":[1]})"&&taken().empty());
     assert(visible("Sent")&&!visible("Stop the thread"));  /* once sent, the column waits for the thread to move on */
@@ -349,7 +349,7 @@ static void test_t3_open_answer_close(){
     assert(deck_model_t3_detail_from_json(working.c_str()));updates();
     press("Looks good");assert(taken()==R"({"type":"t3","do":"reply","id":"0000000a","r":1})");
     t3_back();assert(taken()==R"({"type":"t3","do":"close","id":"0000000a"})"&&view_is("t3"));
-    assert(visible("Port the touch driver")&&deck_model_t3_text(text,sizeof(text),&version)<0);
+    assert(visible("Port the touch driver")&&deck_model_t3_text("0000000a",text,sizeof(text),&version)<0);
     /* Without the PC nobody would hear an answer: nothing is sent. */
     press("Pick the scroll approach");while(!taken().empty()){}
     assert(deck_model_t3_detail_from_json(T3Question));updates();
@@ -357,6 +357,9 @@ static void test_t3_open_answer_close(){
     deck_model_note_host();updates();
     /* A detail for another thread does not show under this one's name. */
     assert(deck_model_t3_detail_from_json(R"({"id":"0000000c","n":"Nightly build","s":"d"})"));updates();assert(!visible("Nightly build"));
+    /* ... nor does its late message: the model holds it, but not as the open thread's. */
+    assert(deck_model_t3_text_from_json(R"({"id":"0000000c","i":0,"n":1,"t":"late words"})"));updates();
+    assert(deck_model_t3_text("0000000a",text,sizeof(text),&version)<0&&deck_model_t3_text("0000000c",text,sizeof(text),&version)>0);
     t3_back();while(!taken().empty()){}
 }
 static void test_mixer(){

@@ -211,7 +211,7 @@ uint32_t deck_model_t3_detail_version(void);
 bool deck_model_t3_text_from_json(const char *json_text);    /* {id,i,n,t}: piece i of n of the message */
 /* Copies the opened thread's message once all its pieces arrived and returns its length; -1 while pieces are missing
  * or nothing is open. A copy, because the console task writes the next message into the same buffer. */
-int deck_model_t3_text(char *out, size_t size, uint32_t *version);
+int deck_model_t3_text(const char *id, char *out, size_t size, uint32_t *version);  /* -1 too when it is another thread's */
 typedef struct {
     char id[DECK_ID_MAX + 1]; /* the host's audio target: speaker, mic or app:NAME.exe */
     char name[16];

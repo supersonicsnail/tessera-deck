@@ -989,12 +989,12 @@ bool deck_model_t3_text_from_json(const char *json_text)
     return ok;
 }
 
-int deck_model_t3_text(char *out, size_t size, uint32_t *version)
+int deck_model_t3_text(const char *id, char *out, size_t size, uint32_t *version)
 {
     int length = -1;
     model_lock();
     if (version) *version = s_t3_text_version;
-    if (out && size && s_t3_text_done && s_t3_open && !strcmp(s_t3_text_id, s_t3_detail.id)) {
+    if (out && size && id && s_t3_text_done && s_t3_open && !strcmp(s_t3_text_id, id)) {
         length = (int)(s_t3_text_used < size - 1 ? s_t3_text_used : size - 1);
         memcpy(out, s_t3_text, (size_t)length);
         out[length] = '\0';
