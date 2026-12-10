@@ -1,0 +1,105 @@
+"""The T3 screen inside the PC host (host/t3_service.py): settings, the sign-in, and the thread that talks to T3."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'host'))
+import t3_link  # noqa: E402
+import t3_service  # noqa: E402
+
+
+class ServiceTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.notices = []
+        self.service = t3_service.T3Service(self.folder, log=lambda text: None,
+                                            notify=lambda title, text: self.notices.append((title, text)))
+        self.addCleanup(self.service.stop)
+
+    def test_the_address_is_tidied_and_another_server_forgets_the_sign_in(self):
+        self.service.set_url('zima:3773/')
+        self.assertEqual(self.service.url(), 'http://zima:3773')
+        self.service._save({'url': 'http://zima:3773', 'token': 'sealed', 'expires_at': time.time() + 60})
+        self.assertTrue(self.service.signed_in())
+        self.service.set_url('http://zima:3773')  # the same server: still signed in
+        self.assertTrue(self.service.signed_in())
+        self.service.set_url('http://other:3773')
+        self.assertFalse(self.service.signed_in())
+        self.service._save({'url': 'http://zima:3773', 'token': 'sealed', 'expires_at': time.time() - 1})
+        self.assertFalse(self.service.signed_in())  # expired
+
+    def test_the_token_is_sealed_on_disk(self):
+        self.service.set_url('http://zima:3773')
+        self.service.pending_login = {'base': 'http://zima:3773', 'started': time.time()}
+        with patch.object(t3_link, 'finish_login', return_value={'token': 'secret-token', 'expires_at': None}), \
+                patch.object(t3_service.secrets_store, 'protect', side_effect=lambda text: f'$(sealed:{text[::-1]})'):
+            self.service.finish_login('http://127.0.0.1/cb?code=x&state=y')
+        saved = json.loads((self.folder / t3_service.FILE_NAME).read_text('utf-8'))
+        self.assertNotIn('secret-token', json.dumps(saved))
+        self.assertTrue(self.service.signed_in())
+
+    def test_an_old_approval_page_does_not_sign_in(self):
+        self.service.pending_login = {'base': 'http://zima:3773', 'started': time.time() - t3_service.LOGIN_SECONDS - 1}
+        with self.assertRaises(t3_link.T3AuthError):
+            self.service.finish_login('http://127.0.0.1/cb?code=x&state=y')
+
+    def test_a_thread_that_starts_waiting_is_announced_once(self):
+        sent = []
+        self.service.attach(sent.append)
+        lanes = {'t3': [{'id': 'a1', 'n': 'Wi-Fi link', 's': 'w'}, {'id': 'b2', 'n': '60 fps', 's': 'r'}]}
+        self.service._send('AD_T3', json.dumps(lanes))
+        self.service._send('AD_T3', json.dumps(lanes))
+        self.assertEqual(self.notices, [('T3: waiting for you', 'Wi-Fi link')])
+        self.assertEqual(self.service.state['waiting'], 1)
+        self.assertEqual(sent[0], 'AD_T3 ' + json.dumps(lanes))
+        self.service.detach()
+        self.service._send('AD_T3', json.dumps(lanes))
+        self.assertEqual(len(sent), 2)  # nothing goes out without a panel
+
+    def test_the_thread_answers_a_tap_and_shows_what_went_wrong(self):
+        calls = []
+
+        class Client:
+            def __init__(self, url, token):
+                calls.append(('client', url, token))
+
+            def call(self, tool, arguments):
+                calls.append((tool, arguments))
+                if tool == 't3_thread_list':
+                    return {'threads': []}
+                return {}
+        self.service.client_factory = Client
+        self.service._save({'url': 'http://zima:3773', 'token': 'plain'})
+        sent = []
+        self.service.attach(sent.append)
+        with patch.object(t3_service.secrets_store, 'unprotect', side_effect=lambda value: value):
+            self.service.act({'do': 'stop', 'id': 'ffffffff'})
+            self.service.start()
+            deadline = time.time() + 5
+            while time.time() < deadline and not any(line.startswith('AD_NOTIFY') for line in sent):
+                time.sleep(0.05)
+        self.assertEqual(calls[0], ('client', 'http://zima:3773/mcp', 'plain'))
+        self.assertIn('AD_NOTIFY warn 4 That thread is gone', sent)
+
+    def test_without_a_sign_in_a_tap_says_so(self):
+        self.service._save({'url': 'http://zima:3773'})
+        sent = []
+        self.service.attach(sent.append)
+        self.service.act({'do': 'open', 'id': 'a1'})
+        self.service.start()
+        deadline = time.time() + 5
+        while time.time() < deadline and not sent:
+            time.sleep(0.05)
+        self.assertEqual(json.loads(sent[0].split(' ', 1)[1]), {'t3': [], 'e': 'Sign in to T3 Code', 'auth': 1})
+
+
+if __name__ == '__main__':
+    unittest.main()

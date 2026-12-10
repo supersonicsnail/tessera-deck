@@ -28,6 +28,7 @@ import plugins
 import setup_tool
 import substitution
 import system_stats
+from test_claude_setup import old_install
 import updates
 import host_support
 from control_api import ControlServer
@@ -75,7 +76,7 @@ class UpdateCheckTests(unittest.TestCase):
 class UninstallTests(unittest.TestCase):
     def test_uninstall_takes_the_hooks_out_of_claude_code(self):
         with tempfile.TemporaryDirectory() as home:
-            claude_setup.update(True, True, Path('python'), setup_tool.ROOT / 'host/deckctl.py', home=Path(home))
+            old_install(True, Path('python'), setup_tool.ROOT / 'host/deckctl.py', Path(home))
             self.assertEqual(claude_setup.state(Path(home)), {'events': True, 'permission': True})
             said = []
             self.assertTrue(setup_tool.forget_claude_hooks(Path(home), said.append))
@@ -87,7 +88,7 @@ class UninstallTests(unittest.TestCase):
     def test_uninstalling_one_copy_leaves_the_hooks_of_another_copy(self):
         with tempfile.TemporaryDirectory() as home:
             other = Path('D:/new-tessera/host/deckctl.py')
-            claude_setup.update(True, True, Path('python'), other, home=Path(home))
+            old_install(True, Path('python'), other, Path(home))
             said = []
             self.assertFalse(setup_tool.forget_claude_hooks(Path(home), said.append))
             self.assertEqual(claude_setup.state(Path(home), other), {'events': True, 'permission': True})

@@ -205,7 +205,7 @@ class Controller:
                                       'foreground', 'auto_profile', 'last_action', 'firmware', 'protocol', 'board', 'reset', 'layout_bytes', 'sensor_hint',
                                       'stats_max', 'grid', 'grids', 'hidden', 'layout_max')})
             result['agents'] = runtime.get('agents', {})
-            result['agent_states'] = runtime.get('agent_states', {})
+            result['t3'] = runtime.get('t3', {})
             result['mixer'] = runtime.get('mixer', [])
             result['remote_devices'] = runtime.get('remote_devices', [])
             result['notices'] = runtime.get('notices', [])

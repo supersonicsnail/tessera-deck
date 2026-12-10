@@ -3081,11 +3081,11 @@
             ]
           },
           {
-            "label": "AI agents",
+            "label": "T3 Code",
             "icon": "lc:e1bb",
             "color": "#35D07F",
             "span": 3,
-            "live": "agents",
+            "live": "t3",
             "actions": [],
             "id": 22
           },
@@ -3499,11 +3499,11 @@
             ]
           },
           {
-            "label": "AI agents",
+            "label": "T3 Code",
             "icon": "lc:e1bb",
             "color": "#35D07F",
             "span": 3,
-            "live": "agents",
+            "live": "t3",
             "actions": [],
             "id": 22
           },
@@ -3892,11 +3892,11 @@
             ]
           },
           {
-            "label": "AI agents",
+            "label": "T3 Code",
             "icon": "lc:e1bb",
             "color": "#35D07F",
             "span": 3,
-            "live": "agents",
+            "live": "t3",
             "actions": [],
             "id": 22
           },

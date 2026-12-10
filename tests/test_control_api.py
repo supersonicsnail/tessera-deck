@@ -140,7 +140,7 @@ class ControlApiTests(unittest.TestCase):
         self.assertEqual(self.call('POST', '/v1/var', {'name': 'demo.a', 'value': '1'}, token=token)[0], 200)
         self.assertEqual(self.call('POST', '/v1/var', {'name': 'other', 'value': '1'}, token=token)[0], 403)
         for path, body in (('/v1/press', {'button': 1}), ('/v1/vars', {'set': {'demo.a': '1'}}),
-                           ('/v1/display', {'action': 'dim'}), ('/v1/permission', {})):
+                           ('/v1/display', {'action': 'dim'})):
             with self.subTest(path=path):
                 self.assertEqual(self.call('POST', path, body, token=token)[0], 403)
         self.assertEqual(self.call('GET', '/v1/state', token=token)[0], 403)
