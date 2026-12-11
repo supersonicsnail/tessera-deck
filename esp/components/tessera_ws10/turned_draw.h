@@ -23,6 +23,11 @@ void turned_draw_set(bool on);
  * picture it was; only this blend handler reads its pixels. False (the picture unchanged) without a quarter turn or
  * memory for the rearranging. Forget it before it is freed. */
 bool turned_picture_make(void *data, int32_t w, int32_t h, int32_t stride);
+/* The same picture made without a second full-size buffer: begin() keeps `data` (w x h, not drawn yet) as a turned
+ * picture, then put() writes rows y0..y0+rows-1 of it from an upright RGB565 band. False without a quarter turn or a
+ * free place: then draw it upright (turned_picture_make). */
+bool turned_picture_begin(void *data, int32_t w, int32_t h, int32_t stride);
+void turned_picture_put(void *data, const void *band, int32_t band_stride, int32_t y0, int32_t rows);
 void turned_picture_forget(const void *data);
 
 #ifdef __cplusplus

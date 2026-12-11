@@ -373,6 +373,47 @@ bool turned_picture_make(void *data, int32_t w, int32_t h, int32_t stride)
     return kept;
 }
 
+bool turned_picture_begin(void *data, int32_t w, int32_t h, int32_t stride)
+{
+    if (!s_turned.can_turn || !data || w <= 0 || h <= 0 || stride < w * 2) {
+        return false;
+    }
+    for (int i = 0; i < PICTURES; ++i) {
+        if (!s_pictures[i].data) {
+            s_pictures[i] = (picture_t){.data = data, .w = w, .h = h, .stride = stride, .flip_y = s_turned.flip_y};
+            return true;
+        }
+    }
+    return false;
+}
+
+void turned_picture_put(void *data, const void *band, int32_t band_stride, int32_t y0, int32_t rows)
+{
+    const picture_t *pic = NULL;
+    for (int i = 0; i < PICTURES && !pic; ++i) {
+        pic = s_pictures[i].data == data ? &s_pictures[i] : NULL;
+    }
+    if (!pic || y0 < 0 || rows <= 0 || y0 + rows > pic->h) {
+        return;
+    }
+    /* A column at a time: each takes `rows` pixels in a row, so the picture (in PSRAM) is written in runs. */
+    for (int32_t x = 0; x < pic->w; ++x) {
+        const uint8_t *from = (const uint8_t *)band + (size_t)x * 2;
+        uint16_t *column = (uint16_t *)pic->data + (size_t)x * (size_t)pic->h;
+        if (pic->flip_y) {
+            uint16_t *to = column + (pic->h - 1 - y0);
+            for (int32_t y = 0; y < rows; ++y, from += band_stride) {
+                *to-- = *(const uint16_t *)from;
+            }
+        } else {
+            uint16_t *to = column + y0;
+            for (int32_t y = 0; y < rows; ++y, from += band_stride) {
+                *to++ = *(const uint16_t *)from;
+            }
+        }
+    }
+}
+
 void turned_picture_forget(const void *data)
 {
     for (int i = 0; i < PICTURES; ++i) {

@@ -326,6 +326,20 @@ bool bsp_display_picture_turn(lv_draw_buf_t *picture)
                                (int32_t)picture->header.stride);
 }
 
+bool bsp_display_picture_begin(lv_draw_buf_t *picture)
+{
+    return picture && picture->header.cf == LV_COLOR_FORMAT_RGB565 &&
+           turned_picture_begin(picture->data, (int32_t)picture->header.w, (int32_t)picture->header.h,
+                                (int32_t)picture->header.stride);
+}
+
+void bsp_display_picture_put(lv_draw_buf_t *picture, const lv_draw_buf_t *band, int32_t y)
+{
+    if (picture && band && band->header.cf == LV_COLOR_FORMAT_RGB565 && band->header.w == picture->header.w) {
+        turned_picture_put(picture->data, band->data, (int32_t)band->header.stride, y, (int32_t)band->header.h);
+    }
+}
+
 void bsp_display_picture_forget(const lv_draw_buf_t *picture)
 {
     if (picture) {

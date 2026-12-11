@@ -638,6 +638,8 @@ void fill_images() {
 /* The board turns a picture for its turned stripes (bsp/esp-bsp.h); elsewhere (the native UI tests) it stays as it is. */
 extern "C" __attribute__((weak)) bool bsp_display_picture_turn(lv_draw_buf_t *) {return false;}
 extern "C" __attribute__((weak)) void bsp_display_picture_forget(const lv_draw_buf_t *) {}
+extern "C" __attribute__((weak)) bool bsp_display_picture_begin(lv_draw_buf_t *) {return false;}
+extern "C" __attribute__((weak)) void bsp_display_picture_put(lv_draw_buf_t *,const lv_draw_buf_t *,int32_t) {}
 struct Ahead {KeyPage *page=nullptr;uint32_t version=UINT32_MAX;int cols=0,rows=0;lv_draw_buf_t *picture=nullptr;};
 Ahead ahead[2];  /* [0] the page before (step -1), [1] the page after (+1) */
 lv_draw_buf_t *shown_picture=nullptr;
@@ -990,7 +992,7 @@ void t3_line(const char *what,const char *rest) {
 }
 void t3_drop_picture() {
     if(t3_image)lv_image_set_src(t3_image,nullptr);
-    if(t3_picture){lv_image_cache_drop(t3_picture);lv_draw_buf_destroy(t3_picture);t3_picture=nullptr;}
+    if(t3_picture){bsp_display_picture_forget(t3_picture);lv_image_cache_drop(t3_picture);lv_draw_buf_destroy(t3_picture);t3_picture=nullptr;}
     t3_text_hash=0;
 }
 void t3_show_note(const char *text) {set_text(t3_note,text);lv_obj_set_hidden(t3_note,false);lv_obj_set_hidden(t3_image,true);}
@@ -1006,6 +1008,31 @@ size_t t3_plain(const char *in,char *out,size_t size) {
     }
     while(n&&(out[n-1]=='\n'||out[n-1]==' '))--n;
     out[n]='\0';return n;
+}
+/* A picture of `page` (at 0,0 on `sheet`, a screen that never shows) kept turned (bsp_display_picture_begin): scrolling
+ * it is then a memcpy per column instead of a pixel at a time. Made a band at a time, `page` seen through a window
+ * that moves down it, so there is never a second full-size buffer (the longest message is 6 MB). Else a snapshot. */
+lv_draw_buf_t *t3_snapshot(lv_obj_t *sheet,lv_obj_t *page) {
+    const int32_t w=lv_obj_get_width(page),h=lv_obj_get_height(page);
+    constexpr int32_t Band=64;
+    lv_draw_buf_t *picture=lv_draw_buf_create(w,h,LV_COLOR_FORMAT_RGB565,LV_STRIDE_AUTO);
+    lv_draw_buf_t *band=picture?lv_draw_buf_create(w,Band,LV_COLOR_FORMAT_RGB565,LV_STRIDE_AUTO):nullptr;
+    if(!band||!bsp_display_picture_begin(picture)){
+        if(band)lv_draw_buf_destroy(band);
+        if(picture)lv_draw_buf_destroy(picture);
+        return lv_snapshot_take(page,LV_COLOR_FORMAT_RGB565);
+    }
+    auto *window=box(sheet,0,0,w,Band,0,Card);
+    lv_obj_set_parent(page,window);
+    bool drawn=true;
+    for(int32_t y=0;y<h&&drawn;y+=Band){
+        lv_obj_set_height(window,LV_MIN(Band,h-y));lv_obj_set_y(page,-y);lv_obj_update_layout(window);
+        drawn=lv_snapshot_take_to_draw_buf(window,LV_COLOR_FORMAT_RGB565,band)==LV_RESULT_OK;
+        if(drawn)bsp_display_picture_put(picture,band,y);
+    }
+    lv_draw_buf_destroy(band);
+    if(!drawn){bsp_display_picture_forget(picture);lv_draw_buf_destroy(picture);return nullptr;}
+    return picture;
 }
 void t3_draw_text(const char *text) {
     if(!t3_clean)t3_clean=static_cast<char*>(malloc(DECK_T3_TEXT_MAX));
@@ -1025,7 +1052,7 @@ void t3_draw_text(const char *text) {
     /* The old picture goes first: two of the longest at once would be 12 MB of PSRAM. */
     const int32_t keep=lv_obj_get_scroll_y(t3_scroll);
     t3_drop_picture();
-    lv_draw_buf_t *picture=lv_snapshot_take(page,LV_COLOR_FORMAT_RGB565);
+    lv_draw_buf_t *picture=t3_snapshot(sheet,page);
     lv_obj_delete(sheet);
     if(!picture){t3_show_note("Not enough memory to show the message");return;}
     t3_picture=picture;lv_image_set_src(t3_image,t3_picture);
