@@ -45,6 +45,8 @@ lv_indev_t *bsp_display_get_input_dev(void);
 /* The most fingers on the glass at once during the touch that is down now (or the last one): 0 before any touch.
  * The UI tells a two-finger swipe from a one-finger one by it; LVGL itself only follows the first finger. */
 int bsp_touch_peak_fingers(void);
+/* The fingers in the latest read that found any (a gap with none is not reported by the driver). */
+int bsp_touch_fingers_now(void);
 
 /* Backlight, 0 to 100 %. */
 esp_err_t bsp_display_brightness_set(int brightness_percent);

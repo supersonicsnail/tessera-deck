@@ -183,7 +183,7 @@ err:
 
 /* Every touch read passes here with all the points the GT9271 reports (up to CONFIG_ESP_LCD_TOUCH_MAX_POINTS). A read
  * with no finger does not, so a gap longer than a few polls (the touch is read once a frame) starts a new touch. */
-static volatile int s_peak_fingers;
+static volatile int s_peak_fingers, s_fingers_now;
 static int64_t s_fingers_at_us;
 static void note_fingers(esp_lcd_touch_handle_t tp, uint16_t *x, uint16_t *y, uint16_t *strength, uint8_t *point_num,
                          uint8_t max_point_num)
@@ -192,7 +192,13 @@ static void note_fingers(esp_lcd_touch_handle_t tp, uint16_t *x, uint16_t *y, ui
     const int64_t now = esp_timer_get_time();
     const int fingers = *point_num;
     s_peak_fingers = now - s_fingers_at_us > 60000 || fingers > s_peak_fingers ? fingers : s_peak_fingers;
+    s_fingers_now = fingers;
     s_fingers_at_us = now;
+}
+
+int bsp_touch_fingers_now(void)
+{
+    return s_fingers_now;
 }
 
 int bsp_touch_peak_fingers(void)

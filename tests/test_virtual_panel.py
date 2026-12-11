@@ -316,6 +316,18 @@ class Swipes(PanelCase):
         self.panel.swipe(500, 300, 900, 300, fingers=2)  # the first profile: nothing before it
         self.no_nav()
 
+    def test_lifting_one_of_two_resting_fingers_is_not_a_swipe(self):
+        """The GT9271 lists only the fingers that are down, so when the first comes up LVGL's point jumps to the other."""
+        self.context(pageNo=1, pages=3, profileNo=1, profiles=3)
+        self.panel.touch((500, 300), (900, 300))
+        self.panel.sleep(150)
+        self.panel.touch((900, 300))
+        self.panel.sleep(150)
+        self.panel.touch()
+        self.no_nav()
+        with self.assertRaises(TimeoutError):
+            self.link.json('deck_event', seconds=0.3)
+
     def test_the_new_profile_shows_its_name_for_a_second(self):
         self.context(pageNo=1, pages=1, profileNo=1, profiles=2)
         self.panel.swipe(900, 300, 500, 300, fingers=2)

@@ -971,7 +971,7 @@ extern "C" void app_main(void)
     layout_restore();
     deck_model_set_brightness(s_brightness);
     ui_set_firmware_version(esp_app_get_description()->version);
-    ui_set_finger_source(bsp_touch_peak_fingers);
+    ui_set_finger_source(bsp_touch_peak_fingers, bsp_touch_fingers_now);
     (void)time_service_init();
 
     bsp_display_cfg_t cfg = {};

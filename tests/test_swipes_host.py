@@ -76,6 +76,17 @@ class Navigate(host_support.HostCase):
         daemon.navigate('back', -1)
         self.assertEqual((daemon.page, daemon.folder_stack), ('main', []))
 
+    def test_a_refused_page_leaves_the_folder_open(self):
+        daemon = self.make()
+        daemon.switch_page('box', folder=True)
+
+        def refuse(force=False):
+            raise ValueError('too large')
+        daemon.push_page = refuse
+        with self.assertRaises(ValueError):
+            daemon.navigate('back', -1)
+        self.assertEqual((daemon.page, daemon.folder_stack), ('box', ['main']))
+
     def test_back_outside_a_folder_returns_from_a_rail_shortcut(self):
         daemon = self.make()
         daemon.rail_items = [{'k': 'keys'}, {'k': 'page', 'p': 'three', 'g': 'more'}]

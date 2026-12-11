@@ -712,8 +712,13 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
             self.switch_page(action['page'], folder=True)
         elif kind == 'back':
             if self.folder_stack:
+                before = (self.page, list(self.folder_stack))
                 self.page = self.folder_stack.pop()
-                self.push_page(force=True)
+                try:
+                    self.push_page(force=True)
+                except ValueError:  # the panel refused the page (too large): it still shows the folder
+                    self.page, self.folder_stack[:] = before
+                    raise
         elif kind == 'home':
             self.go_home()
         elif kind == 'profile':

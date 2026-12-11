@@ -235,8 +235,13 @@ class BackgroundMixin:
         the profile's pages and 'profile' along the profiles, one step either way. Neither wraps around."""
         if what == 'back':
             if self.folder_stack:
+                before = (self.page, list(self.folder_stack))
                 self.page = self.folder_stack.pop()
-                self.push_page(force=True)
+                try:
+                    self.push_page(force=True)
+                except ValueError:  # the panel refused the page (too large): it still shows the folder
+                    self.page, self.folder_stack[:] = before
+                    raise
                 self.events.add('page', profile=self.profile, page=self.page)
             else:
                 keys = next((i for i, item in enumerate(getattr(self, 'rail_items', [])) if item.get('k') == 'keys'), None)
