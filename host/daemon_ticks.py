@@ -20,6 +20,31 @@ DAILY_RUNS_FILE = 'triggers.local.json'  # the day each daily trigger last ran, 
 FILE_STAT_WAIT = 0.05  # seconds a file trigger waits for its file under the state lock; a local file answers at once
 
 
+def swipe_pages(profile):
+    """The pages a sideways swipe moves between, in the profile's order: every page except those a folder key opens
+    (a folder is left with Back, and a swipe right inside one is Back)."""
+    pages = profile.get('pages', {})
+    folders = set()
+
+    def walk(actions):
+        for action in actions if isinstance(actions, list) else ():
+            if isinstance(action, dict):
+                if action.get('type') == 'folder':
+                    folders.add(action.get('page'))
+                walk(action.get('actions'))  # the steps a timer runs when it ends
+
+    for buttons in [*pages.values(), profile.get('pinned', [])]:
+        for button in buttons if isinstance(buttons, list) else ():
+            if isinstance(button, dict):
+                for key in ('actions', 'hold_actions', 'double_actions'):
+                    walk(button.get(key))
+                for state in button.get('states', []) if isinstance(button.get('states'), list) else ():
+                    if isinstance(state, dict):
+                        walk(state.get('actions'))
+    first = next(iter(pages), None)
+    return [name for name in pages if name == first or name not in folders]
+
+
 class BackgroundMixin:
     """Methods of the Daemon; they use its state."""
 
@@ -194,6 +219,42 @@ class BackgroundMixin:
             finally:
                 self.rail_moving = False
             self.before_shortcut = remember
+
+    def swipe_position(self):
+        """Where a swipe can go from here: {'pageNo', 'pages', 'profileNo', 'profiles'}, numbered from 1. Inside a
+        folder there is no page row (a swipe right is Back), so only the profile position is given."""
+        profiles = list(self.config['profiles'])
+        place = {'profileNo': profiles.index(self.profile) + 1, 'profiles': len(profiles)} if self.profile in profiles else {}
+        pages = swipe_pages(self.config['profiles'].get(self.profile, {}))
+        if not self.folder_stack and self.page in pages:
+            place.update(pageNo=pages.index(self.page) + 1, pages=len(pages))
+        return place
+
+    def navigate(self, what, step):
+        """A swipe on the panel: 'back' leaves a folder (or goes back to where a shortcut came from), 'page' moves along
+        the profile's pages and 'profile' along the profiles, one step either way. Neither wraps around."""
+        if what == 'back':
+            if self.folder_stack:
+                self.page = self.folder_stack.pop()
+                self.push_page(force=True)
+                self.events.add('page', profile=self.profile, page=self.page)
+            else:
+                keys = next((i for i, item in enumerate(getattr(self, 'rail_items', [])) if item.get('k') == 'keys'), None)
+                if keys is not None:
+                    self.use_rail_shortcut(keys)
+            return
+        if what == 'page':
+            pages = swipe_pages(self.config['profiles'][self.profile])
+            if self.folder_stack or self.page not in pages:
+                return
+            index = pages.index(self.page) + step
+            if 0 <= index < len(pages):
+                self.switch_page(pages[index])
+            return
+        profiles = list(self.config['profiles'])
+        index = (profiles.index(self.profile) if self.profile in profiles else 0) + step
+        if 0 <= index < len(profiles):
+            self.switch_profile(profiles[index])
 
     def _go_to(self, profile, page):
         moved = profile != self.profile

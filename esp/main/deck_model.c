@@ -16,7 +16,7 @@ static deck_button_t s_buttons[DECK_MAX_BUTTONS];
 static int s_button_count;
 static uint32_t s_buttons_version = 1;
 static uint32_t s_live_version = 1;
-static deck_context_t s_context = {"LOCAL", "MAIN", false};
+static deck_context_t s_context = {"LOCAL", "MAIN", false, 0, 0, 0, 0};
 static uint32_t s_context_version = 1;
 
 static deck_event_t s_events[DECK_EVENT_RING];
@@ -320,10 +320,25 @@ uint32_t deck_model_live_version(void)
 
 void deck_model_set_context(const char *profile, const char *page, bool can_go_back)
 {
+    deck_model_set_context_at(profile, page, can_go_back, 0, 0, 0, 0);
+}
+
+static uint8_t place_or_zero(int no, int count)
+{
+    return no >= 1 && no <= count && count <= 255 ? (uint8_t)no : 0;
+}
+
+void deck_model_set_context_at(const char *profile, const char *page, bool can_go_back, int page_no, int pages,
+                               int profile_no, int profiles)
+{
     deck_context_t next = {};
     copy_text(next.profile, sizeof(next.profile), profile ? profile : "LOCAL");
     copy_text(next.page, sizeof(next.page), page ? page : "MAIN");
     next.can_go_back = can_go_back;
+    next.page_no = place_or_zero(page_no, pages);
+    next.pages = next.page_no ? (uint8_t)pages : 0;
+    next.profile_no = place_or_zero(profile_no, profiles);
+    next.profiles = next.profile_no ? (uint8_t)profiles : 0;
     model_lock();
     if (memcmp(&next, &s_context, sizeof(next)) != 0) {
         s_context = next;

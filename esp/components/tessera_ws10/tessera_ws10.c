@@ -16,6 +16,7 @@
 #include "esp_lcd_touch_gt911.h"
 #include "hal/axi_icm_ll.h"
 #include "esp_heap_caps.h"
+#include "esp_timer.h"
 #include "frame_pipe.h"
 #include "turned_draw.h"
 
@@ -180,6 +181,25 @@ err:
     return ret;
 }
 
+/* Every touch read passes here with all the points the GT9271 reports (up to CONFIG_ESP_LCD_TOUCH_MAX_POINTS). A read
+ * with no finger does not, so a gap longer than a few polls (the touch is read once a frame) starts a new touch. */
+static volatile int s_peak_fingers;
+static int64_t s_fingers_at_us;
+static void note_fingers(esp_lcd_touch_handle_t tp, uint16_t *x, uint16_t *y, uint16_t *strength, uint8_t *point_num,
+                         uint8_t max_point_num)
+{
+    (void)tp; (void)x; (void)y; (void)strength; (void)max_point_num;
+    const int64_t now = esp_timer_get_time();
+    const int fingers = *point_num;
+    s_peak_fingers = now - s_fingers_at_us > 60000 || fingers > s_peak_fingers ? fingers : s_peak_fingers;
+    s_fingers_at_us = now;
+}
+
+int bsp_touch_peak_fingers(void)
+{
+    return s_peak_fingers;
+}
+
 static lv_indev_t *touch_start(lv_display_t *display)
 {
     const esp_lcd_touch_config_t config = {
@@ -188,6 +208,7 @@ static lv_indev_t *touch_start(lv_display_t *display)
         .y_max = BSP_LCD_V_RES,
         .rst_gpio_num = GPIO_NUM_NC,
         .int_gpio_num = GPIO_NUM_NC,  /* polled */
+        .process_coordinates = note_fingers,
     };
     esp_lcd_panel_io_i2c_config_t io_config = ESP_LCD_TOUCH_IO_I2C_GT911_CONFIG();
     io_config.scl_speed_hz = I2C_SPEED_HZ;

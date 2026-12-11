@@ -343,6 +343,16 @@ static void touch_read(lv_indev_t *, lv_indev_data_t *data) {
     sim_count("touch_reads", 1);  // one I2C read of the GT9271 per poll
     std::lock_guard<std::mutex> hold(hw_lock);
     if (!the_touch || touch_points.empty()) { data->state = LV_INDEV_STATE_RELEASED; return; }
+    if (the_touch->config.process_coordinates) {  // esp_lcd_touch hands the driver's whole read to this hook first
+        uint16_t xs[5], ys[5], strength[5];
+        uint8_t count = static_cast<uint8_t>(std::min<size_t>(touch_points.size(), 5));
+        for (uint8_t i = 0; i < count; ++i) {
+            xs[i] = static_cast<uint16_t>(touch_points[i].first);
+            ys[i] = static_cast<uint16_t>(touch_points[i].second);
+            strength[i] = 40;
+        }
+        the_touch->config.process_coordinates(the_touch, xs, ys, strength, &count, 5);
+    }
     int x = touch_points[0].first, y = touch_points[0].second;
     const auto &flags = the_touch->config.flags;  // esp_lcd_touch applies these before LVGL sees the point
     if (flags.swap_xy) std::swap(x, y);

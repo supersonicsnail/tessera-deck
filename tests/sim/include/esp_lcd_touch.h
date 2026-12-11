@@ -10,5 +10,7 @@ typedef struct {
     gpio_num_t rst_gpio_num, int_gpio_num;
     struct { unsigned int reset: 1; unsigned int interrupt: 1; } levels;
     struct { unsigned int swap_xy: 1; unsigned int mirror_x: 1; unsigned int mirror_y: 1; } flags;
-    void *process_coordinates, *interrupt_callback, *user_data, *driver_data;
+    void (*process_coordinates)(esp_lcd_touch_handle_t tp, uint16_t *x, uint16_t *y, uint16_t *strength,
+                                uint8_t *point_num, uint8_t max_point_num);  /* sees every point of each read */
+    void *interrupt_callback, *user_data, *driver_data;
 } esp_lcd_touch_config_t;

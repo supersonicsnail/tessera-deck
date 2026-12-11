@@ -537,7 +537,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                 payload = json.dumps(buttons, sort_keys=True)
                 self.panel.push_buttons(buttons)
             self.panel.send_line('AD_CONTEXT ' + json.dumps({'profile': self.profile, 'page': self.page,
-                                                             'canBack': bool(self.folder_stack)}))
+                                                             'canBack': bool(self.folder_stack), **self.swipe_position()}))
             self.last_push = payload
             path = (self.profile, self.page)
             labels = {b['id']: b['label'] for b in buttons}
@@ -906,6 +906,9 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                                 self.mixer_at = 0.0  # the mixer screen opened: read the sound devices now
                         elif message.get('type') == 'rail' and type(message.get('i')) is int:
                             self.enqueue(('rail', message['i']))
+                        elif message.get('type') == 'nav' and message.get('do') in ('back', 'page', 'profile') \
+                                and type(message.get('step', 1)) is int and message.get('step', 1) in (1, -1):
+                            self.enqueue(('nav', message['do'], message.get('step', 1)))
                         elif message.get('type') == 'mute' and isinstance(message.get('id'), str):
                             self.enqueue(('mute', message['id'][:80]))
                         elif message.get('type') == 't3' and message.get('do') in T3_ACTIONS and isinstance(message.get('id', ''), str):
@@ -1015,6 +1018,15 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                 self.wake_display()
             else:
                 self.use_rail_shortcut(job[1])
+        elif kind == 'nav':  # a swipe or the Back button on the panel
+            self.last_activity = time.monotonic()
+            if self.dimmed:
+                self.wake_display()
+            else:
+                try:
+                    self.navigate(job[1], job[2])
+                except ValueError as exc:  # the panel refused the page (too large): it still shows the old one
+                    self.log(f'Could not move there: {exc}')
         elif kind in ('fader', 'mute'):
             self.last_activity = time.monotonic()
             if kind == 'fader':

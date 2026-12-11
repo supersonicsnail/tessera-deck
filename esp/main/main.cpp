@@ -817,7 +817,12 @@ static void usb_console_task(void *)
             const cJSON *page = cJSON_GetObjectItemCaseSensitive(context, "page");
             const cJSON *back = cJSON_GetObjectItemCaseSensitive(context, "canBack");
             if (cJSON_IsString(profile) && cJSON_IsString(page)) {
-                deck_model_set_context(profile->valuestring, page->valuestring, cJSON_IsTrue(back));
+                const auto whole = [context](const char *name) {  /* the swipe positions; absent or odd means 0 */
+                    const cJSON *item = cJSON_GetObjectItemCaseSensitive(context, name);
+                    return cJSON_IsNumber(item) && item->valuedouble >= 0 && item->valuedouble <= 255 ? item->valueint : 0;
+                };
+                deck_model_set_context_at(profile->valuestring, page->valuestring, cJSON_IsTrue(back), whole("pageNo"),
+                                          whole("pages"), whole("profileNo"), whole("profiles"));
                 link_printf("AD_CONTEXT OK\n");
             } else {
                 link_printf("AD_CONTEXT INVALID\n");
@@ -966,6 +971,7 @@ extern "C" void app_main(void)
     layout_restore();
     deck_model_set_brightness(s_brightness);
     ui_set_firmware_version(esp_app_get_description()->version);
+    ui_set_finger_source(bsp_touch_peak_fingers);
     (void)time_service_init();
 
     bsp_display_cfg_t cfg = {};

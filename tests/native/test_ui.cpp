@@ -116,9 +116,9 @@ static void test_keys_layout(){
     ui_set_firmware_version("9.8.7");ui_init();updates();
     assert(visible("Main")&&visible("Chrome")&&visible("New tab")&&visible("Home")&&visible("45%"));
     assert(view_is("keys")&&strstr(status,"\"screen\":\"deck\"")&&strstr(status,"\"pc\":true"));
-    /* A page that can go back shows the Back button left of its name; a tap asks the host for the keys, as the rail does. */
+    /* A page that can go back shows the Back button left of its name; a tap asks the host to go back. */
     {const int bh=sc(38),by=18+(58-bh)/2-sc(2);while(!taken().empty()){}
-     tap(104+28+sc(46)/2,by+bh/2);assert(taken()==R"({"type":"rail","i":0})"&&taken().empty());}
+     tap(104+28+sc(46)/2,by+bh/2);assert(taken()==R"({"type":"nav","do":"back","step":-1})"&&taken().empty());}
     capture("keys.ppm");
 }
 static void test_titles(){
@@ -261,14 +261,23 @@ static void test_confirm_key(){
     deck_model_replace_buttons(saved,saved_count);updates();
 }
 static void test_swipe_goes_back(){
-    /* No next or previous page exists: a swipe right asks for Back (the Keys line), a swipe left or up does nothing,
-       and the key under the finger is not pressed. */
+    /* In a folder a swipe right asks for Back, a swipe left or up does nothing, and the key under the finger is not
+       pressed. On a page of the profile's row a swipe asks for the next or previous page, never past the ends. */
     keep_host(1000);while(!taken().empty()){}
     const int before=deck_model_last_event_id();
-    drag(key_x(7),key_y(7),key_x(7)+sc(400),key_y(7));assert(taken()==R"({"type":"rail","i":0})"&&taken().empty());
+    deck_model_set_context_at("chrome","main",true,0,0,1,2);updates();
+    drag(key_x(7),key_y(7),key_x(7)+sc(400),key_y(7));assert(taken()==R"({"type":"nav","do":"back","step":-1})"&&taken().empty());
     drag(key_x(10),key_y(10),key_x(10)-sc(400),key_y(10));assert(taken().empty());
     drag(key_x(8),key_y(8),key_x(8),key_y(8)-sc(160));assert(taken().empty());
+    deck_model_set_context_at("chrome","main",false,2,3,1,2);updates();
+    keep_host(1000);
+    drag(key_x(10),key_y(10),key_x(10)-sc(400),key_y(10));assert(taken()==R"({"type":"nav","do":"page","step":1})"&&taken().empty());
+    drag(key_x(7),key_y(7),key_x(7)+sc(400),key_y(7));assert(taken()==R"({"type":"nav","do":"page","step":-1})"&&taken().empty());
+    deck_model_set_context_at("chrome","main",false,3,3,1,2);keep_host(1000);
+    drag(key_x(10),key_y(10),key_x(10)-sc(400),key_y(10));assert(taken().empty());  /* the last page: only the dots shake */
+    for(int i=0;i<20;++i)step();
     assert(deck_model_last_event_id()==before&&view_is("keys"));
+    deck_model_set_context("chrome","main",true);updates();
 }
 static void test_feedback_queue(){
     /* Confirmations queue in order instead of overwriting each other. */
