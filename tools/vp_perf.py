@@ -11,7 +11,8 @@ Also counted: a page of 28 keys arriving from the host (`flip_*`: everything fro
 host's page change) and a key press (`press`, the frame that shows the finger on a key).
 
 Every scene's picture is compared with the one saved by --save-pixels (.local/scoreboard/perf-pixels.json, a hash of
-the raw frame buffer): a speed change must not change one pixel. Runs are appended to .local/scoreboard/perf.jsonl.
+the raw frame buffer): a speed change must not change one pixel. t3-scrolled and t3-sent follow a flick, which can
+still land a few pixels off now and then: if only those two differ, run once more. Runs are appended to .local/scoreboard/perf.jsonl.
 """
 import argparse
 import hashlib

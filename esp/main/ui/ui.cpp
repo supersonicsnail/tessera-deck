@@ -1,6 +1,7 @@
 // Tessera cockpit UI: a rail of four screens (keys, T3 Code, mixer, status) beside the content.
 #include "ui.h"
 #include "icon_pack.h"
+#include "a8_font.h"
 #include "deck_images.h"
 #include "deck_model.h"
 #include "time_service.h"
@@ -174,11 +175,14 @@ lv_obj_t *clear_box(lv_obj_t *parent,int x,int y,int w,int h) {
     return item;
 }
 /* A Lucide icon centred on (cx, cy) and drawn `px` high; the font has one size (60), smaller ones are scaled. */
+/* The key icons' font, drawn from glyphs decoded once (a8_font.c): the same pixels, without unpacking 4-bit glyphs on
+ * every draw. */
+const lv_font_t *lucide() {static const lv_font_t *font=a8_font(&deck_lucide_60);return font;}
 lv_obj_t *glyph(lv_obj_t *parent,const char *name,int cx,int cy,int px,uint32_t color) {
     char packed[5]{};
     if(!deck_lucide_glyph(name,packed))return nullptr;
     const int line=deck_lucide_60.line_height;
-    auto *item=label(parent,packed,cx-30,cy-line/2,60,&deck_lucide_60,color);
+    auto *item=label(parent,packed,cx-30,cy-line/2,60,lucide(),color);
     lv_obj_set_style_text_align(item,LV_TEXT_ALIGN_CENTER,0);lv_obj_set_clickable(item,false);
     if(px!=60){
         lv_obj_set_style_transform_pivot_x(item,30,0);lv_obj_set_style_transform_pivot_y(item,line/2,0);
@@ -1433,7 +1437,7 @@ void build_ambient() {
     auto *row=clear_box(ambient,0,ambient_clock_y+clock_h+40+date_h+24,W,LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(row,LV_FLEX_FLOW_ROW);lv_obj_set_flex_align(row,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(row,sc(16),0);
-    ambient_icon=label(row,"",0,0,60,&deck_lucide_60,Soft);lv_obj_set_style_text_align(ambient_icon,LV_TEXT_ALIGN_CENTER,0);lv_obj_set_hidden(ambient_icon,true);
+    ambient_icon=label(row,"",0,0,60,lucide(),Soft);lv_obj_set_style_text_align(ambient_icon,LV_TEXT_ALIGN_CENTER,0);lv_obj_set_hidden(ambient_icon,true);
     {  /* the icon font has one size: drawn larger, with room kept beside it */
         const int grown=sc(60);lv_obj_set_style_transform_pivot_x(ambient_icon,30,0);lv_obj_set_style_transform_pivot_y(ambient_icon,deck_lucide_60.line_height/2,0);
         lv_obj_set_style_transform_scale(ambient_icon,grown*256/60,0);lv_obj_set_style_margin_left(ambient_icon,(grown-60)/2,0);lv_obj_set_style_margin_right(ambient_icon,(grown-60)/2,0);
@@ -1704,7 +1708,7 @@ extern "C" void ui_init(void) {
         lv_obj_set_flex_flow(lock_pill,LV_FLEX_FLOW_ROW);lv_obj_set_flex_align(lock_pill,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
         lv_obj_set_style_pad_column(lock_pill,sc(12),0);
         char packed[5]{};
-        if(deck_lucide_glyph("lc:e10b",packed)){auto *icon=label(lock_pill,packed,0,0,60,&deck_lucide_60,Amber);lv_obj_set_style_transform_scale(icon,256*30/60,0);
+        if(deck_lucide_glyph("lc:e10b",packed)){auto *icon=label(lock_pill,packed,0,0,60,lucide(),Amber);lv_obj_set_style_transform_scale(icon,256*30/60,0);
             lv_obj_set_style_transform_pivot_x(icon,30,0);lv_obj_set_style_transform_pivot_y(icon,deck_lucide_60.line_height/2,0);lv_obj_set_style_margin_hor(icon,-15,0);}
         label(lock_pill,"Locked: hold the lock to unlock",0,0,LV_SIZE_CONTENT,fit(&fq_font_dejavu_20),Text);
         lv_obj_set_hidden(lock_pill,true);
