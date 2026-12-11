@@ -5,6 +5,7 @@ The first tests run everywhere (Windows too). The VirtualPanelWifi tests run the
 """
 import calendar
 import json
+import zlib
 import queue
 from pathlib import Path
 import socket
@@ -395,6 +396,73 @@ class VirtualPanelWifi(unittest.TestCase):
         # an older host sends no offset: its local time is kept as it came, as before
         self.assertEqual(self.usb.request('AD_TIME 2026-12-11T15:00:00 24h', 'AD_TIME '), 'AD_TIME OK')
         self.assertAlmostEqual(self.panel.state()['wall_us'] / 1e6, calendar.timegm((2026, 12, 11, 15, 0, 0)), delta=5)
+
+    def wait_line(self, panel, prefix, seconds=10):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            for got in panel.read_lines():
+                if got.startswith(prefix):
+                    return got
+        raise TimeoutError(f'no {prefix!r}')
+
+    @staticmethod
+    def image(seed=1):
+        """A 72 x 72 ADI1 image of about 26 KB (no runs), so it takes two binary pieces."""
+        pixels = b''.join(bytes((1, (i * seed) % 256, i % 256, 40, 255)) for i in range(72 * 72))
+        return b'ADI1' + bytes((72, 72, 1)) + struct.pack('<HI', 100, len(pixels)) + pixels
+
+    def test_images_go_as_binary_pieces_over_wifi(self):
+        panel = self.connect(*self.pair())
+        self.assertEqual((panel.info['bin'], panel.binary_piece()), (16384, 16384))
+        raw = self.image()
+        panel.send_line(f'AD_IMG_BEGIN im:0123456789ab {len(raw)} {zlib.crc32(raw)} ack')
+        panel.send_piece('AD_IMG_BIN', 0, raw[:16384])
+        self.assertEqual(self.wait_line(panel, 'AD_IMG_DATA'), 'AD_IMG_DATA OK 16384')
+        panel.send_piece('AD_IMG_BIN', 16384, raw[16384:])
+        self.assertEqual(self.wait_line(panel, 'AD_IMG_DATA'), f'AD_IMG_DATA OK {len(raw)}')
+        self.assertEqual(self.answer(panel, 'AD_IMG_END', 'AD_IMG_END'), 'AD_IMG_END OK im:0123456789ab')
+        # a piece at the wrong offset is refused, and the line after it is read as a line again
+        panel.send_line(f'AD_IMG_BEGIN im:0123456789ac {len(raw)} {zlib.crc32(raw)} ack')
+        panel.send_piece('AD_IMG_BIN', 100, raw[:2000])
+        self.assertEqual(self.wait_line(panel, 'AD_IMG_DATA'), 'AD_IMG_DATA INVALID')
+        self.assertEqual(self.answer(panel, 'AD_IMG_END', 'AD_IMG_END'), 'AD_IMG_END INVALID')
+        self.assertEqual(json.loads(self.answer(panel, '{"cmd":"get_info"}', '{"type":"info"'))['bin'], 16384)
+
+    def test_the_usb_line_keeps_hex(self):
+        import panel_serial
+        usb = panel_serial.PanelSerial.__new__(panel_serial.PanelSerial)
+        usb.info = {'bin': 16384}
+        self.assertEqual(usb.binary_piece(), 0)
+
+    def test_a_server_devices_piece_is_refused_and_its_bytes_are_not_read_as_lines(self):
+        server = self.connect(*self.pair(role='server', name='Zima'))
+        payload = b'AD_WIFI_CLEAR\n' * 100  # if these were read as lines, the panel would forget its network
+        server.send_piece('AD_IMG_BIN', 0, payload)
+        self.assertEqual(self.wait_line(server, 'AD_IMG_BIN'), 'AD_IMG_BIN DENIED')
+        status = json.loads(self.usb.request('AD_WIFI_STATUS', '{"type":"wifi"'))
+        self.assertEqual(status['ssid'], 'Home')
+
+    def test_a_piece_that_stops_halfway_is_given_up_and_lines_work_again(self):
+        panel = self.connect(*self.pair())
+        raw = self.image()
+        panel.send_line(f'AD_IMG_BEGIN im:0123456789ad {len(raw)} {zlib.crc32(raw)} ack')
+        panel.ser.write(b'AD_IMG_BIN 0 16384\n' + raw[:5000])  # the rest never comes
+        self.assertEqual(self.wait_line(panel, 'AD_IMG_DATA', seconds=10), 'AD_IMG_DATA INVALID')
+        self.assertEqual(json.loads(self.answer(panel, '{"cmd":"get_info"}', '{"type":"info"'))['bin'], 16384)
+
+    def test_a_firmware_update_goes_as_binary_pieces_over_wifi(self):
+        image = HERE.parent / 'esp' / 'build' / 'idf6' / 'tessera.bin'
+        if not image.exists():
+            self.skipTest('no firmware image: run `.local/devenv/dev fw`')
+        panel = self.connect(*self.pair())
+        boots = len(self.panel.boots)
+        progress = []
+        panel.ota_upload(image.read_bytes(), progress.append)
+        self.assertEqual(progress[-1], 100)
+        self.assertLess(len(progress), len(image.read_bytes()) // 16384 + 3, 'not in 16 KB pieces')
+        self.panel.wait_for(lambda _: len(self.panel.boots) > boots, 20, 'the restart into the new slot')
+        # paired and with no computer talking, it shows the away clock rather than the keys
+        self.panel.wait_for(lambda state: state['ota']['running'] == 1, 20, 'the new slot running')
 
     def test_an_unknown_device_or_wrong_key_gets_no_session(self):
         device_id, key = self.pair()

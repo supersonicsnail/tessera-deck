@@ -277,6 +277,8 @@ class NoisePort:
 class PanelLink(PanelSerial):
     """PanelSerial over Wi-Fi."""
 
+    carries_binary = True
+
     def __init__(self, address, log, device_id: bytes, key: bytes, port: int = PORT):
         from collections import OrderedDict
         self.log = log

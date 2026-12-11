@@ -110,6 +110,7 @@ A color is a hex string. A wrong color, an unknown `k` or a missing name makes t
 | `w`, `h`, `imgCache` | The screen size in pixels and the size of the image cache in bytes. 1280 × 800 and 8 MiB. |
 | `reset` | Why the panel last started: `poweron`, `sw`, `panic`, `int_wdt`, `task_wdt`, `wdt`, `brownout`, `deepsleep`, `ext` or `unknown`. The host warns about `panic`, `int_wdt`, `task_wdt`, `wdt` and `brownout`. |
 | `ota` | `1` when the panel accepts `AD_OTA_*`. Missing on older firmware. |
+| `bin` | The most bytes one binary piece (`AD_IMG_BIN`, `AD_OTA_BIN`) may carry: 16384. The host uses binary pieces only over Wi-Fi. |
 | `imgAck` | `1` when `AD_IMG_BEGIN` takes `ack` and the panel then acknowledges image data. Missing on older firmware: the host sends 160-byte lines and pauses 10 ms after every 4. |
 | `layoutSaved` | Unix time of the saved offline layout, 0 when unknown. Missing on older firmware. |
 | `notify` | `1` when the panel shows `AD_NOTIFY` banners. Missing on older firmware. |
@@ -130,6 +131,8 @@ The T3 screen shows your [T3 Code](https://github.com/pingdotgg/t3code) threads.
 ## Image upload
 
 `AD_IMG_BEGIN <id> <bytes> <crc32>` starts an upload of an ADI1 image of at most 320,000 bytes. `AD_IMG_DATA <offset> <hex>` lines follow in order, and `AD_IMG_END` stores the image and is the only line answered.
+
+**Binary pieces (Wi-Fi).** Over the encrypted Wi-Fi link the host sends the data of an upload begun with `ack`, or of a firmware update, as raw bytes instead of hex: a line `AD_IMG_BIN <offset> <length>` (or `AD_OTA_BIN <offset> <length>`) followed at once by exactly `<length>` bytes, at most `bin` (16384). The panel takes those bytes before reading lines again and answers each piece as it answers data lines: `AD_IMG_DATA OK <bytes received>` or `AD_IMG_DATA INVALID`, `AD_OTA_DATA OK <bytes received>` or `AD_OTA_DATA FAIL <reason>`. A piece whose bytes stop for 2 seconds is given up and refused. A device that may not upload (a server) gets `AD_IMG_BIN DENIED` and its bytes are dropped, never read as lines. Over USB the hex lines stay: the binary pieces halve the bytes, which matters on Wi-Fi with its larger messages.
 
 A panel with `"imgAck":1` also takes `AD_IMG_BEGIN <id> <bytes> <crc32> ack`. Data lines may then carry 512 bytes, and the panel answers `AD_IMG_DATA OK <bytes received>` every 2 KB and when all bytes are in, as for a firmware update. The host waits for each answer before it sends more, so it never fills the panel's 8 KB receive buffer. The first line the panel refuses (a wrong offset, too much data or a bad hex digit) is answered `AD_IMG_DATA INVALID`, the rest stay silent and `AD_IMG_END` answers `INVALID`. Without `ack` a data line carries at most 380 bytes and the panel answers nothing before `AD_IMG_END`. Any other fourth word is refused.
 

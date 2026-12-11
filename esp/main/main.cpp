@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <climits>
 #include <cerrno>
 #include <fcntl.h>
 #include "cJSON.h"
@@ -458,6 +459,22 @@ static void ota_begin(const char *args)
     ota_reply("AD_OTA_BEGIN", "OK");
 }
 
+/* The bytes of one AD_OTA_BIN piece (Wi-Fi binary transfer); answered after every piece. */
+static void ota_bytes(unsigned long offset, const uint8_t *data, size_t length)
+{
+    if (!s_ota.active) return ota_reply("AD_OTA_DATA", "FAIL not_started");
+    if (offset != s_ota.received) { ota_abort(); return ota_reply("AD_OTA_DATA", "FAIL offset"); }
+    if (!length || s_ota.received + length > s_ota.size) { ota_abort(); return ota_reply("AD_OTA_DATA", "FAIL too_long"); }
+    if (esp_ota_write(s_ota.handle, data, length) != ESP_OK ||
+        psa_hash_update(&s_ota.hash, data, length) != PSA_SUCCESS) {
+        ota_abort();
+        return ota_reply("AD_OTA_DATA", "FAIL write");
+    }
+    s_ota.received += length;
+    link_printf("AD_OTA_DATA OK %u\n", static_cast<unsigned>(s_ota.received));
+    host_link_flush();
+}
+
 static void ota_data(char *args)
 {
     if (!s_ota.active) return ota_reply("AD_OTA_DATA", "FAIL not_started");
@@ -542,6 +559,10 @@ static bool parse_percent(const char *text, long low, long high, int *out)
     *out = static_cast<int>(value);
     return true;
 }
+/* Binary pieces (AD_IMG_BIN, AD_OTA_BIN): the most bytes one may carry, and how long the rest of one may take. */
+#define BIN_PIECE_MAX 16384
+#define BIN_STALL_US (2LL * 1000000)
+
 /* USB console: line protocol with the Windows host. The panel has no network
  * stack; the host link (UART0 through the board's CH343 bridge) is the only transport. */
 static void usb_console_task(void *)
@@ -557,6 +578,13 @@ static void usb_console_task(void *)
     size_t cfg_len = 0;
     bool cfg_active = false;
     bool cfg_too_big = false;
+    /* A binary piece (docs/WIFI.md, binary transfer): "AD_IMG_BIN <offset> <length>" or "AD_OTA_BIN …", then exactly
+     * <length> raw bytes from the same source. They are collected here between reads, so the loop never blocks. */
+    static uint8_t *bin_buf = static_cast<uint8_t *>(heap_caps_malloc(BIN_PIECE_MAX, MALLOC_CAP_SPIRAM));
+    size_t bin_left = 0, bin_got = 0;
+    unsigned long bin_offset = 0;
+    char bin_kind = 0;        /* 'I' image, 'O' firmware, 'D' refused (the bytes are read and dropped) */
+    int64_t bin_heard = 0;
     const uint32_t boot_id = esp_random();
     const char *const reset_reason = reset_reason_name();
     uint32_t wake_seen = deck_model_wake_sequence();
@@ -635,14 +663,40 @@ static void usb_console_task(void *)
                 wifi_busy = linked;
                 wifi_service_set_busy(linked);
             }
-            rx_size = host_link_read(received, sizeof(received), used == 0 && !overflow);
+            rx_size = host_link_read(received, sizeof(received), used == 0 && !overflow && !bin_left);
             rx_at = 0;
             if (rx_size == HOST_LINK_GONE) {  /* the session of a half-read line ended: drop that half */
                 used = 0;
                 overflow = false;
                 rx_size = 0;
+                bin_left = 0;
+            }
+            if (bin_left && rx_size <= 0 && esp_timer_get_time() - bin_heard > BIN_STALL_US) {
+                bin_left = 0;  /* the rest never came: lines are read again, and the upload is refused */
+                if (bin_kind == 'I') { std::string none; deck_image_bytes(UINT_MAX, nullptr, 0, none); }
+                if (bin_kind == 'O') ota_abort();
+                link_printf("%s\n", bin_kind == 'O' ? "AD_OTA_DATA FAIL stalled" : "AD_IMG_DATA INVALID");
+                host_link_flush();
             }
             if (rx_size <= 0) continue;
+            if (bin_left) bin_heard = esp_timer_get_time();
+        }
+        if (bin_left) {
+            const size_t take = std::min(bin_left, static_cast<size_t>(rx_size - rx_at));
+            if (bin_kind != 'D') memcpy(bin_buf + bin_got, received + rx_at, take);
+            rx_at += static_cast<int>(take);
+            bin_got += take;
+            bin_left -= take;
+            if (bin_left) continue;
+            if (bin_kind == 'O') {
+                ota_bytes(bin_offset, bin_buf, bin_got);
+            } else if (bin_kind == 'I') {
+                std::string reply;
+                deck_image_bytes(static_cast<unsigned>(bin_offset), bin_buf, bin_got, reply);
+                link_printf("%s\n", reply.c_str());
+                host_link_flush();
+            }
+            continue;
         }
         int ch = received[rx_at++];
         if (ch == '\r') continue;
@@ -655,6 +709,31 @@ static void usb_console_task(void *)
         if (!overflow && used) {
             host_link_note_line(line);
             if (host_link_source_is_pc()) deck_model_note_host();  /* the Zima server is not the PC */
+        }
+        /* A binary piece follows this line: its bytes are taken before anything else can read them as lines. */
+        if (!overflow && (!strncmp(line, "AD_IMG_BIN ", 11) || !strncmp(line, "AD_OTA_BIN ", 11))) {
+            unsigned long offset = 0, length = 0;
+            char extra = 0;
+            const bool ok = sscanf(line + 11, "%lu %lu %c", &offset, &length, &extra) == 2 && length >= 1 &&
+                            length <= BIN_PIECE_MAX && bin_buf;
+            used = 0;
+            if (!ok) {  /* the length is unknown, so nothing can be skipped: refuse the upload */
+                if (line[3] == 'O') ota_abort();
+                link_printf("%s\n", line[3] == 'O' ? "AD_OTA_DATA FAIL usage" : "AD_IMG_DATA INVALID");
+                host_link_flush();
+                continue;
+            }
+            const bool allowed = host_link_allowed(line);
+            bin_kind = !allowed ? 'D' : line[3] == 'O' ? 'O' : 'I';
+            bin_offset = offset;
+            bin_left = length;
+            bin_got = 0;
+            bin_heard = esp_timer_get_time();
+            if (!allowed) {
+                link_printf("%.10s DENIED\n", line);
+                host_link_flush();
+            }
+            continue;
         }
         /* A server device may only drive the T3 screen (docs/WIFI.md, roles). */
         if (!overflow && used && !host_link_allowed(line)) {
@@ -700,6 +779,7 @@ static void usb_console_task(void *)
                 cJSON_AddNumberToObject(reply,"imgCache",static_cast<double>(deck_image_cache_limit()));
                 cJSON_AddStringToObject(reply,"reset",reset_reason);cJSON_AddNumberToObject(reply,"ota",1);
                 cJSON_AddNumberToObject(reply,"imgAck",1);  /* "AD_IMG_BEGIN <id> <bytes> <crc> ack", see deck_images.cpp */
+                cJSON_AddNumberToObject(reply,"bin",BIN_PIECE_MAX);  /* AD_IMG_BIN / AD_OTA_BIN pieces up to this size */
                 cJSON_AddNumberToObject(reply,"notify",1);  /* shows AD_NOTIFY as a banner; older firmware gets a Windows notification */
                 cJSON_AddNumberToObject(reply,"statsMax",DECK_STATS_MAX);  /* readings on the status screen; a host that finds none sends 8 */
                 /* Sizes the host would otherwise assume (docs/GRID.md); the 1280 x 800 layout raises some of them. */
