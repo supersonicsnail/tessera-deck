@@ -57,14 +57,15 @@ def restart_report(previous_boot, info):
     return f'Panel restarted ({reason})', notice
 
 
-def layout_payload(buttons, grid=None, page=None):
-    """The AD_CFG layout, with the grid its slot numbers count in, and the page's name for a panel that keeps pages
-    ahead (get_info "ahead"): buttons None says there is no page that way."""
-    if buttons is None:
-        return json.dumps({'none': True}, separators=(',', ':'))
-    body = {'grid': key_grid.stamp(grid), 'buttons': buttons} if grid else {'buttons': buttons}
-    if page is not None:
+def layout_payload(buttons, grid=None, page=None, of=None):
+    """The AD_CFG layout, with the grid its slot numbers count in. For a panel that keeps pages ahead (get_info
+    "ahead"): the page's name, and for a page kept ahead the shown page it is beside (`of`); buttons None says there
+    is no page that way."""
+    body = {'none': True} if buttons is None else {'grid': key_grid.stamp(grid), 'buttons': buttons} if grid else {'buttons': buttons}
+    if page is not None and buttons is not None:
         body['page'] = page
+    if of is not None:
+        body['of'] = of
     return json.dumps(body, ensure_ascii=True, separators=(',', ':'))
 
 
@@ -337,12 +338,13 @@ class PanelSerial:
         """The panel builds the pages either side of the shown one ahead, so a swipe shows them at once."""
         return self.info.get('ahead') == 1
 
-    def push_ahead(self, step, buttons, page):
-        """The page `step` (-1 or +1) from the shown one, or None: there is none that way. A page too large to
-        send is sent as none: the swipe then waits for the host, as it always did."""
-        payload = layout_payload(buttons, self.layout_grid(), page)
+    def push_ahead(self, step, buttons, page, of):
+        """The page `step` (-1 or +1) from the shown page `of`, or None: there is none that way. A page too large to
+        send is sent as none: the swipe then waits for the host, as it always did. The panel drops it if it no longer
+        shows `of` (a swipe crossed it on the link)."""
+        payload = layout_payload(buttons, self.layout_grid(), page, of)
         if len(payload.encode()) > self.layout_max:
-            payload = layout_payload(None)
+            payload = layout_payload(None, of=of)
         self.push_payload(payload, step)
 
     def push_buttons(self, buttons, page=None):

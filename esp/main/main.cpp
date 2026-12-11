@@ -891,13 +891,15 @@ static void usb_console_task(void *)
                 parsed = deck_model_layout_from_json(cfg_buf, &grid, buttons, DECK_MAX_BUTTONS, &count, nullptr);
             /* The page's name (the host adds it from protocol "ahead" on): for a page kept ahead, and to drop a push of
              * the page a swipe just left, which can cross the swipe on the link. "none": no page that way. */
-            char page[DECK_CONTEXT_TEXT_MAX + 1] = "";
+            char page[DECK_CONTEXT_TEXT_MAX + 1] = "", of[DECK_CONTEXT_TEXT_MAX + 1] = "";
             bool none = false;
             if (cfg_active && cfg_buf) {
                 if (cJSON *root = cJSON_Parse(cfg_buf)) {
                     const cJSON *name = cJSON_GetObjectItemCaseSensitive(root, "page");
                     if (cJSON_IsString(name)) snprintf(page, sizeof(page), "%s", name->valuestring);
                     none = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "none"));
+                    const cJSON *centre = cJSON_GetObjectItemCaseSensitive(root, "of");  /* the page it is beside */
+                    if (cJSON_IsString(centre)) snprintf(of, sizeof(of), "%s", centre->valuestring);
                     cJSON_Delete(root);
                 }
             }
@@ -905,7 +907,10 @@ static void usb_console_task(void *)
             if (cfg_active && !cfg_step && parsed == DECK_LAYOUT_OK && page[0] && !deck_model_page_left(page) &&
                 strcmp(page, deck_model_context().page) != 0)
                 deck_model_clear_neighbours();
-            if (cfg_active && cfg_step && none) {
+            if (cfg_active && !cfg_step && parsed == DECK_LAYOUT_OK && page[0]) deck_model_page_acknowledged(page);
+            if (cfg_active && cfg_step && of[0] && strcmp(of, deck_model_context().page) != 0) {
+                link_printf("AD_CFG_END OK 0\n");  /* beside a page no longer shown (a swipe crossed it): dropped */
+            } else if (cfg_active && cfg_step && none) {
                 deck_model_set_neighbour(cfg_step, nullptr, -1, "");
                 link_printf("AD_CFG_END OK 0\n");
             } else if (cfg_active && cfg_step && parsed == DECK_LAYOUT_OK) {
@@ -944,6 +949,7 @@ static void usb_console_task(void *)
             if (cJSON_IsString(profile) && cJSON_IsString(page) && deck_model_page_left(page->valuestring)) {
                 link_printf("AD_CONTEXT OK\n");  /* the page a swipe has just left, sent before the host heard of it */
             } else if (cJSON_IsString(profile) && cJSON_IsString(page)) {
+                deck_model_page_acknowledged(page->valuestring);
                 if (strcmp(profile->valuestring, deck_model_context().profile) != 0) deck_model_clear_neighbours();
                 const auto whole = [context](const char *name) {  /* the swipe positions; absent or odd means 0 */
                     const cJSON *item = cJSON_GetObjectItemCaseSensitive(context, name);

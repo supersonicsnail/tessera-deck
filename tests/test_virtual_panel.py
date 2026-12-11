@@ -81,9 +81,11 @@ class Link:
         self.send('{"cmd":"get_info","heartbeat":true}')
         self.json('info')
 
-    def layout(self, buttons, grid=(7, 4), page=None, step=0):
-        """A page of keys, or with step -1 or +1 the page kept ahead that way (buttons None: there is none)."""
+    def layout(self, buttons, grid=(7, 4), page=None, step=0, of=None):
+        """A page of keys, or with step -1 or +1 the page kept ahead that way (buttons None: there is none) beside `of`."""
         body = {'none': True} if buttons is None else dict({'grid': list(grid), 'buttons': buttons}, **({'page': page} if page else {}))
+        if of:
+            body['of'] = of
         payload = json.dumps(body, separators=(',', ':'))
         self.send(f'AD_CFG_BEGIN {step:+d}' if step else 'AD_CFG_BEGIN')
         for i in range(0, len(payload), 380):
@@ -369,8 +371,8 @@ class PagesAhead(PanelCase):
         self.link.heartbeat()
         self.assertEqual(self.link.info().get('ahead'), 1)
         self.show('two', keys('Build', 'Run', 'Test'), page_no=2)
-        self.assertEqual(self.link.layout(keys('Alpha', 'Beta'), page='one', step=-1), 'AD_CFG_END OK 2')
-        self.assertEqual(self.link.layout(keys('Gamma', 'Delta', 'Omega'), page='three', step=1), 'AD_CFG_END OK 3')
+        self.assertEqual(self.link.layout(keys('Alpha', 'Beta'), page='one', step=-1, of='two'), 'AD_CFG_END OK 2')
+        self.assertEqual(self.link.layout(keys('Gamma', 'Delta', 'Omega'), page='three', step=1, of='two'), 'AD_CFG_END OK 3')
         self.panel.sleep(800)  # built and drawn ahead while nothing happens
 
     def show(self, page, buttons, page_no):
@@ -399,6 +401,8 @@ class PagesAhead(PanelCase):
         self.assertEqual(landed, self.panel.screenshot().crop(on_keys).tobytes(), 'the page that slid in differs from the page drawn whole')
         with self.assertRaises(TimeoutError):
             self.link.json('deck_event', seconds=0.3)
+        # Pages ahead sent for the page left, crossing the swipe on the link, are dropped: back still goes to 'two'.
+        self.assertEqual(self.link.layout(keys('Wrong'), page='one', step=-1, of='two'), 'AD_CFG_END OK 0')
         # The host's own push of the new page changes nothing; a key on it reports its own label.
         self.show('three', keys('Gamma', 'Delta', 'Omega'), page_no=3)
         self.link.heartbeat()

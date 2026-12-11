@@ -110,9 +110,16 @@ uint32_t deck_model_neighbour_version(int step);
 void deck_model_clear_neighbours(void);
 /* A swipe onto the page `step` away, built from neighbour `version`: it becomes the shown page (page and page number
  * too), the page left becomes the neighbour the other way. False if that neighbour changed or is not there. */
-bool deck_model_take_neighbour(int step, uint32_t version);
+typedef struct {
+    uint32_t buttons_version, live_version;  /* in: the shown page the UI built; out: the model's after the swipe */
+    uint32_t behind_version;                 /* out: the version of the page kept the other way (the page left) */
+    bool left_current;                       /* out: the page left was as built (not changed during the swipe) */
+} deck_taken_t;
+bool deck_model_take_neighbour(int step, uint32_t version, deck_taken_t *taken);
 void deck_model_note_page_left(const char *page);  /* a swipe has just left this page (deck_model_page_left) */
 bool deck_model_page_left(const char *page);       /* a push of it now is stale: it crossed the swipe on the link */
+/* A push or AD_CONTEXT of the shown page: the host has caught up with the swipe, so what follows is not stale. */
+void deck_model_page_acknowledged(const char *page);
 /* Bumped when only live gauge values changed; the UI updates them in place. */
 uint32_t deck_model_live_version(void);
 void deck_model_set_context(const char *profile, const char *page, bool can_go_back);

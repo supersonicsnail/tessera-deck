@@ -576,7 +576,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                 buttons = self.current_buttons(target) if target is not None else None
                 if buttons is not None and hasattr(self.panel, 'push_assets'):
                     self.panel.push_assets(buttons, self.assets)
-                self.panel.push_ahead(step, buttons, target)
+                self.panel.push_ahead(step, buttons, target, self.page)
         except (TimeoutError, ValueError) as exc:  # the swipe then waits for the host, as without pages ahead
             self.log(f'Could not send the pages either side: {exc}')
             return

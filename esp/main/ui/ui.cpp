@@ -804,7 +804,8 @@ bool start_drag(lv_indev_t *indev,int step) {
 void end_drag(bool land,int step) {
     lv_display_t *display=lv_obj_get_display(keys_area);
     if(drag.timer)lv_timer_delete(drag.timer);
-    const bool took=land&&deck_model_take_neighbour(step,ahead[ahead_index(step)].version);
+    deck_taken_t taken{};taken.buttons_version=button_version;taken.live_version=live_version;
+    const bool took=land&&deck_model_take_neighbour(step,ahead[ahead_index(step)].version,&taken);
     lv_display_enable_invalidation(display,false);
     if(took){
         /* The page kept ahead takes the shown page's place; the one left waits on the shelf as the page the other way. */
@@ -814,10 +815,11 @@ void end_drag(bool land,int step) {
         lv_obj_set_hidden(left->area,false);
         K=coming.page;shown_picture=coming.picture;coming.picture=nullptr;shown_stale=!shown_picture;
         drop_picture(behind.picture);
-        behind.page=left;behind.picture=left_picture;behind.version=deck_model_neighbour_version(-step);
+        /* Changed while the finger was down (rebuilds wait for the swipe): built again from the model, not kept. */
+        behind.page=left;behind.picture=left_picture;behind.version=taken.left_current?taken.behind_version:UINT32_MAX;
         coming.page=spare;coming.version=UINT32_MAX;
         for(int id=0;id<=DECK_MAX_BUTTONS;++id)if(awaiting[id]){stale[id]=true;awaiting[id]=false;}
-        button_version=deck_model_buttons_version();live_version=deck_model_live_version();
+        button_version=taken.buttons_version;live_version=taken.live_version;
         image_missing=true;image_generation=deck_image_generation()-1;  /* an image that came while it waited */
     }
     lv_obj_set_hidden(K->area,false);

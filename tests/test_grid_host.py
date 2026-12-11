@@ -94,16 +94,16 @@ class LinkTests(unittest.TestCase):
         self.assertTrue(panel.keeps_pages_ahead())
         self.assertFalse(link().keeps_pages_ahead())
         panel.answer = lambda line: 'AD_CFG_END OK 1' if line == 'AD_CFG_END' else None
-        panel.push_ahead(1, [{'id': 1, 'label': 'A'}], 'two')
+        panel.push_ahead(1, [{'id': 1, 'label': 'A'}], 'two', 'one')
         self.assertEqual(panel.sent[0], 'AD_CFG_BEGIN +1')
-        self.assertEqual(json.loads(panel.sent[1][12:]), {'grid': [7, 4], 'buttons': [{'id': 1, 'label': 'A'}], 'page': 'two'})
+        self.assertEqual(json.loads(panel.sent[1][12:]), {'grid': [7, 4], 'buttons': [{'id': 1, 'label': 'A'}], 'page': 'two', 'of': 'one'})
         panel.sent.clear()
-        panel.push_ahead(-1, None, None)
-        self.assertEqual(panel.sent[:2], ['AD_CFG_BEGIN -1', 'AD_CFG_DATA {"none":true}'])
+        panel.push_ahead(-1, None, None, 'one')
+        self.assertEqual(panel.sent[:2], ['AD_CFG_BEGIN -1', 'AD_CFG_DATA {"none":true,"of":"one"}'])
         panel.sent.clear()
         panel.info['layoutMax'] = 100  # too large to send: the panel hears there is none, and waits for the host on a swipe
-        panel.push_ahead(1, [{'id': i, 'label': 'x' * 40} for i in range(1, 9)], 'big')
-        self.assertEqual(panel.sent[1], 'AD_CFG_DATA {"none":true}')
+        panel.push_ahead(1, [{'id': i, 'label': 'x' * 40} for i in range(1, 9)], 'big', 'one')
+        self.assertEqual(panel.sent[1], 'AD_CFG_DATA {"none":true,"of":"one"}')
 
     def test_an_unusable_grid_is_refused_at_the_handshake(self):
         self.assertRaises(ValueError, key_grid.grids_from_info, {'protocol': 5, 'cols': 9, 'rows': 4, 'grids': [[9, 4]]})
@@ -198,26 +198,26 @@ class PagesAheadTests(DaemonCase):
         return daemon
 
     def ahead(self, daemon):
-        return [(c.args[0], c.args[2], c.args[1] and [b['label'] for b in c.args[1]]) for c in daemon.panel.push_ahead.call_args_list]
+        return [(c.args[0], c.args[2], c.args[1] and [b['label'] for b in c.args[1]], c.args[3]) for c in daemon.panel.push_ahead.call_args_list]
 
     def test_the_pages_either_side_follow_the_shown_one(self):
         daemon = self.make_ahead()
         daemon.page = 'two'
         daemon.push_page(force=True)
         self.assertEqual(daemon.panel.push_buttons.call_args.kwargs, {'page': 'two'})
-        self.assertEqual(self.ahead(daemon), [(-1, 'one', ['first']), (1, 'three', ['third'])])
+        self.assertEqual(self.ahead(daemon), [(-1, 'one', ['first'], 'two'), (1, 'three', ['third'], 'two')])
         daemon.panel.push_ahead.reset_mock()
         daemon.push_page()  # the same page again (live values): the pages ahead are not sent again
         self.assertEqual(self.ahead(daemon), [])
         daemon.page = 'one'
         daemon.push_page()
-        self.assertEqual(self.ahead(daemon), [(-1, None, None), (1, 'two', ['second', 'open'])])
+        self.assertEqual(self.ahead(daemon), [(-1, None, None, 'one'), (1, 'two', ['second', 'open'], 'one')])
 
     def test_in_a_folder_there_are_none(self):
         daemon = self.make_ahead()
         daemon.page, daemon.folder_stack = 'folder', ['two']
         daemon.push_page(force=True)
-        self.assertEqual(self.ahead(daemon), [(-1, None, None), (1, None, None)])
+        self.assertEqual(self.ahead(daemon), [(-1, None, None, 'folder'), (1, None, None, 'folder')])
 
     def test_a_panel_that_does_not_keep_them_gets_none(self):
         daemon = self.make({'pages': {'one': [key(1, 'first')], 'two': [key(1, 'second')]}})

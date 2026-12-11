@@ -217,14 +217,16 @@ uint32_t deck_model_neighbour_version(int step)
     return n ? n->version : 0;
 }
 
-bool deck_model_take_neighbour(int step, uint32_t version)
+bool deck_model_take_neighbour(int step, uint32_t version, deck_taken_t *taken)
 {
     neighbour_t *n = neighbour_at(step), *back = neighbour_at(-step);
-    if (!n) return false;
+    if (!n || !taken) return false;
     model_lock();
     const bool ok = n->version == version && n->count >= 0 && s_context.page_no && s_context.page_no + step >= 1 &&
                     s_context.page_no + step <= s_context.pages;
     if (ok) {
+        /* The shown page as the UI built it, or changed since (its widgets then are not the page kept the other way). */
+        taken->left_current = s_buttons_version == taken->buttons_version && s_live_version == taken->live_version;
         /* The page left becomes the one the other way; the one beyond the new page is not known yet. */
         back->count = s_button_count;
         memcpy(back->buttons, s_buttons, sizeof(deck_button_t) * (size_t)s_button_count);
@@ -240,6 +242,9 @@ bool deck_model_take_neighbour(int step, uint32_t version)
         ++s_context_version;
         n->count = -1;
         ++n->version;
+        taken->buttons_version = s_buttons_version;
+        taken->live_version = s_live_version;
+        taken->behind_version = back->version;
     }
     model_unlock();
     return ok;
@@ -253,6 +258,13 @@ void deck_model_note_page_left(const char *page)
     model_lock();
     copy_text(s_left_page, sizeof(s_left_page), page ? page : "");
     s_left_at_us = esp_timer_get_time();
+    model_unlock();
+}
+
+void deck_model_page_acknowledged(const char *page)
+{
+    model_lock();
+    if (page && strcmp(page, s_context.page) == 0) s_left_page[0] = '\0';
     model_unlock();
 }
 
