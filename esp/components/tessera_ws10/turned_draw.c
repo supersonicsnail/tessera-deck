@@ -128,8 +128,19 @@ static void fill16(uint16_t *p, uint16_t color, int32_t n)
     }
     uint32_t *p32 = (uint32_t *)p;
     const uint32_t two = (uint32_t)color | ((uint32_t)color << 16);
-    for (int32_t i = 0; i < n / 2; ++i) {
-        p32[i] = two;
+    int32_t words = n / 2;
+    for (; words >= 8; words -= 8, p32 += 8) {
+        p32[0] = two;
+        p32[1] = two;
+        p32[2] = two;
+        p32[3] = two;
+        p32[4] = two;
+        p32[5] = two;
+        p32[6] = two;
+        p32[7] = two;
+    }
+    for (; words > 0; --words) {
+        *p32++ = two;
     }
     if (n & 1) {
         p[n - 1] = color;
@@ -165,19 +176,48 @@ static void turned_fill_blend(const stripe_t *s, const lv_area_t *a, lv_color_t 
     const int32_t h = lv_area_get_height(a);
     const int32_t step = s_turned.flip_y ? -1 : 1;
     const int32_t first = col_of(s, a->y1);
-    if (!mask) {  /* opacity only: flat areas repeat the same background, so the last result is kept */
-        uint16_t last_bg = (uint16_t)(row_of(s, a->x1)[first] - 1), last_res = 0;
+    if (!mask) {
+        /* Opacity only: each pixel on its own, so a column's run is done from its low address up, two pixels a word.
+         * Flat areas repeat the same background: the last pair and the last pixel are kept with their results. */
+        const int32_t low = LV_MIN(first, first + step * (h - 1));
+        uint16_t last_bg = (uint16_t)(row_of(s, a->x1)[low] - 1), last_res = 0;
+        uint32_t last_pair = 0, last_pair_res = 0;
+        bool have_pair = false;
+#define OPA_PX(px)                                                               \
+    do {                                                                         \
+        const uint16_t bg_ = (px);                                               \
+        if (bg_ != last_bg) {                                                    \
+            last_bg = bg_;                                                       \
+            last_res = bg_ == color16 ? bg_ : mix16(fg_prep, bg_, opa);          \
+        }                                                                        \
+        (px) = last_res;                                                         \
+    } while (0)
         for (int32_t x = a->x1; x <= a->x2; ++x) {
-            uint16_t *d = row_of(s, x) + first;
-            for (int32_t i = 0; i < h; ++i, d += step) {
-                const uint16_t bg = *d;
-                if (bg != last_bg) {
-                    last_bg = bg;
-                    last_res = bg == color16 ? bg : mix16(fg_prep, bg, opa);
+            uint16_t *d = row_of(s, x) + low;
+            int32_t n = h;
+            if (n > 0 && ((uintptr_t)d & 2)) {
+                OPA_PX(*d);
+                ++d;
+                --n;
+            }
+            uint32_t *d32 = (uint32_t *)d;
+            for (int32_t k = 0; k < n / 2; ++k) {
+                const uint32_t pair = d32[k];
+                if (pair != last_pair || !have_pair) {
+                    uint16_t lo = (uint16_t)pair, hi = (uint16_t)(pair >> 16);
+                    OPA_PX(lo);
+                    OPA_PX(hi);
+                    last_pair = pair;
+                    have_pair = true;
+                    last_pair_res = (uint32_t)lo | ((uint32_t)hi << 16);
                 }
-                *d = last_res;
+                d32[k] = last_pair_res;
+            }
+            if (n & 1) {
+                OPA_PX(d[n - 1]);
             }
         }
+#undef OPA_PX
         return;
     }
     for (int32_t x = a->x1; x <= a->x2; ++x) {
