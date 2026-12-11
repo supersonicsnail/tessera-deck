@@ -44,6 +44,7 @@
 #include "freertos/task.h"
 #include "ui/ui.h"
 #include "cJSON.h"
+#include "bsp/esp-bsp.h"
 #include "lvgl_private.h"  // lv_obj_class_t::name
 
 namespace {
@@ -372,10 +373,11 @@ std::atomic<bool> port_started{false};
 // Frame statistics: one entry per LVGL refresh that drew something. cpu_us is the LVGL task's own CPU time; LVGL's
 // draw units run in threads of their own, so work_us (the whole process, everything else is idle while a frame
 // draws) is the drawing work and wall_us the time from the start of the refresh to its last flush.
-struct Frame { int64_t at_us, cpu_us, work_us, wall_us; int64_t pixels; int flushes; int64_t after_scan_us; };
+struct Frame { int64_t at_us, cpu_us, work_us, wall_us; int64_t pixels; int flushes; int64_t after_scan_us; int64_t instr; };
 std::mutex stats_lock;
 std::vector<Frame> frames;
 std::vector<int64_t> touch_to_frame;
+int64_t refr_instr_start = 0;
 int64_t refr_cpu_start = 0, refr_start_us = 0, refr_work_start = 0, refr_wall_start = 0, refr_after_scan_us = -1;
 uint64_t scans_at_reset = 0;
 std::atomic<bool> in_refresh{false};  // between LVGL's REFR_START and REFR_READY
@@ -421,6 +423,9 @@ void attach_stats() {
     hw.draw_buffer_px = px;
 }
 
+// The panel-clock time the LVGL task sleeps until, -1 while it works: "settle" waits for it (sim_lvgl_settled).
+std::atomic<int64_t> lvgl_sleeps_until{-1};
+
 void lvgl_task(void *) {
     for (;;) {
         uint32_t wait_ms = 5;
@@ -430,7 +435,9 @@ void lvgl_task(void *) {
             lvgl_mutex.unlock();
         }
         wait_ms = std::clamp<uint32_t>(wait_ms, 1, static_cast<uint32_t>(port_cfg.task_max_sleep_ms));
+        lvgl_sleeps_until = sim_now_us() + static_cast<int64_t>(wait_ms) * 1000;
         sim_sleep_us(static_cast<int64_t>(wait_ms) * 1000);
+        lvgl_sleeps_until = -1;
     }
 }
 
@@ -440,6 +447,7 @@ void refr_event(lv_event_t *event) {
     if (code == LV_EVENT_REFR_START) {
         refr_cpu_start = thread_cpu_us();
         refr_work_start = process_cpu_us();
+        refr_instr_start = sim_instructions();
         refr_wall_start = steady_us();
         refr_start_us = sim_now_us();
         refr_after_scan_us = last_scan_us >= 0 ? refr_start_us - last_scan_us : -1;
@@ -451,7 +459,8 @@ void refr_event(lv_event_t *event) {
     const int64_t now = sim_now_us();
     std::lock_guard<std::mutex> hold(stats_lock);
     frames.push_back({now, thread_cpu_us() - refr_cpu_start, process_cpu_us() - refr_work_start,
-                      steady_us() - refr_wall_start, frame_pixels, frame_flushes, refr_after_scan_us});
+                      steady_us() - refr_wall_start, frame_pixels, frame_flushes, refr_after_scan_us,
+                      sim_instructions() - refr_instr_start});
     if (frames.size() > 20000) frames.erase(frames.begin(), frames.begin() + 10000);
     ++frames_total;
     int64_t changed;
@@ -591,11 +600,14 @@ static int64_t percentile(std::vector<int64_t> values, double p) {
 
 std::string sim_frame_stats_json(bool reset) {
     std::lock_guard<std::mutex> hold(stats_lock);
-    std::vector<int64_t> cpu, work, wall, pixels, gaps, after_scan;
+    std::vector<int64_t> cpu, work, wall, pixels, gaps, after_scan, instr;
+    int64_t instr_total = 0;
     int64_t flushes = 0;
     for (size_t i = 0; i < frames.size(); ++i) {
         if (frames[i].after_scan_us >= 0) after_scan.push_back(frames[i].after_scan_us);
         cpu.push_back(frames[i].cpu_us);
+        instr.push_back(frames[i].instr);
+        instr_total += frames[i].instr;
         work.push_back(frames[i].work_us);
         wall.push_back(frames[i].wall_us);
         pixels.push_back(frames[i].pixels);
@@ -605,13 +617,14 @@ std::string sim_frame_stats_json(bool reset) {
     const double span = frames.size() > 1 ? (frames.back().at_us - frames.front().at_us) / 1e6 : 0;
     int64_t pixel_total = 0;
     for (auto p : pixels) pixel_total += p;
-    char text[1280];
+    char text[1600];
     snprintf(text, sizeof(text),
              "{\"frames\":%zu,\"frames_total\":%llu,\"span_s\":%.3f,\"fps\":%.2f,\"cpu_us\":{\"p50\":%lld,\"p95\":%lld,"
              "\"max\":%lld},\"work_us\":{\"p50\":%lld,\"p95\":%lld},\"wall_us\":{\"p50\":%lld,\"p95\":%lld},"
              "\"pixels\":{\"total\":%lld,\"p50\":%lld,\"max\":%lld},\"flushes\":%lld,"
              "\"frame_gap_us\":{\"p50\":%lld,\"p95\":%lld,\"max\":%lld},\"touch_to_frame_us\":{\"n\":%zu,\"p50\":%lld,"
-             "\"p95\":%lld,\"max\":%lld},\"scans\":%llu,\"start_after_scan_us\":{\"p50\":%lld,\"p95\":%lld,\"max\":%lld}}",
+             "\"p95\":%lld,\"max\":%lld},\"scans\":%llu,\"start_after_scan_us\":{\"p50\":%lld,\"p95\":%lld,\"max\":%lld},"
+             "\"instr\":{\"p50\":%lld,\"p95\":%lld,\"max\":%lld,\"total\":%lld}}",
              frames.size(), static_cast<unsigned long long>(frames_total), span,
              span > 0 ? (frames.size() - 1) / span : 0.0, static_cast<long long>(percentile(cpu, 0.5)),
              static_cast<long long>(percentile(cpu, 0.95)), static_cast<long long>(percentile(cpu, 1.0)),
@@ -625,7 +638,9 @@ std::string sim_frame_stats_json(bool reset) {
              static_cast<long long>(percentile(touch_to_frame, 1.0)),
              static_cast<unsigned long long>(scans_total - scans_at_reset),
              static_cast<long long>(percentile(after_scan, 0.5)), static_cast<long long>(percentile(after_scan, 0.95)),
-             static_cast<long long>(percentile(after_scan, 1.0)));
+             static_cast<long long>(percentile(after_scan, 1.0)), static_cast<long long>(percentile(instr, 0.5)),
+             static_cast<long long>(percentile(instr, 0.95)), static_cast<long long>(percentile(instr, 1.0)),
+             static_cast<long long>(instr_total));
     if (reset) { frames.clear(); touch_to_frame.clear(); scans_at_reset = scans_total; }
     return text;
 }
@@ -698,7 +713,40 @@ std::string sim_ui_tree(bool all) {
     return out;
 }
 
+bool sim_lvgl_settled(int timeout_ms) {
+    const int64_t give_up = steady_us() + static_cast<int64_t>(timeout_ms) * 1000;
+    while (steady_us() < give_up) {
+        const int64_t until = lvgl_sleeps_until;
+        if (until >= 0 && until > sim_now_us()) return true;
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    return false;
+}
+
 void sim_hw_init() {}
+
+// The active screen redrawn whole `count` times in a row, as FQ_BENCH's "draw" does (frame buffers left alone): instructions per redraw (all threads, see
+// sim_instructions) and the time on this PC. A steady number to compare drawing changes with.
+std::string sim_redraw_bench(int count) {
+    if (!lvgl_mutex.try_lock_for(std::chrono::milliseconds(2000))) return "null";
+    std::vector<int64_t> instr, wall;
+    bsp_display_set_dry_run(true);  // drawing only (as FQ_BENCH "draw"): no waiting for a scan, which a frozen clock never ends
+    for (int i = 0; i < count; ++i) {
+        lv_obj_invalidate(lv_screen_active());
+        const int64_t start_instr = sim_instructions(), start_wall = steady_us();
+        lv_refr_now(nullptr);
+        instr.push_back(sim_instructions() - start_instr);
+        wall.push_back(steady_us() - start_wall);
+    }
+    bsp_display_set_dry_run(false);
+    lvgl_mutex.unlock();
+    char text[256];
+    snprintf(text, sizeof(text), "{\"instr\":{\"min\":%lld,\"p50\":%lld,\"max\":%lld},\"wall_us\":{\"min\":%lld,\"p50\":%lld}}",
+             static_cast<long long>(percentile(instr, 0.0)), static_cast<long long>(percentile(instr, 0.5)),
+             static_cast<long long>(percentile(instr, 1.0)), static_cast<long long>(percentile(wall, 0.0)),
+             static_cast<long long>(percentile(wall, 0.5)));
+    return text;
+}
 
 // FQ_BENCH's PPA, DMA and CPU copy timings (display_bench.c) mean nothing on a PC: the board's memory is the question.
 extern "C" esp_err_t bsp_display_bench_memory(char *json, size_t size)
