@@ -10,6 +10,7 @@
 #include "esp_hosted.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_netif_sntp.h"
 #include "esp_random.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -18,6 +19,7 @@
 #include "link/link_server.h"
 #include "mdns.h"
 #include "protocol_version.h"
+#include "time_service.h"
 
 #define BOARD_ID_TEXT "tessera-p4-ws10"
 #define STR2(x) #x
@@ -442,6 +444,26 @@ static void on_disconnected(uint16_t reason)
     schedule_retry(0);
 }
 
+/* The network clock (docs/WIFI.md, presence): started once Wi-Fi is up and a computer has told the panel its zone,
+ * since SNTP sets real UTC. It then keeps the away clock right without a computer. pool.ntp.org, or the router's
+ * server when DHCP offers one. */
+static bool s_sntp_started;
+static void on_network_time(struct timeval *tv)
+{
+    (void)tv;
+    time_service_network_synced();
+}
+static void start_network_time(void)
+{
+    if (s_sntp_started || !time_service_zone_known()) return;
+    esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+    config.sync_cb = on_network_time;
+    if (esp_netif_sntp_init(&config) == ESP_OK) {
+        s_sntp_started = true;
+        ESP_LOGI(TAG, "Network time: asking pool.ntp.org");
+    }
+}
+
 static void on_got_ip(uint32_t address)
 {
     timer_stop(s_dhcp_timer);
@@ -507,6 +529,7 @@ static void handle(const wifi_msg_t *msg)
         break;
     case EV_GOT_IP:
         on_got_ip(msg->ip);
+        start_network_time();
         break;
     case EV_DHCP_TIMEOUT:
         set_state(WIFI_SVC_FAILED, WIFI_REASON_NO_IP);
@@ -514,7 +537,10 @@ static void handle(const wifi_msg_t *msg)
         schedule_retry(0);
         break;
     case EV_RSSI:
-        if (wifi_service_connected()) set_rssi(read_rssi());
+        if (wifi_service_connected()) {
+            set_rssi(read_rssi());
+            start_network_time();  /* the zone may have come from a computer since the network came up */
+        }
         break;
     case EV_TRANSPORT_FAILED:
         ESP_LOGW(TAG, "The link to the Wi-Fi chip failed; Wi-Fi stays off until new settings or a restart");

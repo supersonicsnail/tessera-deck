@@ -38,8 +38,8 @@ import remote_devices
 from t3_service import T3Service
 T3_ACTIONS = ('open', 'close', 'answer', 'reply', 'stop')  # taps on the panel's T3 screen
 from system_audio import MediaReader, control_audio, control_media, read_audio
-from host_runtime import (DEFAULT_PORT, InstanceLock, SuspendableRLock, _installed_ports, candidate_ports, device_name,
-                          pinned_port,
+from host_runtime import (DEFAULT_PORT, InstanceLock, SuspendableRLock, _espressif_ports, _installed_ports,
+                          candidate_ports, device_name, pinned_port,
                           is_remembered_panel, remember_port, session_locked)
 from system_stats import SystemStats, gauge_state
 
@@ -173,6 +173,9 @@ def port_trouble(port, exc):
         return (f'{port} does not take data. If the panel has no firmware yet, install it in the editor: '
                 'Panel, then Panel firmware and updates.')
     return f'{port}: {exc}'
+
+
+USB_CHECK_SECONDS = 2  # on Wi-Fi, how often the USB ports are listed to notice a cable plugged in
 
 
 class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
@@ -792,9 +795,12 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
     def heartbeat(self, panel, now):
         """One beat: keeps the panel's PC indicator lit and its clock right without Wi-Fi."""
         panel.send_line('AD_PING')
-        hours = self.clock_format()
+        local = time.localtime()
+        # The format and the offset from UTC: the panel keeps real UTC with it, so its network clock stays right
+        # while the computer is away. A daylight-saving switch changes the offset and is sent at once, like a new format.
+        hours = f'{self.clock_format()} {local.tm_gmtoff // 60:+d}'
         if now - self.clock_sent_at >= CLOCK_INTERVAL or hours != self.clock_hours_sent:  # a new format shows at once
-            panel.send_line(f'AD_TIME {time.strftime("%Y-%m-%dT%H:%M:%S")} {hours}')
+            panel.send_line(f'AD_TIME {time.strftime("%Y-%m-%dT%H:%M:%S", local)} {hours}')
             self.clock_sent_at, self.clock_hours_sent = now, hours
         if now - self.boot_asked_at >= BOOT_CHECK_INTERVAL:  # the reader loop compares the answer's bootId
             panel.send_line('{"cmd":"get_info"}')
@@ -1198,6 +1204,28 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
         if self.passed_over and (self.panel is None or self.connection_failed.is_set()):
             with contextlib.suppress(ImportError, OSError):
                 self.forget_unplugged(_installed_ports())
+        self.usb_tick()
+
+    def usb_tick(self):
+        """On Wi-Fi, a panel's USB port that appears (the cable was plugged in) moves the host to USB: the Wi-Fi link is
+        let go and the reconnect tries USB first. A port that was already there, or that failed before, does not."""
+        if not self.on_wifi_link() or self.panel is None or self.connection_failed.is_set():
+            self.usb_ports_seen = None
+            return
+        if pinned_port(self.device_state_path.parent) or self.args.port:
+            return
+        now = time.monotonic()
+        if now - getattr(self, 'usb_checked_at', float('-inf')) < USB_CHECK_SECONDS:
+            return
+        self.usb_checked_at = now
+        try:
+            ports = set(_espressif_ports()) - set(self.passed_over)
+        except (ImportError, OSError):
+            return
+        seen, self.usb_ports_seen = getattr(self, 'usb_ports_seen', None), ports
+        if seen is not None and ports - seen:
+            self.log(f'USB cable plugged in ({", ".join(sorted(ports - seen))}): moving the panel to USB')
+            self.fail_link(self.panel)
 
     def open_panel(self):
         """USB first, when a panel is plugged in; otherwise the panel over Wi-Fi, if this computer is paired with it."""
@@ -1278,7 +1306,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                         self.attach_t3()
                         connect_error = None
                         threading.Thread(target=self.reader_loop, args=(self.panel,), daemon=True).start()
-                        self.clock_sent_at = float('-inf')
+                        self.clock_sent_at, self.night_sent = float('-inf'), None
                         threading.Thread(target=self.heartbeat_loop, args=(self.panel,), daemon=True).start()
                         self.ambient_active, self.ambient_requested, self.ambient_sent = False, False, ''
                         with self.state_lock:
