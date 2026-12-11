@@ -145,7 +145,8 @@ def main(argv=None):
     for fw_file, fw_name, host_name in [(main_cpp, 'OTA_CHUNK', 'OTA_CHUNK'), (main_cpp, 'OTA_ACK_BYTES', 'OTA_WINDOW'),
                                         (images, 'ImgChunk', 'IMG_CHUNK'), (images, 'ImgAckBytes', 'IMG_WINDOW'),
                                         (images, 'CacheLimit', 'PANEL_CACHE_BYTES'),
-                                        (main_cpp, 'LAYOUT_MAX', 'OFFLINE_LAYOUT_BYTES')]:
+                                        (main_cpp, 'LAYOUT_MAX', 'OFFLINE_LAYOUT_BYTES'),
+                                        (main_cpp, 'BIN_PIECE_MAX', 'BIN_PIECE')]:
         try:
             fw, host = c_constant(fw_file, fw_name), py_constant(serial_py, host_name)
             check(fw == host, f'{fw_name} = host {host_name}', f'{fw} / {host}')

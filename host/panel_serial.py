@@ -40,6 +40,7 @@ OTA_ANSWER_SECONDS = 5  # the panel answers a window within tens of milliseconds
 OTA_LOST_ANSWERS = 2  # windows in a row that may stay unanswered; unread windows would overflow the panel's buffer
 IMG_CHUNK = 512  # image bytes per AD_IMG_DATA line; ImgChunk in esp/main/deck_images.cpp
 IMG_WINDOW = 2048  # the panel acknowledges every IMG_WINDOW image bytes; ImgAckBytes in esp/main/deck_images.cpp
+BIN_PIECE = 16384  # raw bytes per AD_IMG_BIN / AD_OTA_BIN piece over Wi-Fi; BIN_PIECE_MAX in esp/main/main.cpp
 # Handshake "reset" reasons that mean the panel crashed or lost power rather than being restarted on purpose.
 CRASH_RESETS = {'panic': 'a crash', 'int_wdt': 'a hang (interrupt watchdog)', 'task_wdt': 'a hang (task watchdog)',
                 'wdt': 'a hang (watchdog)', 'brownout': 'a power dip (brownout)'}
@@ -236,6 +237,22 @@ class PanelSerial:
             if self.ser.write(raw) != len(raw):
                 raise OSError('Incomplete USB write')
 
+    carries_binary = False  # PanelLink: the encrypted TCP stream takes raw bytes; the USB console keeps hex lines
+
+    def binary_piece(self) -> int:
+        """Bytes per binary piece on this link, or 0 for hex lines (USB, or a panel without "bin" in get_info)."""
+        if not self.carries_binary:
+            return 0
+        piece = getattr(self, 'info', {}).get('bin')
+        return min(piece, BIN_PIECE) if type(piece) is int and piece >= 1024 else 0
+
+    def send_piece(self, verb, offset, data):
+        """One binary piece: the header line, then exactly len(data) raw bytes (docs/PROTOCOL.md, binary pieces)."""
+        raw = f'{verb} {offset} {len(data)}\n'.encode() + data
+        with self.write_lock:
+            if self.ser.write(raw) != len(raw):
+                raise OSError('Incomplete write')
+
     def read_lines(self):
         self.rx.extend(self.ser.read(max(1, min(self.ser.in_waiting, 4096))))
         if len(self.rx) > 32768:
@@ -290,7 +307,14 @@ class PanelSerial:
             self.send_line(f'AD_OTA_BEGIN {len(data)} {hashlib.sha256(data).hexdigest()}')
             self.expect('AD_OTA_BEGIN', 'OK', 30)
             silent = 0
-            for offset in range(0, len(data), OTA_CHUNK):
+            piece = self.binary_piece()
+            for offset in range(0, len(data) if piece else 0, piece or 1):  # over Wi-Fi: raw pieces, each answered
+                self.send_piece('AD_OTA_BIN', offset, data[offset:offset + piece])
+                done = min(len(data), offset + piece)
+                if not self.ota_confirmed(done, OTA_ANSWER_SECONDS):
+                    raise TimeoutError('The panel did not answer AD_OTA_BIN')
+                progress(done * 100 / len(data))
+            for offset in range(0, len(data) if not piece else 0, OTA_CHUNK):
                 self.send_line(f'AD_OTA_DATA {offset} ' + data[offset:offset + OTA_CHUNK].hex())
                 done = min(len(data), offset + OTA_CHUNK)
                 if done % OTA_WINDOW == 0 or done == len(data):  # wait while the panel erases and writes flash
@@ -368,7 +392,12 @@ class PanelSerial:
                 # As for firmware updates, the panel answers every IMG_WINDOW bytes and the host waits for it,
                 # so the 8 KB receive buffer cannot overrun and no pauses are needed.
                 self.send_line(f'AD_IMG_BEGIN {name} {len(raw)} {zlib.crc32(raw)} ack')
-                for offset in range(0, len(raw), IMG_CHUNK):
+                piece = self.binary_piece()
+                if piece:  # over Wi-Fi: raw pieces, half the bytes of hex, each acknowledged
+                    for offset in range(0, len(raw), piece):
+                        self.send_piece('AD_IMG_BIN', offset, raw[offset:offset + piece])
+                        self._image_answer(f'AD_IMG_DATA OK {min(len(raw), offset + piece)}', 'the image data')
+                for offset in range(0, len(raw) if not piece else 0, IMG_CHUNK):
                     self.send_line(f'AD_IMG_DATA {offset} ' + raw[offset:offset + IMG_CHUNK].hex())
                     done = min(len(raw), offset + IMG_CHUNK)
                     if done % IMG_WINDOW == 0 or done == len(raw):

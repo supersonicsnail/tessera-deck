@@ -69,6 +69,33 @@ class ImageCacheTests(unittest.TestCase):
             panel.push_assets([{'icon': 'im:a'}], Mock(read=lambda name: raw))
         return sleep
 
+    def test_over_wifi_an_image_goes_in_raw_16_kb_pieces_each_waited_for(self):
+        panel, raw = self.panel({'imgAck': 1, 'bin': 16384}), image(12, 40000)
+        panel.carries_binary = True
+        pieces = []
+
+        def write(data):
+            head, _, body = data.partition(b'\n')
+            verb, offset, length = head.decode().split()
+            self.assertEqual((verb, len(body)), ('AD_IMG_BIN', int(length)))
+            self.assertEqual(body, raw[int(offset):int(offset) + int(length)])
+            pieces.append(int(length))
+            panel.wire.append(head.decode())
+            panel.asset_reply, _ = f'AD_IMG_DATA OK {int(offset) + int(length)}', panel.asset_done.set()
+            return len(data)
+        panel.ser.write = write
+        self.push(panel, raw)
+        self.assertEqual(pieces, [16384, 16384, 40000 - 32768])
+        self.assertEqual(panel.wire, [f'AD_IMG_BEGIN im:a 40000 {zlib.crc32(raw)} ack', 'AD_IMG_BIN 0 16384', 'wait',
+                                      'AD_IMG_BIN 16384 16384', 'wait', 'AD_IMG_BIN 32768 7232', 'wait',
+                                      'AD_IMG_END', 'wait'])
+
+    def test_a_panel_with_bin_on_usb_still_gets_hex_lines(self):
+        panel, raw = self.panel({'imgAck': 1, 'bin': 16384}), image(12, 5000)
+        self.push(panel, raw)
+        self.assertTrue(panel.wire[1].startswith('AD_IMG_DATA 0 '))
+        panel.ser.write.assert_not_called()
+
     def test_a_panel_with_img_ack_gets_512_byte_lines_and_is_waited_for_every_2048_bytes(self):
         panel, raw = self.panel({'imgAck': 1}), image(12, 5000)
         sleep = self.push(panel, raw)

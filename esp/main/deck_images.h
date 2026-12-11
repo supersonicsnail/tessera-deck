@@ -21,3 +21,6 @@ void deck_image_keep(const std::vector<std::string>& ids);
 uint32_t deck_image_generation();
 // USB task only; publishes immutable decoded frames after complete validation.
 bool deck_image_command(const char* line, std::string& response);
+/* The bytes of one AD_IMG_BIN piece at `offset` (Wi-Fi binary transfer): answers like an acknowledged AD_IMG_DATA,
+ * "AD_IMG_DATA OK <bytes received>" after every piece, or "AD_IMG_DATA INVALID". */
+void deck_image_bytes(unsigned offset, const uint8_t* data, size_t length, std::string& response);
