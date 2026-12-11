@@ -12,6 +12,7 @@ This fork now runs on one hardware setup only: the Waveshare ESP32-P4-WIFI6-DB w
 - Editor: a T3 Code page (More → T3 Code …, or T3 Code on the rail) to enter T3 Code's address and sign in once: the browser opens T3 Code's approval page, and you paste the address it lands on. It shows whether the host is connected and the threads the panel shows. The sign-in is sealed for your account and never goes into a profile or an export. The host picks up a sign-in, a sign-out or a new address by itself.
 - Removed: *Connect Claude Code* and the editor's Agents screen. `deckctl hooks claude` and `deckctl adapter` still set `$(var:claude)` for keys, and uninstalling still takes Tessera's old Claude Code hooks out.
 - Editor: the rail and the widget list say T3 Code instead of Agents, and a saved rail with the old agents screen keeps the T3 Code screen when you press Apply. The mixer screen's note says up to five programs, as the panel shows.
+- Flash layout for the 32 MB flash: two 8 MB app slots (from 6 MB), 2 MB kept for an ESP32-C5 image, 12 MB LittleFS kept for key images, and a 2 MB layout store. Install with *Everything* once; updates keep the layout after that.
 - Removed: the firmware, docs and photos for the GUITION, CrowPanel, Sunton and Waveshare 7-inch boards, the printable consoles, and the project website page.
 
 ## 1.2.13
