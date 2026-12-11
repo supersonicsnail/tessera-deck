@@ -25,7 +25,7 @@ The host and the panel talk over UART0 of the ESP32-P4 at 921600 baud, through t
 | `AD_CFG_BEGIN`, `AD_CFG_DATA <chunk>`, `AD_CFG_END` | `AD_CFG_BEGIN OK`, none, then `AD_CFG_END OK <keys>`, `INVALID`, `TOO_BIG <layoutMax>` or (protocol 5) `GRID <cols>x<rows>` | Pushes the key layout (JSON, chunked). See [Layout](#layout). |
 | `AD_GRID <cols>x<rows>` | `AD_GRID OK <cols>x<rows>` or `AD_GRID INVALID` | Switches to one of the panel's `grids` and keeps the choice (protocol 5). The keys on show are rearranged by the rules in [Key grids](GRID.md). The host takes the grid from the answer and pushes the page for the new grid. |
 | `AD_IMG_BEGIN <id> <bytes> <crc32> [ack]`, `AD_IMG_DATA <offset> <hex>`, `AD_IMG_END` | `AD_IMG_END OK <id>`, `INVALID` or `FULL`; with `ack` also `AD_IMG_DATA OK <bytes received>` or `AD_IMG_DATA INVALID` | Uploads a key image. `FULL` means the image cache (8 MiB) cannot hold it. See [Image upload](#image-upload). |
-| `AD_CONTEXT {"profile":"…","page":"…","canBack":true}` | `AD_CONTEXT OK` or `INVALID` | Profile, page and back state for the header. |
+| `AD_CONTEXT {"profile":"…","page":"…","canBack":true}` | `AD_CONTEXT OK` or `INVALID` | Profile, page and back state for the header. It may also carry `pageNo` and `pages` (the page's place among the pages a swipe moves between, from 1; left out inside a folder) and `profileNo` and `profiles`: the panel draws the page dots from them and asks for no step past either end. |
 | `AD_FEEDBACK ok <id>` or `AD_FEEDBACK alert <id>` | `AD_FEEDBACK OK` or `INVALID` | Ends the pressed highlight with a green or red flash. |
 | `AD_BRIGHTNESS <1-100>` | `AD_BRIGHTNESS OK <level>`, `FAILED <level>` or `INVALID` | Sets the backlight and stores the level on the panel. |
 | `AD_DISPLAY_DIM <0-100>` | `AD_DISPLAY_DIM OK <level>`, `FAILED <level>` or `INVALID` | Dims the backlight without changing the stored level. |
@@ -92,6 +92,7 @@ A color is a hex string. A wrong color, an unknown `k` or a missing name makes t
 | `{"type":"screen","name":"deck","by":"touch"}` | A touch left the ambient screen (protocol 3). | Stops showing the ambient clock. |
 | `{"type":"view","v":N}` | The rail opened a screen: 0 keys, 1 T3, 2 mixer, 3 status. | Counts the tap as activity and reads the sound devices when the mixer opens. |
 | `{"type":"rail","i":N}` | Rail button N was touched. | Switches to the page shortcut or runs the steps of an `act` shortcut. |
+| `{"type":"nav","do":"page"\|"profile"\|"back","step":1\|-1}` | A sideways swipe on the keys (two fingers for `profile`), or the header's Back button (`back`). | Moves one page or profile that way, never past the ends; `back` leaves the folder, or returns to where a rail shortcut came from. |
 | `{"type":"t3","do":"open\|close\|answer\|reply\|stop","id":"…"}` | A thread was opened or closed, or a button on it touched. `answer` carries `a` (the option picked per question, a list for a multi-select one), `reply` carries `r` (the quick reply's number). | Asks T3 Code: answers the question, sends the reply or stops the thread. |
 | `{"type":"fader","id":"…","level":0-100}` | A fader was dragged. | Sets that audio target's volume. |
 | `{"type":"mute","id":"…"}` | A mute button was touched. | Toggles mute. |

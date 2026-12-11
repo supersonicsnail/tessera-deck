@@ -272,6 +272,88 @@ class Touch(PanelCase):
 
 
 @needs_panel
+class Swipes(PanelCase):
+    """Sideways swipes on the keys: one finger asks for the next or previous page, two fingers for the next or previous
+    profile, a swipe right in a folder is Back. The host moves; the panel only asks, and never at the ends."""
+
+    def setUp(self):
+        super().setUp()
+        self.link.heartbeat()
+
+    def context(self, **place):
+        body = dict({'profile': 'main', 'page': 'two', 'canBack': False}, **place)
+        self.assertEqual(self.link.request('AD_CONTEXT ' + json.dumps(body), 'AD_CONTEXT '), 'AD_CONTEXT OK')
+        self.panel.sleep(100)
+
+    def nav(self, seconds=2):
+        return self.link.json('nav', seconds=seconds)
+
+    def no_nav(self):
+        with self.assertRaises(TimeoutError):
+            self.link.json('nav', seconds=0.5)
+
+    def test_one_finger_moves_along_the_pages_and_presses_nothing(self):
+        self.context(pageNo=2, pages=3, profileNo=1, profiles=2)
+        self.panel.swipe(900, 400, 500, 400)
+        self.assertEqual(self.nav(), {'type': 'nav', 'do': 'page', 'step': 1})
+        self.link.heartbeat()
+        self.panel.swipe(500, 400, 900, 400)
+        self.assertEqual(self.nav(), {'type': 'nav', 'do': 'page', 'step': -1})
+        with self.assertRaises(TimeoutError):
+            self.link.json('deck_event', seconds=0.3)
+
+    def test_the_last_page_asks_for_nothing_further(self):
+        self.context(pageNo=3, pages=3)
+        self.panel.swipe(900, 400, 500, 400)
+        self.no_nav()
+        self.assertAlive()
+
+    def test_two_fingers_move_along_the_profiles(self):
+        self.context(pageNo=1, pages=1, profileNo=1, profiles=3)
+        self.panel.swipe(900, 300, 500, 300, fingers=2)
+        self.assertEqual(self.nav(), {'type': 'nav', 'do': 'profile', 'step': 1})
+        self.link.heartbeat()
+        self.panel.swipe(500, 300, 900, 300, fingers=2)  # the first profile: nothing before it
+        self.no_nav()
+
+    def test_lifting_one_of_two_resting_fingers_is_not_a_swipe(self):
+        """The GT9271 lists only the fingers that are down, so when the first comes up LVGL's point jumps to the other."""
+        self.context(pageNo=1, pages=3, profileNo=1, profiles=3)
+        self.panel.touch((500, 300), (900, 300))
+        self.panel.sleep(150)
+        self.panel.touch((900, 300))
+        self.panel.sleep(150)
+        self.panel.touch()
+        self.no_nav()
+        with self.assertRaises(TimeoutError):
+            self.link.json('deck_event', seconds=0.3)
+
+    def test_the_new_profile_shows_its_name_for_a_second(self):
+        self.context(pageNo=1, pages=1, profileNo=1, profiles=2)
+        self.panel.swipe(900, 300, 500, 300, fingers=2)
+        self.nav()
+        self.context(profile='coding', page='main', pageNo=1, pages=1, profileNo=2, profiles=2)
+        tree = self.panel.ui_tree()
+        self.assertEqual(sum(1 for item in tree if item.get('text') == 'Coding'), 2, 'the chip and the toast')
+        self.panel.advance(1200)
+        self.panel.sleep(100)
+        self.assertEqual(sum(1 for item in self.panel.ui_tree() if item.get('text') == 'Coding'), 1, 'the toast stayed')
+
+    def test_in_a_folder_a_swipe_right_is_back_and_left_does_nothing(self):
+        self.context(canBack=True, profileNo=1, profiles=2)
+        self.panel.swipe(900, 400, 500, 400)
+        self.no_nav()
+        self.panel.swipe(500, 400, 900, 400)
+        self.assertEqual(self.nav()['do'], 'back')
+
+    def test_a_locked_panel_asks_for_nothing(self):
+        self.context(pageNo=1, pages=3)
+        self.assertEqual(self.link.request('AD_PANEL_LOCK 1', 'AD_PANEL_LOCK '), 'AD_PANEL_LOCK OK 1')
+        self.panel.swipe(900, 400, 500, 400)
+        self.no_nav()
+
+
+@needs_panel
 class TouchAt0x14(PanelCase):
     panel_options = {'touch_addr': 0x14}
 

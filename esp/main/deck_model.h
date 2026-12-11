@@ -91,6 +91,8 @@ typedef struct {
     char profile[DECK_CONTEXT_TEXT_MAX + 1];
     char page[DECK_CONTEXT_TEXT_MAX + 1];
     bool can_go_back;
+    /* Where a sideways swipe can go, numbered from 1; 0 when the host did not say (in a folder there is no page row). */
+    uint8_t page_no, pages, profile_no, profiles;
 } deck_context_t;
 
 void deck_model_init(void);
@@ -103,6 +105,9 @@ uint32_t deck_model_buttons_version(void);
 /* Bumped when only live gauge values changed; the UI updates them in place. */
 uint32_t deck_model_live_version(void);
 void deck_model_set_context(const char *profile, const char *page, bool can_go_back);
+/* The same, with the page's place among the profile's pages and the profile's among the profiles (0 = not given). */
+void deck_model_set_context_at(const char *profile, const char *page, bool can_go_back, int page_no, int pages,
+                               int profile_no, int profiles);
 deck_context_t deck_model_context(void);
 uint32_t deck_model_context_version(void);
 

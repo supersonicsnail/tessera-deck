@@ -48,7 +48,8 @@ This page lists what the latest release does, as it works on Windows. [Tessera o
 | Hold **Home** | Locks the profile: the panel stops following the program in front, and Home turns orange. Hold it again to unlock. |
 | Two quick taps | Run the *Double-press* actions. A key with a double press waits about a third of a second before its normal action runs. |
 | Hold a key marked *Hold to confirm* | Runs only after a 0.6 s hold while a ring fills. Lifting or sliding off earlier does nothing. |
-| Swipe right on the keys | Goes back, like Keys on the rail after a shortcut. A swipe never presses the key it starts on. |
+| Swipe left or right on the keys, one finger | Next or previous page of the profile. Pages a folder key opens are left out: inside a folder a swipe right is Back. The dots under the keys show which page you are on, and at the first or last page they give a short shake. A swipe never presses the key it starts on. |
+| Swipe left or right with two fingers | Next or previous profile, in the order of the profile list (no wrap). The new profile's name shows over the keys for a second. |
 | Touch a dark screen | Wakes the panel without pressing a key. |
 | *Lock panel* step | The panel ignores taps on keys and the rail. The logo becomes a lock badge. Hold it for 2 s to unlock. |
 

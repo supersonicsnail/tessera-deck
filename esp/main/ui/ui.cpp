@@ -276,12 +276,28 @@ void confirm_tick() {
     if(millis()-confirm_started<ConfirmMs)return;
     const int slot=confirm_slot;confirm_stop();send_press(slot,false);
 }
-/* There is no next or previous page: a swipe right is Back, the line the Keys button sends while the keys
- * show. A swipe is never a tap on the key it started on. */
-void go_back() {
+/* Swipes on the keys (docs/USING.md, "Swipes"): one finger sideways moves along the profile's pages, two fingers along
+ * the profiles; inside a folder a swipe right is Back. The host moves and pushes the page; the panel only asks. A swipe
+ * is never a tap on the key it started on. */
+int (*finger_peak)()=nullptr,(*finger_now)()=nullptr;  /* the most fingers during this touch, and now; none natively: one */
+lv_obj_t *page_dots=nullptr,*profile_toast=nullptr,*profile_toast_label=nullptr;
+uint32_t toast_until=0;bool toast_shown=false;
+int toast_for=0;  /* the profile number a two-finger swipe asked for: its name shows when the host gets there */
+void send_nav(const char *what,int step) {
     if(deck_model_locked()||!deck_model_host_linked(HostTimeoutMs))return;
-    for(int i=0;i<rail_count;++i)if(rail_list[i].kind==ViewKeys){
-        char line[40];snprintf(line,sizeof(line),"{\"type\":\"rail\",\"i\":%d}",i);deck_model_queue_line(line);return;}
+    char line[48];snprintf(line,sizeof(line),"{\"type\":\"nav\",\"do\":\"%s\",\"step\":%d}",what,step);deck_model_queue_line(line);
+}
+void go_back() {send_nav("back",-1);}
+/* At the first or last page the dots (or, past the first or last profile, the profile chip) give a short shake toward the
+ * swipe: there is nothing further. Only that small thing moves, so the keys are not drawn again. */
+void shake(lv_obj_t *what,int step) {
+    if(!what||lv_obj_is_hidden(what))return;
+    lv_anim_t shake;lv_anim_init(&shake);lv_anim_set_var(&shake,what);lv_anim_set_values(&shake,0,180);lv_anim_set_duration(&shake,220);
+    lv_anim_set_user_data(&shake,reinterpret_cast<void*>(static_cast<intptr_t>(step)));
+    lv_anim_set_custom_exec_cb(&shake,[](lv_anim_t *anim,int32_t v){
+        const int step=static_cast<int>(reinterpret_cast<intptr_t>(lv_anim_get_user_data(anim)));
+        lv_obj_set_style_translate_x(static_cast<lv_obj_t*>(anim->var),-step*sc(10)*lv_trigo_sin(static_cast<int16_t>(v))/LV_TRIGO_SIN_MAX,0);});
+    lv_anim_start(&shake);
 }
 void swipe(lv_event_t *) {
     auto *indev=lv_indev_active();if(!indev)return;
@@ -289,7 +305,38 @@ void swipe(lv_event_t *) {
     const lv_dir_t dir=lv_indev_get_gesture_dir(indev);
     if(dir!=LV_DIR_LEFT&&dir!=LV_DIR_RIGHT)return;
     lv_indev_wait_release(indev);
-    if(dir==LV_DIR_RIGHT)go_back();
+    const int step=dir==LV_DIR_LEFT?1:-1;  /* the keys go left: the next page comes in from the right */
+    const auto context=deck_model_context();
+    if(finger_peak&&finger_peak()>=2) {
+        /* One of two fingers came up: LVGL's point jumped to the other finger, which looks like a fast swipe. Not one. */
+        if(finger_now&&finger_now()<finger_peak())return;
+        if(context.profiles&&(context.profile_no+step<1||context.profile_no+step>context.profiles)){shake(profile_chip,step);return;}
+        toast_for=context.profile_no?context.profile_no+step:-1;send_nav("profile",step);return;
+    }
+    if(context.can_go_back||!context.pages){if(step<0)go_back();return;}  /* a folder, or a host that gave no page row */
+    if(context.page_no+step<1||context.page_no+step>context.pages) {
+        if(step<0)go_back();  /* the first page: back to where a rail shortcut came from, if one did, so no shake */
+        else shake(page_dots,step);
+        return;
+    }
+    send_nav("page",step);
+}
+/* One dot per page of the profile, the current one lit, in the edge under the keys; none for a single page or in a folder. */
+void update_dots(const deck_context_t& context) {
+    if(!page_dots)return;
+    const int count=context.pages>1&&!context.can_go_back?LV_MIN(context.pages,12):0;
+    lv_obj_set_hidden(page_dots,!count);
+    if(!count)return;
+    while(static_cast<int>(lv_obj_get_child_count(page_dots))>count)lv_obj_delete(lv_obj_get_child(page_dots,-1));
+    while(static_cast<int>(lv_obj_get_child_count(page_dots))<count)box(page_dots,0,0,sc(8),sc(8),sc(4),Line);
+    const int lit=LV_MIN(context.page_no,12)-1;
+    for(int i=0;i<count;++i)set_color(lv_obj_get_child(page_dots,i),LV_STYLE_BG_COLOR,i==lit?Accent:Line);
+}
+/* After a two-finger swipe the new profile's name shows over the keys for a second. */
+void show_profile_toast(const char *name) {
+    if(!profile_toast)return;
+    lv_label_set_text(profile_toast_label,name);lv_obj_set_hidden(profile_toast,false);lv_obj_move_foreground(profile_toast);
+    toast_until=millis()+1000;toast_shown=true;
 }
 void back_pressed(lv_event_t *) {go_back();}
 /* The touch that is down now is spent: it must not press or hold what shows next. */
@@ -591,11 +638,15 @@ void refresh_chip() {
 void update_context() {
     const auto context=deck_model_context();
     char name[64];
+    char was[sizeof(profile_text)];snprintf(was,sizeof(was),"%s",profile_text);
+    const bool arrived=toast_for&&(toast_for<0||context.profile_no==toast_for);  /* -1: a host that gave no number */
     title_case(context.page,name,sizeof(name));title_case(context.profile,profile_text,sizeof(profile_text));
     if(strcmp(lv_label_get_text(page_label),name))lv_label_set_text(page_label,name);
     lv_obj_set_hidden(back_button,!context.can_go_back);
     lv_obj_set_x(page_label,Pad+(context.can_go_back?BackW+sc(12):0));  /* the title moves over for the Back button */
     refresh_chip();context_version=deck_model_context_version();
+    update_dots(context);
+    if(arrived&&strcmp(was,profile_text)){toast_for=0;show_profile_toast(profile_text);}
     refresh_rail();
 }
 
@@ -1502,6 +1553,7 @@ void update(lv_timer_t*) {
         if(live_version!=deck_model_live_version())update_live();
     }
     if(context_version!=deck_model_context_version())update_context();
+    if(toast_shown&&static_cast<int32_t>(millis()-toast_until)>=0){toast_shown=false;lv_obj_set_hidden(profile_toast,true);}
     if(rail_version!=deck_model_rail_version())build_rail();
     /* The list is rebuilt only while it shows: behind an open thread or another screen only the rail dot follows. The
      * open thread follows only while it shows, so a new message is never drawn behind the mixer or the clock. */
@@ -1577,6 +1629,18 @@ extern "C" void ui_init(void) {
     lv_obj_add_event_cb(keys_area,swipe,LV_EVENT_GESTURE,nullptr);
     keys_veil=box(views[ViewKeys],Pad,Top+HeadH,ContentW,H-Top-HeadH-Top,0,Bg);lv_obj_set_clickable(keys_veil,false);
     lv_obj_set_hidden(keys_veil,true);
+    page_dots=clear_box(views[ViewKeys],0,H-Top+(Top-sc(8))/2,LV_SIZE_CONTENT,sc(8));
+    lv_obj_set_flex_flow(page_dots,LV_FLEX_FLOW_ROW);lv_obj_set_style_pad_column(page_dots,sc(10),0);
+    lv_obj_align(page_dots,LV_ALIGN_TOP_MID,0,H-Top+(Top-sc(8))/2);lv_obj_set_hidden(page_dots,true);lv_obj_set_clickable(page_dots,false);
+    {
+        const int th=sc(64);
+        profile_toast=box(views[ViewKeys],0,0,LV_SIZE_CONTENT,th,th/2,RailOn);lv_obj_set_clickable(profile_toast,false);
+        lv_obj_set_style_pad_hor(profile_toast,sc(36),0);lv_obj_set_style_border_width(profile_toast,2,0);
+        lv_obj_set_style_border_color(profile_toast,lv_color_hex(Accent),0);
+        profile_toast_label=label(profile_toast,"",0,0,LV_SIZE_CONTENT,fit(&fq_font_dejavu_bold_28),Text);
+        lv_obj_set_style_max_width(profile_toast_label,ContentW-sc(120),0);lv_obj_center(profile_toast_label);
+        lv_obj_align(profile_toast,LV_ALIGN_TOP_MID,0,Top+HeadH+(H-Top-HeadH-Top-th)/2);lv_obj_set_hidden(profile_toast,true);
+    }
     /* T3 Code: the list of threads, and the opened thread in its place */
     t3_list=clear_box(views[ViewT3],0,0,W-Rail,H);
     head(t3_list,"T3 Code",&t3_summary);
@@ -1666,6 +1730,7 @@ extern "C" int ui_debug_visible_text(char *out,size_t size) {
                          deck_model_screen()==DECK_SCREEN_AMBIENT?"ambient":"deck",ViewNames[view],deck_model_button_count(),profile,page,context.can_go_back?"true":"false",link_subject&&lv_subject_get_int(link_subject)==1?"true":"false",weather_shown,t3_open_id);
     return n>0&&n<static_cast<int>(size)?0:-1;
 }
+extern "C" void ui_set_finger_source(int (*peak)(void),int (*now)(void)) {finger_peak=peak;finger_now=now;}
 extern "C" void ui_set_firmware_version(const char *version) {
     if(version)snprintf(firmware_version,sizeof(firmware_version),"%s",version);
 }
