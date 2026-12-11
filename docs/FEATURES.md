@@ -67,7 +67,7 @@ This page lists what the latest release does, as it works on Windows. [Tessera o
 
 - The panel dims after inactivity or when the PC locks. Quiet hours lower the brightness at night.
 - A watchdog restarts the panel when the screen or the USB loop hangs. The host logs the restart and why, and shows a notice after a crash, hang or power dip.
-- Firmware updates go over USB. The flash has two 6 MB app slots, and the bootloader returns to the previous firmware if a new one crashes or hangs before it confirms itself (at the first handshake with the host, or after 60 s).
+- Firmware updates go over USB. The flash has two 8 MB app slots, and the bootloader returns to the previous firmware if a new one crashes or hangs before it confirms itself (at the first handshake with the host, or after 60 s).
 - None of this has run on the Waveshare board yet. [VERIFICATION.md](../VERIFICATION.md) says what is tested and what has not been tried or measured.
 - The screen is drawn by one thread, and the PPA turns it to landscape in hardware. A page change draws the screen once, a picture that arrives late redraws only its key, and a change in a thread's text redraws only that text.
 

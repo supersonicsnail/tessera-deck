@@ -1,9 +1,16 @@
-# Name,   Type, SubType, Offset,  Size, Flags
-# A/B application slots for over-USB updates with rollback. ota_0 stays at 0x10000, where esptool writes the app.
-# The table sits at 0xA000 (CONFIG_PARTITION_TABLE_OFFSET), giving the bootloader 32 KB instead of 24 KB. There is no
-# phy_init: the P4 has no radio of its own.
-nvs,      data, nvs,     0xb000,  0x3000,
-otadata,  data, ota,     0xe000,  0x2000,
-ota_0,    app,  ota_0,   0x10000, 6M,
-ota_1,    app,  ota_1,   ,        6M,
-storage,  data, spiffs,  ,        0x3F0000,
+# Name,   Type, SubType,   Offset,  Size, Flags
+# 32 MB flash, laid out once before the first flash so it never has to change (a new table needs a USB flash of
+# every board). ota_0 stays at 0x10000, where esptool writes the app. The table sits at 0xA000
+# (CONFIG_PARTITION_TABLE_OFFSET), giving the bootloader 32 KB instead of 24 KB. There is no phy_init: the P4 has
+# no radio of its own.
+# - ota_0/ota_1: two 8 MB app slots for updates with rollback.
+# - c5fw: 2 MB for an ESP32-C5 (Wi-Fi co-processor) image the panel can pass on to the C5. Not used yet.
+# - images: 12 MB LittleFS for key images kept across restarts. Not used yet.
+# - storage: SPIFFS with the offline layout and its previous copy.
+nvs,      data, nvs,       0xb000,  0x3000,
+otadata,  data, ota,       0xe000,  0x2000,
+ota_0,    app,  ota_0,     0x10000, 8M,
+ota_1,    app,  ota_1,     ,        8M,
+c5fw,     data, undefined, ,        2M,
+images,   data, littlefs,  ,        12M,
+storage,  data, spiffs,    ,        0x1F0000,

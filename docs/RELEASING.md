@@ -78,7 +78,7 @@ Use **Panel → Panel firmware and updates …** in the editor, or `esptool` by 
 
 ## A/B slots and rollback
 
-`esp/partitions.csv` defines two 6 MB application slots (`ota_0` at 0x10000 and `ota_1`), `otadata`, a 16 KB `nvs` and a `storage` SPIFFS partition for the offline layout.
+`esp/partitions.csv` lays out the whole 32 MB flash: two 8 MB application slots (`ota_0` at 0x10000 and `ota_1`), `otadata`, a 12 KB `nvs`, `c5fw` (2 MB, kept for an ESP32-C5 image), `images` (12 MB LittleFS, kept for key images across restarts) and a `storage` SPIFFS partition (about 2 MB) for the offline layout. A new partition table only arrives with *Everything*, never with an update, so the layout was set once with room to spare.
 
 A panel that reports `"ota":1` takes *Update* over its own USB connection (`AD_OTA_*`, see [PROTOCOL.md](PROTOCOL.md)) into the idle slot:
 
