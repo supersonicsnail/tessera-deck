@@ -3,6 +3,7 @@
 The first tests run everywhere (Windows too). The VirtualPanelWifi tests run the real firmware on this PC
 (tests/sim) and connect to it over TCP exactly as the laptop connects to the board.
 """
+import calendar
 import json
 import queue
 from pathlib import Path
@@ -362,10 +363,11 @@ class VirtualPanelWifi(unittest.TestCase):
         away = 'Laptop not connected'
         time.sleep(7)  # USB only, nothing paired: the keys stay, with NO PC, as before
         self.assertNotIn(away, self.panel.texts())
+        keys = self.panel.state()['backlight']
         self.pair()  # pairing over USB was the computer speaking; then it goes quiet
         self.panel.wait_for(lambda _: away in self.panel.texts(), 10, 'the away clock')
-        lit = self.panel.state()['backlight']
-        self.assertGreater(lit, 0)
+        lit = 255 * 15 // 100  # the away clock at 15 %, under the keys' level
+        self.panel.wait_for(lambda state: state['backlight'] == lit, 5, 'the clock at 15 %')
         self.panel.advance(10 * 60 * 1000 + 500)
         self.panel.wait_for(lambda state: state['backlight'] == 0, 5, 'the panel going dark')
         self.panel.tap(640, 400)  # a touch lights the clock again; it does not leave it
@@ -374,7 +376,25 @@ class VirtualPanelWifi(unittest.TestCase):
         self.panel.advance(31 * 1000)
         self.panel.wait_for(lambda state: state['backlight'] == 0, 5, 'dark again after 30 s')
         self.usb.heartbeat()  # the computer is back: the keys, lit
-        self.panel.wait_for(lambda state: state['backlight'] == lit and away not in self.panel.texts(), 5, 'the keys')
+        self.panel.wait_for(lambda state: state['backlight'] == keys and away not in self.panel.texts(), 5, 'the keys')
+
+    def test_the_away_clock_uses_the_night_level_inside_the_night_hours(self):
+        self.assertEqual(self.usb.request('AD_TIME 2026-12-11T23:15:00 24h +60', 'AD_TIME '), 'AD_TIME OK')
+        start, end = '23:00', '01:00'  # across midnight
+        self.assertEqual(self.usb.request(f'AD_NIGHT {start} {end} 5', 'AD_NIGHT '), 'AD_NIGHT OK')
+        self.assertEqual(self.usb.request('AD_NIGHT 25:00 07:00 5', 'AD_NIGHT '), 'AD_NIGHT INVALID')
+        self.pair()
+        self.panel.wait_for(lambda state: state['backlight'] == 255 * 5 // 100, 15, 'the away clock at the night level')
+
+    def test_the_zone_from_the_computer_puts_the_panel_on_real_utc_and_is_kept(self):
+        self.assertEqual(self.usb.request('AD_TIME 2026-12-11T15:00:00 24h +330', 'AD_TIME '), 'AD_TIME OK')
+        utc = calendar.timegm((2026, 12, 11, 9, 30, 0))
+        self.assertAlmostEqual(self.panel.state()['wall_us'] / 1e6, utc, delta=5)
+        self.assertIn('time\tutc_off\t330', (self.panel.dir / 'nvs.txt').read_text())
+        self.assertEqual(self.usb.request('AD_TIME 2026-12-11T15:00:00 24h +9999', 'AD_TIME '), 'AD_TIME INVALID')
+        # an older host sends no offset: its local time is kept as it came, as before
+        self.assertEqual(self.usb.request('AD_TIME 2026-12-11T15:00:00 24h', 'AD_TIME '), 'AD_TIME OK')
+        self.assertAlmostEqual(self.panel.state()['wall_us'] / 1e6, calendar.timegm((2026, 12, 11, 15, 0, 0)), delta=5)
 
     def test_an_unknown_device_or_wrong_key_gets_no_session(self):
         device_id, key = self.pair()

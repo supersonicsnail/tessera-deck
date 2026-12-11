@@ -110,8 +110,17 @@ The console reads lines from USB and from every Wi-Fi session. It switches sourc
 |---|---|
 | A `pc` device connects (or USB) | keys, saved brightness |
 | PC locks or sleeps | the host dims the panel (as today over USB) |
-| No line from a computer for 6 s | the away clock with "Laptop not connected". The panel keeps the time the computer last set (`AD_TIME`); it has no network clock yet |
+| No line from a computer for 6 s | the away clock with "Laptop not connected", at 15 % (or the night level, if lower, inside the night hours the computer sent with `AD_NIGHT`) |
 | Away for 10 minutes | dark: backlight 0. A touch lights the clock again for 30 s, then it goes dark again |
+
+**The clock while away.** `AD_TIME` carries the computer's offset from UTC (`AD_TIME 2026-12-11T15:00:00 24h +330`).
+With it the panel runs on real UTC in that zone and keeps the offset in NVS. Once it is on Wi-Fi it also asks
+`pool.ntp.org` (SNTP), so the away clock stays right without a computer. A daylight-saving change reaches the panel
+with the next `AD_TIME` after the computer's own clock changes.
+
+**Cable plugged in while on Wi-Fi.** The host lists the USB ports every 2 seconds while it is on Wi-Fi. When a
+panel's USB port appears, it lets go of the Wi-Fi link and connects again, USB first. A port that was already there
+when it chose Wi-Fi, or that failed before, doesn't move it.
 
 This applies only to a panel paired with at least one `pc` device. A panel used only over USB keeps showing its keys
 with *NO PC*, as before. The T3 bridge on a server doesn't count as a computer here. The firmware side is

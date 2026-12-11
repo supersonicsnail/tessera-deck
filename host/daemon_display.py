@@ -47,9 +47,19 @@ class DisplayMixin:
         return night['brightness'] if in_quiet_hours(night, self.minute_of_day()) else settings['brightness']
 
     def apply_brightness(self):
+        self.send_night()
         self.sent_brightness = self.wanted_brightness()
         self.panel.send_line(f'AD_BRIGHTNESS {self.sent_brightness}')
         self.dimmed = False
+
+    def send_night(self):
+        """The night hours, for the panel's own use while no computer is there (its away clock); sent when they change."""
+        night = self.display_settings()['night']
+        line = (f'AD_NIGHT {night["from"]} {night["to"]} {night["brightness"]}' if night and night['from'] != night['to']
+                else 'AD_NIGHT off')
+        if line != getattr(self, 'night_sent', None):
+            self.panel.send_line(line)
+            self.night_sent = line
 
     def save_panel_brightness(self, level):
         """The panel's about-sheet slider set a level: keep it as the setting in force now (the night one in quiet

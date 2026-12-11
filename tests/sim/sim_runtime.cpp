@@ -595,6 +595,27 @@ extern "C" esp_err_t nvs_set_u8(nvs_handle_t handle, const char *key, uint8_t va
     sim_trace("nvs_set", "\"ns\":\"%s\",\"key\":\"%s\",\"value\":%u", h->second.first.c_str(), key, value);
     return ESP_OK;
 }
+extern "C" esp_err_t nvs_get_i16(nvs_handle_t handle, const char *key, int16_t *out) {
+    std::lock_guard<std::mutex> hold(nvs_lock);
+    auto h = nvs_handles.find(handle);
+    if (h == nvs_handles.end()) return ESP_ERR_INVALID_ARG;
+    auto &space = nvs[h->second.first];
+    auto found = space.find(key);
+    if (found == space.end()) return ESP_ERR_NVS_NOT_FOUND;
+    if (found->second.rfind("b:", 0) == 0) return ESP_ERR_NVS_TYPE_MISMATCH;
+    *out = static_cast<int16_t>(atoi(found->second.c_str()));
+    return ESP_OK;
+}
+extern "C" esp_err_t nvs_set_i16(nvs_handle_t handle, const char *key, int16_t value) {
+    std::lock_guard<std::mutex> hold(nvs_lock);
+    auto h = nvs_handles.find(handle);
+    if (h == nvs_handles.end() || !h->second.second) return ESP_ERR_INVALID_ARG;
+    nvs[h->second.first][key] = std::to_string(value);
+    nvs_save_locked();
+    sim_count("nvs_writes", 1);
+    sim_trace("nvs_set", "\"ns\":\"%s\",\"key\":\"%s\",\"value\":%d", h->second.first.c_str(), key, value);
+    return ESP_OK;
+}
 extern "C" esp_err_t nvs_erase_key(nvs_handle_t handle, const char *key) {
     std::lock_guard<std::mutex> hold(nvs_lock);
     auto h = nvs_handles.find(handle);

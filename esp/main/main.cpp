@@ -138,6 +138,16 @@ static presence_t s_presence = PRESENCE_HERE;
 static int64_t s_presence_dark_at = 0;   /* when the clock goes dark */
 static int64_t s_presence_checked = 0;
 static bool s_presence_paired = false;   /* a pc device is paired: read once a second, not on every byte */
+static int s_away_lit = -1;              /* the backlight the away clock last set */
+#define PRESENCE_CLOCK_LEVEL 15          /* the away clock by day; at night the night level if lower */
+
+/* The away clock's backlight: 15 %, the night level when that is lower, never above the level the keys use. */
+static int away_level(void)
+{
+    const int night = time_service_night_level();
+    int level = night > 0 && night < PRESENCE_CLOCK_LEVEL ? night : PRESENCE_CLOCK_LEVEL;
+    return level < s_brightness ? level : s_brightness;
+}
 
 static void presence_return(void)
 {
@@ -167,8 +177,13 @@ static void presence_tick(bool woke)
         s_presence_dark_at = now + PRESENCE_DARK_US;
         deck_model_set_ambient(PRESENCE_LINE);
         deck_model_request_screen(DECK_SCREEN_AMBIENT);
+        s_away_lit = -1;
         break;
     case PRESENCE_CLOCK:
+        if (away_level() != s_away_lit && !deck_model_dimmed()) {  /* also when the night hours begin or end */
+            s_away_lit = away_level();
+            bsp_display_brightness_set(s_away_lit);
+        }
         if (now >= s_presence_dark_at) {
             s_presence = PRESENCE_DARK;
             deck_model_request_screen(DECK_SCREEN_AMBIENT);  /* a touch may have left the clock for the keys */
@@ -180,6 +195,7 @@ static void presence_tick(bool woke)
         if (woke) {  /* the main loop lit the panel again: the clock, for a while */
             s_presence = PRESENCE_CLOCK;
             s_presence_dark_at = now + PRESENCE_TOUCH_US;
+            s_away_lit = -1;  /* the wake lit it at the keys' level: the clock's comes on the next tick */
             deck_model_request_screen(DECK_SCREEN_AMBIENT);
         }
         break;
@@ -923,15 +939,39 @@ static void usb_console_task(void *)
             link_printf("AD_DISPLAY_WAKE %s %s\n", esp_err_to_name(result), queued ? "QUEUED" : "NO_REDRAW");
             host_link_flush();
         }
+        if (!overflow && strncmp(line, "AD_NIGHT ", 9) == 0) {
+            /* "AD_NIGHT 22:00 07:00 30": night hours the panel applies by itself while no computer is there; "off". */
+            int from_h = 0, from_m = 0, to_h = 0, to_m = 0, level = 0;
+            bool ok = false;
+            if (!strcmp(line + 9, "off")) {
+                time_service_set_night(0, 0, 30);
+                ok = true;
+            } else if (sscanf(line + 9, "%2d:%2d %2d:%2d %3d", &from_h, &from_m, &to_h, &to_m, &level) == 5 &&
+                       from_h >= 0 && from_h < 24 && to_h >= 0 && to_h < 24 && from_m >= 0 && from_m < 60 &&
+                       to_m >= 0 && to_m < 60 && level >= 1 && level <= 100) {
+                time_service_set_night(from_h * 60 + from_m, to_h * 60 + to_m, level);
+                ok = true;
+            }
+            link_printf("AD_NIGHT %s\n", ok ? "OK" : "INVALID");
+            host_link_flush();
+        }
         if (!overflow && strncmp(line, "AD_TIME ", 8) == 0) {
             /* Local PC time "YYYY-MM-DDTHH:MM:SS": the clock works without Wi-Fi. */
             int year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
             const bool parsed = sscanf(line + 8, "%4d-%2d-%2dT%2d:%2d:%2d", &year, &month, &day,
                                        &hour, &minute, &second) == 6;
-            const bool set = parsed && time_service_set_from_host(year, month, day, hour, minute, second);
-            /* An optional " 12h" or " 24h" after the time; an older host sends none and the clock stays as it is. */
-            const char *format = strchr(line + 8, ' ');
-            if (set && format && (!strcmp(format, " 12h") || !strcmp(format, " 24h"))) time_service_set_12h(format[1] == '1');
+            /* Then optionally " 12h" or " 24h", and the computer's offset from UTC in minutes (" +330"). */
+            char hours[4] = "";
+            int offset = TIME_OFFSET_UNKNOWN;
+            const char *rest = strchr(line + 8, ' ');
+            if (rest) {
+                char sign = 0;
+                int minutes = 0;
+                const int got = sscanf(rest, " %3s %c%d", hours, &sign, &minutes);
+                if (got == 3 && (sign == '+' || sign == '-')) offset = sign == '-' ? -minutes : minutes;
+            }
+            const bool set = parsed && time_service_set_from_host(year, month, day, hour, minute, second, offset);
+            if (set && (!strcmp(hours, "12h") || !strcmp(hours, "24h"))) time_service_set_12h(hours[0] == '1');
             link_printf("AD_TIME %s\n", set ? "OK" : "INVALID");
             host_link_flush();
         }

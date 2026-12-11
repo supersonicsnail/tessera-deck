@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -474,16 +475,21 @@ class HostTests(HostCase):
     def test_heartbeat_pings_every_beat_and_sends_the_clock_every_ten_minutes(self):
         daemon = self.daemon()
         daemon.config['display'] = {'clock': '24h'}
-        with patch.object(deck.time, 'strftime', return_value='2026-10-20T14:05:33'):
+        india = time.struct_time((2026, 10, 20, 14, 5, 33, 1, 293, 0, 'IST', 19800))
+        summer = time.struct_time((2026, 10, 20, 14, 5, 33, 1, 293, 1, 'CEST', 7200))
+        with patch.object(deck.time, 'localtime', return_value=india):
             daemon.heartbeat(daemon.panel, 1000.0)
             daemon.heartbeat(daemon.panel, 1001.0)
             daemon.heartbeat(daemon.panel, 1000.0 + deck.CLOCK_INTERVAL)
             daemon.config['display'] = {'clock': '12h'}  # a new format is sent at the next beat
             daemon.heartbeat(daemon.panel, 1002.0 + deck.CLOCK_INTERVAL)
+        with patch.object(deck.time, 'localtime', return_value=summer):  # a new offset too (daylight saving)
+            daemon.heartbeat(daemon.panel, 1003.0 + deck.CLOCK_INTERVAL)
         sent = [call.args[0] for call in daemon.panel.send_line.call_args_list
                 if call.args[0] != '{"cmd":"get_info"}']  # the boot check, tested in test_handshake.py
-        self.assertEqual(sent, ['AD_PING', 'AD_TIME 2026-10-20T14:05:33 24h', 'AD_PING',
-                                'AD_PING', 'AD_TIME 2026-10-20T14:05:33 24h', 'AD_PING', 'AD_TIME 2026-10-20T14:05:33 12h'])
+        self.assertEqual(sent, ['AD_PING', 'AD_TIME 2026-10-20T14:05:33 24h +330', 'AD_PING',
+                                'AD_PING', 'AD_TIME 2026-10-20T14:05:33 24h +330', 'AD_PING',
+                                'AD_TIME 2026-10-20T14:05:33 12h +330', 'AD_PING', 'AD_TIME 2026-10-20T14:05:33 12h +120'])
 
     def test_time_on_keys_follows_the_clock_format(self):
         import widgets
@@ -566,7 +572,7 @@ class HostTests(HostCase):
         daemon.config['display'] = {'brightness': 35}
         daemon.dimmed = True
         daemon.apply_brightness()
-        daemon.panel.send_line.assert_called_once_with('AD_BRIGHTNESS 35')
+        self.assertEqual(daemon.panel.send_line.call_args_list[-1].args, ('AD_BRIGHTNESS 35',))  # after the night hours
         self.assertFalse(daemon.dimmed)
 
     def test_gauge_state_scales_formats_and_colors_by_threshold(self):
