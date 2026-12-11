@@ -146,6 +146,76 @@ static void turned_fill(const stripe_t *s, const lv_area_t *a, uint16_t color)
     }
 }
 
+/* One RGB565 pixel `fg` (prepared) over `bg` at `mix` (1..254), exactly as LVGL's LV_COLOR_MIX_16_TO_16_PREPARED. */
+static inline uint16_t mix16(uint32_t fg_prep, uint16_t bg, uint32_t mix)
+{
+    const uint32_t bg_prep = LV_COLOR_MIX_16_PREPARE(bg);
+    const uint32_t res = (((((fg_prep) - bg_prep) * ((mix + 4) >> 3)) >> 5) + bg_prep) & 0x07E0F81Fu;
+    return (uint16_t)((res >> 16) | res);
+}
+
+/* The colour fills LVGL's lv_draw_sw_blend_color_to_rgb565 does, done in the turned stripe itself: no copy to a tile
+ * and back. Each screen column is one contiguous run of the stripe; the mask (upright, `mask_stride` a line) is read
+ * down its column. Same arithmetic as LVGL's, so the same pixels. */
+static void turned_fill_blend(const stripe_t *s, const lv_area_t *a, lv_color_t color, lv_opa_t opa,
+                              const lv_opa_t *mask, int32_t mask_stride)
+{
+    const uint16_t color16 = lv_color_to_u16(color);
+    const uint32_t fg_prep = LV_COLOR_MIX_16_PREPARE(color16);
+    const int32_t h = lv_area_get_height(a);
+    const int32_t step = s_turned.flip_y ? -1 : 1;
+    const int32_t first = col_of(s, a->y1);
+    if (!mask) {  /* opacity only: flat areas repeat the same background, so the last result is kept */
+        uint16_t last_bg = (uint16_t)(row_of(s, a->x1)[first] - 1), last_res = 0;
+        for (int32_t x = a->x1; x <= a->x2; ++x) {
+            uint16_t *d = row_of(s, x) + first;
+            for (int32_t i = 0; i < h; ++i, d += step) {
+                const uint16_t bg = *d;
+                if (bg != last_bg) {
+                    last_bg = bg;
+                    last_res = bg == color16 ? bg : mix16(fg_prep, bg, opa);
+                }
+                *d = last_res;
+            }
+        }
+        return;
+    }
+    for (int32_t x = a->x1; x <= a->x2; ++x) {
+        uint16_t *d = row_of(s, x) + first;
+        const lv_opa_t *m = mask + (x - a->x1);
+        if (opa >= LV_OPA_MAX) {
+            for (int32_t i = 0; i < h; ++i, d += step, m += mask_stride) {
+                const uint32_t v = *m;
+                if (v) {
+                    *d = v >= LV_OPA_MAX ? color16 : mix16(fg_prep, *d, v);
+                }
+            }
+        } else {
+            for (int32_t i = 0; i < h; ++i, d += step, m += mask_stride) {
+                const uint32_t v = LV_OPA_MIX2(*m, opa);
+                if (v) {
+                    *d = mix16(fg_prep, *d, v);
+                }
+            }
+        }
+    }
+}
+
+/* An opaque RGB565 picture, no mask: copied straight into the turned stripe. `src` is the pixel at a->x1, a->y1. */
+static void turned_copy(const stripe_t *s, const lv_area_t *a, const uint8_t *src, int32_t src_stride)
+{
+    const int32_t h = lv_area_get_height(a);
+    const int32_t step = s_turned.flip_y ? -1 : 1;
+    const int32_t first = col_of(s, a->y1);
+    for (int32_t x = a->x1; x <= a->x2; ++x) {
+        uint16_t *d = row_of(s, x) + first;
+        const uint8_t *p = src + (size_t)(x - a->x1) * 2;
+        for (int32_t i = 0; i < h; ++i, d += step, p += src_stride) {
+            *d = *(const uint16_t *)p;
+        }
+    }
+}
+
 /* Copies area `a` between the turned stripe and an upright tile (`a`'s width a line). */
 static void tile_in(const stripe_t *s, const lv_area_t *a, uint16_t *tile)
 {
@@ -231,6 +301,23 @@ static void blend(lv_draw_task_t *t, const lv_draw_sw_blend_dsc_t *dsc)
 
     if (dsc->src_buf == NULL && no_mask && dsc->opa >= LV_OPA_MAX) {
         turned_fill(&stripe, &area, lv_color_to_u16(dsc->color));
+        return;
+    }
+    if (dsc->src_buf == NULL) {  /* text, rounded corners, see-through fills */
+        const lv_opa_t *mask = NULL;
+        int32_t mask_stride = 0;
+        if (!no_mask) {
+            mask_stride = dsc->mask_stride ? dsc->mask_stride : lv_area_get_width(dsc->mask_area);
+            mask = dsc->mask_buf + mask_stride * (area.y1 - dsc->mask_area->y1) + (area.x1 - dsc->mask_area->x1);
+        }
+        turned_fill_blend(&stripe, &area, dsc->color, dsc->opa, mask, mask_stride);
+        return;
+    }
+    if (dsc->src_color_format == LV_COLOR_FORMAT_RGB565 && no_mask && dsc->opa >= LV_OPA_MAX &&
+        dsc->blend_mode == LV_BLEND_MODE_NORMAL) {
+        const uint8_t *src = (const uint8_t *)dsc->src_buf + dsc->src_stride * (uint32_t)(area.y1 - dsc->src_area->y1) +
+                             (size_t)(area.x1 - dsc->src_area->x1) * 2;
+        turned_copy(&stripe, &area, src, (int32_t)dsc->src_stride);
         return;
     }
 
