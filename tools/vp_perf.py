@@ -16,7 +16,6 @@ the raw frame buffer): a speed change must not change one pixel. Runs are append
 import argparse
 import hashlib
 import json
-import os
 from pathlib import Path
 import statistics
 import sys
