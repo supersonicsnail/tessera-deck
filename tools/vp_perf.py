@@ -8,7 +8,8 @@ CPU time, the count barely moves between runs (well under 1%), so a change of a 
 the P4's: it ranks changes to the drawing code, it does not give the board's milliseconds.
 
 Also counted: a page of 28 keys arriving from the host (`flip_*`: everything from the last line to the drawn page, the
-host's page change) and a key press (`press`, the frame that shows the finger on a key).
+host's page change), a key press (`press`, the frame that shows the finger on a key) and a swipe onto a page kept ahead
+(`swipe_*`, `ahead_build`).
 
 Every scene's picture is compared with the one saved by --save-pixels (.local/scoreboard/perf-pixels.json, a hash of
 the raw frame buffer): a speed change must not change one pixel. t3-scrolled and t3-sent follow a flick, which can
@@ -111,16 +112,62 @@ def flips(panel, link, metrics):
             vp_shots.send(link, 'AD_CFG_BEGIN')
             for i in range(0, len(payload), 380):
                 vp_shots.send(link, 'AD_CFG_DATA ' + payload[i:i + 380])
-            panel.wait_idle(quiet_ms=200)
+            panel.wait_idle(quiet_ms=600)  # what follows the page before (its picture for a swipe) is done
+            idle_start = instr(panel)
+            panel.wait_idle(quiet_ms=200)  # the same waiting as below, nothing drawn: the idle cost to take off
+            idle = instr(panel) - idle_start
             before = instr(panel)
             vp_shots.send(link, 'AD_CFG_END', wait='AD_CFG_END')
             panel.wait_idle(quiet_ms=200)
-            idle_start = instr(panel)
-            panel.wait_idle(quiet_ms=200)  # the same waiting again, nothing drawn: the idle cost to take off
-            idle = instr(panel) - idle_start
             if n >= 2:
-                counts.append(idle_start - before - idle)
+                counts.append(instr(panel) - before - idle)
         metrics[name] = int(statistics.median(counts))
+
+
+def send_layout(link, payload, step=0):
+    vp_shots.send(link, f'AD_CFG_BEGIN {step:+d}' if step else 'AD_CFG_BEGIN')
+    for i in range(0, len(payload), 380):
+        vp_shots.send(link, 'AD_CFG_DATA ' + payload[i:i + 380])
+    vp_shots.send(link, 'AD_CFG_END', wait='AD_CFG_END')
+
+
+def named(payload, name):
+    return json.dumps(dict(json.loads(payload), page=name), separators=(',', ':'))
+
+
+def swipes(panel, link, metrics):
+    """Pages kept ahead (28 keys each side): what building and drawing one ahead costs (`ahead_build`, off the glass,
+    while nothing happens), and each frame of a swipe that slides the next page in (`swipe_frame_*`), against
+    `flip_same` / `flip_rebuild`, the frame a page from the host costs."""
+    send_layout(link, named(page('Key', 0), 'two'))
+    vp_shots.send(link, 'AD_CONTEXT ' + json.dumps({'profile': 'main', 'page': 'two', 'canBack': False, 'pageNo': 2,
+                                                    'pages': 3, 'profileNo': 1, 'profiles': 1}), wait='AD_CONTEXT')
+    send_layout(link, named(page('Page', 1), 'one'), -1)
+    counts = []
+    for n in range(4):
+        panel.wait_idle(quiet_ms=800)
+        idle_start = instr(panel)
+        panel.wait_idle(quiet_ms=800)
+        idle = instr(panel) - idle_start
+        before = instr(panel)
+        send_layout(link, named(page('Next', n + 2), 'three'), 1)
+        panel.wait_idle(quiet_ms=800)
+        counts.append(instr(panel) - before - idle)
+    metrics['ahead_build'] = int(statistics.median(counts[1:]))
+    frames = []
+    for step in (1, -1, 1, -1):
+        vp_shots.send(link, '{"cmd":"get_info","heartbeat":true}')
+        panel.wait_idle(quiet_ms=800)
+        panel.stats(reset=True)
+        if step > 0:
+            panel.swipe(900, 400, 500, 400)
+        else:
+            panel.swipe(500, 400, 900, 400)
+        panel.wait_idle(quiet_ms=200)
+        stats = panel.stats()
+        frames.append(stats['instr'])
+    metrics['swipe_frame_p50'] = int(statistics.median(f['p50'] for f in frames))
+    metrics['swipe_frame_max'] = int(statistics.median(f['max'] for f in frames))
 
 
 def press(panel, link, metrics):
@@ -164,6 +211,8 @@ def run(only):
             flips(panel, link, metrics)
         if not only or 'press' in only:
             press(panel, link, metrics)
+        if not only or 'swipe' in only:
+            swipes(panel, link, metrics)
         link.close()
     return metrics, pixels
 

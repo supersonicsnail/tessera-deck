@@ -102,6 +102,17 @@ int deck_model_button_count(void);
 bool deck_model_get_button(int index, deck_button_t *out);
 bool deck_model_replace_buttons(const deck_button_t *buttons, int count);
 uint32_t deck_model_buttons_version(void);
+/* The pages either side of the shown one (step -1 and +1), sent ahead by the host so a swipe can show them at once
+ * (AD_CFG_BEGIN -1 / +1, docs/PROTOCOL.md). `page` is its name. A count of -1: none known. */
+bool deck_model_set_neighbour(int step, const deck_button_t *buttons, int count, const char *page);
+int deck_model_neighbour(int step, deck_button_t *out, int max_out, char *page, size_t page_size);
+uint32_t deck_model_neighbour_version(int step);
+void deck_model_clear_neighbours(void);
+/* A swipe onto the page `step` away, built from neighbour `version`: it becomes the shown page (page and page number
+ * too), the page left becomes the neighbour the other way. False if that neighbour changed or is not there. */
+bool deck_model_take_neighbour(int step, uint32_t version);
+void deck_model_note_page_left(const char *page);  /* a swipe has just left this page (deck_model_page_left) */
+bool deck_model_page_left(const char *page);       /* a push of it now is stale: it crossed the swipe on the link */
 /* Bumped when only live gauge values changed; the UI updates them in place. */
 uint32_t deck_model_live_version(void);
 void deck_model_set_context(const char *profile, const char *page, bool can_go_back);

@@ -64,6 +64,10 @@ bool bsp_display_draws_in_internal_ram(void);
  * by the PPA. Hold the display lock; the whole screen is redrawn with the new path. For speed and pixel comparisons. */
 void bsp_display_set_turned(bool on);
 bool bsp_display_draws_turned(void);
+/* A picture the UI keeps to draw opaque and whole (a page for a swipe): rearranged for the turned stripes so it is
+ * copied a column at a time (turned_draw.h). Forget it before freeing it. */
+bool bsp_display_picture_turn(lv_draw_buf_t *picture);
+void bsp_display_picture_forget(const lv_draw_buf_t *picture);
 float bsp_display_refresh_hz(void);         /* the panel's scan rate from its timing (0 before the display starts) */
 /* Times the PPA, DMA and CPU copies a frame needs, on the board only, and writes one JSON object to `json`.
  * Call it with the display lock held: it uses the PPA and the memory bus, and LVGL must not draw meanwhile. */

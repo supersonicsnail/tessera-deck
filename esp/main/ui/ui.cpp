@@ -2,6 +2,7 @@
 #include "ui.h"
 #include "icon_pack.h"
 #include "a8_font.h"
+#include "lvgl_private.h"  /* lv_cover_check_info_t, for the swipe's slide */
 #include "deck_images.h"
 #include "deck_model.h"
 #include "time_service.h"
@@ -102,12 +103,6 @@ lv_subject_t *brightness_subject=nullptr;  /* the About sheet's slider and its p
 lv_obj_t *keys_area=nullptr,*page_label=nullptr,*profile_label=nullptr,*back_button=nullptr,*profile_chip=nullptr,*profile_dot=nullptr;
 char profile_text[64]="";
 int BackW=56;  /* set by ui_init */
-lv_obj_t *keys[DECK_MAX_BUTTONS]{},*name_label[DECK_MAX_BUTTONS]{},*glyph_label[DECK_MAX_BUTTONS]{},*value_label[DECK_MAX_BUTTONS]{};
-lv_obj_t *sub_label[DECK_MAX_BUTTONS]{},*bar_fill[DECK_MAX_BUTTONS]{},*ring_arc[DECK_MAX_BUTTONS]{};
-bool gauge[DECK_MAX_BUTTONS]{};  /* ring_arc shows gauge_percent, not progress */
-int bar_width[DECK_MAX_BUTTONS]{};
-int ids[DECK_MAX_BUTTONS]{};
-uint32_t flash_until[DECK_MAX_BUTTONS]{},base_bg[DECK_MAX_BUTTONS]{};
 /* By button id: a press waits for its answer; a new layout makes that answer stale, since the id then names
  * another key (a folder key's feedback arrives after the page it opened). Feedback nobody pressed for still shows. */
 bool awaiting[DECK_MAX_BUTTONS+1]{},stale[DECK_MAX_BUTTONS+1]{};
@@ -119,7 +114,29 @@ struct ImageTile {
     uint32_t due=0;
     size_t frame=0;
 };
-ImageTile images[DECK_MAX_BUTTONS];
+struct ImageWait {char icon[DECK_ICON_NAME_MAX+1];int cx,cy;};  /* where an image the host has not sent yet goes */
+/* One page of keys and everything known about each slot. The page on the glass is *K; the pages either side of it can be
+ * built ahead, off the glass, so a swipe shows them at once (the page cache, see "Swipes" below). */
+struct KeyPage {
+    lv_obj_t *area=nullptr;  /* the keys' parent: inside keys_area while shown, else on a screen that never shows */
+    lv_obj_t *keys[DECK_MAX_BUTTONS]{},*name_label[DECK_MAX_BUTTONS]{},*glyph_label[DECK_MAX_BUTTONS]{},*value_label[DECK_MAX_BUTTONS]{};
+    lv_obj_t *sub_label[DECK_MAX_BUTTONS]{},*bar_fill[DECK_MAX_BUTTONS]{},*ring_arc[DECK_MAX_BUTTONS]{};
+    bool gauge[DECK_MAX_BUTTONS]{};  /* ring_arc shows gauge_percent, not progress */
+    int bar_width[DECK_MAX_BUTTONS]{};
+    int ids[DECK_MAX_BUTTONS]{};
+    uint32_t flash_until[DECK_MAX_BUTTONS]{},base_bg[DECK_MAX_BUTTONS]{};
+    ImageTile images[DECK_MAX_BUTTONS];
+    ImageWait image_wait[DECK_MAX_BUTTONS]{};
+    /* What each slot shows, for building the next page in place (build_keys_now). */
+    deck_button_t shown_key[DECK_MAX_BUTTONS]{};
+    bool shown_plain[DECK_MAX_BUTTONS]{};
+    lv_obj_t *blank[DECK_MAX_BUTTONS]{};  /* the faint tile of an empty slot */
+    int built_cols=0,built_rows=0,built_key_w=0,built_key_h=0;
+};
+KeyPage key_pages[3];
+KeyPage *K=&key_pages[0];
+lv_obj_t *shelf=nullptr;  /* the screen the pages built ahead wait on */
+bool building_ahead=false;  /* K points at a page kept ahead while it is built (build_ahead) */
 
 lv_obj_t *t3_list=nullptr,*t3_area=nullptr,*t3_summary=nullptr,*t3_detail=nullptr;
 int LaneH=105;  /* set by ui_init: six lanes fill the screen */
@@ -232,9 +249,10 @@ void image_frame(ImageTile& value) {
     value.due=millis()+value.image->durations[value.frame];
 }
 void pulse_opa(void *object,int32_t value) {lv_obj_set_style_bg_opa(static_cast<lv_obj_t*>(object),static_cast<lv_opa_t>(value),0);}
+void shown_changed_now();
 void flash(int slot,uint32_t color,uint32_t ms) {
-    auto *tile=keys[slot];lv_anim_delete(tile,pulse_opa);lv_obj_set_style_bg_opa(tile,LV_OPA_COVER,0);
-    lv_obj_set_style_bg_color(tile,lv_color_hex(color),0);flash_until[slot]=millis()+ms;
+    auto *tile=K->keys[slot];lv_anim_delete(tile,pulse_opa);lv_obj_set_style_bg_opa(tile,LV_OPA_COVER,0);
+    lv_obj_set_style_bg_color(tile,lv_color_hex(color),0);K->flash_until[slot]=millis()+ms;shown_changed_now();
     if(color!=PressedBg)return;
     /* Waiting for the PC: a slow pulse says the press arrived and the action is running. */
     lv_anim_t pulse;lv_anim_init(&pulse);lv_anim_set_var(&pulse,tile);lv_anim_set_exec_cb(&pulse,pulse_opa);
@@ -246,13 +264,13 @@ void send_press(int slot,bool hold) {
      * or answers late would run the press the panel just showed as refused. */
     if(!deck_model_host_linked(HostTimeoutMs)){flash(slot,AlertBg,500);return;}
     /* Refused when a new layout arrived since this grid was built: the key at this slot may belong to it. */
-    if(!deck_model_record_touch(ids[slot],hold,button_version))return;
-    awaiting[ids[slot]]=true;stale[ids[slot]]=false;
+    if(!deck_model_record_touch(K->ids[slot],hold,button_version))return;
+    awaiting[K->ids[slot]]=true;stale[K->ids[slot]]=false;
     flash(slot,PressedBg,PendingMs);
 }
 void press(lv_event_t *event) {
     const int slot=slot_of(event);
-    if(slot<0||slot>=DECK_MAX_BUTTONS||!ids[slot]||deck_model_locked())return;
+    if(slot<0||slot>=DECK_MAX_BUTTONS||!K->ids[slot]||deck_model_locked())return;
     send_press(slot,lv_event_get_code(event)==LV_EVENT_LONG_PRESSED);
 }
 /* A confirm key: a ring fills over ConfirmMs while the finger stays, and only then is the press sent
@@ -262,10 +280,10 @@ void confirm_fill(void *arc,int32_t value) {lv_arc_set_value(static_cast<lv_obj_
 void confirm_stop() {if(confirm_ring)lv_obj_delete(confirm_ring);confirm_ring=nullptr;confirm_slot=-1;}  /* the delete ends its anim */
 void confirm_touch(lv_event_t *event) {
     const int slot=slot_of(event);
-    if(slot<0||slot>=DECK_MAX_BUTTONS||!ids[slot])return;
+    if(slot<0||slot>=DECK_MAX_BUTTONS||!K->ids[slot])return;
     confirm_stop();
     if(lv_event_get_code(event)!=LV_EVENT_PRESSED||deck_model_locked())return;
-    auto *tile=keys[slot];const int size=LV_MIN(lv_obj_get_width(tile),lv_obj_get_height(tile))-ks(28);
+    auto *tile=K->keys[slot];const int size=LV_MIN(lv_obj_get_width(tile),lv_obj_get_height(tile))-ks(28);
     auto *arc=confirm_ring=make_ring(tile,size,ks(8),Bg,Accent,0);lv_obj_center(arc);
     confirm_slot=slot;confirm_started=millis();confirm_indev=lv_indev_active();
     lv_anim_t fill;lv_anim_init(&fill);lv_anim_set_var(&fill,arc);lv_anim_set_exec_cb(&fill,confirm_fill);
@@ -275,7 +293,7 @@ void confirm_tick() {
     if(confirm_slot<0)return;
     if(deck_model_locked()){confirm_stop();return;}
     /* LVGL keeps a pressed key pressed wherever the finger goes, so PRESS_LOST never comes: check the point here. */
-    if(confirm_indev){lv_point_t at;lv_indev_get_point(confirm_indev,&at);lv_area_t area;lv_obj_get_coords(keys[confirm_slot],&area);
+    if(confirm_indev){lv_point_t at;lv_indev_get_point(confirm_indev,&at);lv_area_t area;lv_obj_get_coords(K->keys[confirm_slot],&area);
         if(at.x<area.x1||at.x>area.x2||at.y<area.y1||at.y>area.y2){confirm_stop();return;}}
     if(millis()-confirm_started<ConfirmMs)return;
     const int slot=confirm_slot;confirm_stop();send_press(slot,false);
@@ -303,6 +321,7 @@ void shake(lv_obj_t *what,int step) {
         lv_obj_set_style_translate_x(static_cast<lv_obj_t*>(anim->var),-step*sc(10)*lv_trigo_sin(static_cast<int16_t>(v))/LV_TRIGO_SIN_MAX,0);});
     lv_anim_start(&shake);
 }
+bool start_drag(lv_indev_t *indev,int step);
 void swipe(lv_event_t *) {
     auto *indev=lv_indev_active();if(!indev)return;
     confirm_stop();  /* any swipe, up and down too, cancels a confirm hold, even one that stays on the key */
@@ -323,6 +342,8 @@ void swipe(lv_event_t *) {
         else shake(page_dots,step);
         return;
     }
+    if(finger_peak&&finger_peak()>=2)return;
+    if(start_drag(indev,step))return;  /* the page follows the finger: the host hears of it when it lands */
     send_nav("page",step);
 }
 /* One dot per page of the profile, the current one lit, in the edge under the keys; none for a single page or in a folder. */
@@ -347,6 +368,10 @@ void back_pressed(lv_event_t *) {go_back();}
 void wait_release_all() {for(auto *indev=lv_indev_get_next(nullptr);indev;indev=lv_indev_get_next(indev))lv_indev_wait_release(indev);}
 /* A touch on a dimmed panel only wakes it, wherever it lands, and never
  * reaches a key: the indev ignores the rest of the touch until release. */
+int32_t touch_x=0;  /* where the touch going on began */
+void touch_started(lv_event_t *event) {
+    lv_point_t point;lv_indev_get_point(static_cast<lv_indev_t*>(lv_event_get_target(event)),&point);touch_x=point.x;
+}
 void wake_touch(lv_event_t *event) {
     if(!deck_model_dimmed())return;
     deck_model_request_wake();
@@ -356,7 +381,6 @@ void wake_touch(lv_event_t *event) {
 /* The deck: the panel's grid of keys (6 x 3, or 7 x 4 and 8 x 4 on a board that offers them), each in the slot its id
  * names, so the panel shows what the editor shows. */
 uint32_t image_generation=0;bool image_missing=false;  /* a key waits for an image the host has not sent yet */
-struct ImageWait {char icon[DECK_ICON_NAME_MAX+1];int cx,cy;} image_wait[DECK_MAX_BUTTONS]{};  /* where it goes */
 char asked_images[DECK_MAX_BUTTONS][64]{};uint32_t asked_layout=0,asked_at=0;
 bool ask_once(const char *icon) {  /* each rebuild while images stream in would ask again and crowd out touches */
     if(asked_layout!=deck_model_buttons_version()||millis()-asked_at>60000){memset(asked_images,0,sizeof(asked_images));asked_layout=deck_model_buttons_version();asked_at=millis();}
@@ -426,11 +450,11 @@ void gauge_value(lv_obj_t *shown,const char *text) {
 /* One key, built from nothing. */
 void create_key(int slot,const deck_button_t& value,int Cols,int KeyW,int KeyH,int Gap) {
     const int cells=value.span<2?1:(value.span>Cols-slot%Cols?Cols-slot%Cols:value.span);
-    auto *tile=lv_button_create(keys_area);keys[slot]=tile;ids[slot]=value.id;
+    auto *tile=lv_button_create(K->area);K->keys[slot]=tile;K->ids[slot]=value.id;
     const int width=cells*KeyW+(cells-1)*Gap;
     lv_obj_set_pos(tile,(slot%Cols)*(KeyW+Gap),(slot/Cols)*(KeyH+Gap));lv_obj_set_size(tile,width,KeyH);
-    base_bg[slot]=(value.style&DECK_STYLE_BG)?value.bg:Card;
-    flat(tile,base_bg[slot]);lv_obj_set_style_radius(tile,ks(20),0);
+    K->base_bg[slot]=(value.style&DECK_STYLE_BG)?value.bg:Card;
+    flat(tile,K->base_bg[slot]);lv_obj_set_style_radius(tile,ks(20),0);
     if(value.style&DECK_STYLE_BORDER){lv_obj_set_style_border_width(tile,2,0);lv_obj_set_style_border_color(tile,lv_color_hex(value.border),0);}
     lv_obj_add_style(tile,&key_down_style,LV_STATE_PRESSED);
     /* A one-slot key: the title first, one line or two, and the icon centred in the room it leaves. */
@@ -446,42 +470,42 @@ void create_key(int slot,const deck_button_t& value,int Cols,int KeyW,int KeyH,i
     if(cells>1&&value.ring&&value.has_progress){
         /* A ring (a timer) on the left, the time big to its right. */
         const int ring=ks(104);
-        ring_arc[slot]=make_ring(tile,ring,ks(10),0x0A0E10,value.color,value.progress);lv_obj_set_pos(ring_arc[slot],ks(14),(KeyH-ring)/2);
+        K->ring_arc[slot]=make_ring(tile,ring,ks(10),0x0A0E10,value.color,value.progress);lv_obj_set_pos(K->ring_arc[slot],ks(14),(KeyH-ring)/2);
     } else if(value.has_gauge){
         /* A ring filled to the percentage with the value inside; the badge says what is measured. */
         const int ring=ks(104);
-        ring_arc[slot]=make_ring(tile,ring,ks(8),0x0A0E10,value.color,value.gauge_percent);lv_obj_set_pos(ring_arc[slot],cx-ring/2,cy-ring/2);
-        gauge[slot]=true;
-        auto *shown=value_label[slot]=label(tile,value.gauge_text,cx-KeyW/2,cy-18,KeyW,fit_to(&fq_font_dejavu_bold_28,key_large),value.color);
+        K->ring_arc[slot]=make_ring(tile,ring,ks(8),0x0A0E10,value.color,value.gauge_percent);lv_obj_set_pos(K->ring_arc[slot],cx-ring/2,cy-ring/2);
+        K->gauge[slot]=true;
+        auto *shown=K->value_label[slot]=label(tile,value.gauge_text,cx-KeyW/2,cy-18,KeyW,fit_to(&fq_font_dejavu_bold_28,key_large),value.color);
         gauge_value(shown,value.gauge_text);
         lv_obj_set_style_text_align(shown,LV_TEXT_ALIGN_CENTER,0);
         if(value.gauge_badge[0])glyph(tile,value.gauge_badge,ks(18),ks(18),ks(20),Muted);
     } else if(image){
-        auto& target=images[slot];target.image=image;target.widget=lv_image_create(tile);
+        auto& target=K->images[slot];target.image=image;target.widget=lv_image_create(tile);
         lv_obj_set_pos(target.widget,cx-image->width/2,cy-image->height/2);lv_obj_set_clickable(target.widget,false);
         image_frame(target);
-    } else if(!(glyph_label[slot]=glyph(tile,value.icon,cx,cy,key_icon_px(),value.color))){
+    } else if(!(K->glyph_label[slot]=glyph(tile,value.icon,cx,cy,key_icon_px(),value.color))){
         const char *symbol=fallback_icon(value.icon);
-        if(!symbol)glyph_label[slot]=glyph(tile,"lc:e426",cx,cy,key_icon_px(),value.color);  /* an app window: neutral, never a check mark */
-        else{auto *shown=glyph_label[slot]=label(tile,symbol,0,cy-26,KeyW,&lv_font_montserrat_48,value.color);  /* icon size, not scaled */
+        if(!symbol)K->glyph_label[slot]=glyph(tile,"lc:e426",cx,cy,key_icon_px(),value.color);  /* an app window: neutral, never a check mark */
+        else{auto *shown=K->glyph_label[slot]=label(tile,symbol,0,cy-26,KeyW,&lv_font_montserrat_48,value.color);  /* icon size, not scaled */
             lv_obj_set_style_text_align(shown,LV_TEXT_ALIGN_CENTER,0);}
     }
-    if(!image&&!ring_arc[slot]&&!strncmp(value.icon,"im:",3)){
-        snprintf(image_wait[slot].icon,sizeof(image_wait[slot].icon),"%s",value.icon);image_wait[slot].cx=cx;image_wait[slot].cy=cy;}
+    if(!image&&!K->ring_arc[slot]&&!strncmp(value.icon,"im:",3)){
+        snprintf(K->image_wait[slot].icon,sizeof(K->image_wait[slot].icon),"%s",value.icon);K->image_wait[slot].cx=cx;K->image_wait[slot].cy=cy;}
     const uint32_t ink=(value.style&DECK_STYLE_TEXT)?value.text:Text;
     if(cells>1){
         /* Wide key: the title and a second line to the right of the icon, a progress bar underneath. */
         const int left=value.ring?ks(130):ks(112),room=width-left-ks(14);
-        name_label[slot]=label(tile,value.label,left,value.ring?ks(40):ks(30),room,kfit(value.ring?&fq_font_dejavu_bold_28:&fq_font_dejavu_bold_24),ink);
-        sub_label[slot]=label(tile,value.sub,left,value.ring?ks(82):ks(70),room,kfit(&fq_font_dejavu_20),Muted);
+        K->name_label[slot]=label(tile,value.label,left,value.ring?ks(40):ks(30),room,kfit(value.ring?&fq_font_dejavu_bold_28:&fq_font_dejavu_bold_24),ink);
+        K->sub_label[slot]=label(tile,value.sub,left,value.ring?ks(82):ks(70),room,kfit(&fq_font_dejavu_20),Muted);
         if(value.has_progress&&!value.ring){
-            bar_width[slot]=room;
+            K->bar_width[slot]=room;
             auto *track=box(tile,left,KeyH-ks(38),room,ks(6),3,Bg);
-            bar_fill[slot]=box(track,0,0,room*value.progress/100,ks(6),3,value.color);
+            K->bar_fill[slot]=box(track,0,0,room*value.progress/100,ks(6),3,value.color);
         }
     } else {
     /* Text size, position and bold from the editor: bottom (the default), top, middle or hidden. */
-    auto *name=name_label[slot]=label(tile,value.label,0,0,KeyW,tfont,ink);set_title(name,value,KeyW,KeyH);
+    auto *name=K->name_label[slot]=label(tile,value.label,0,0,KeyW,tfont,ink);set_title(name,value,KeyW,KeyH);
     lv_obj_set_style_text_align(name,LV_TEXT_ALIGN_CENTER,0);lv_obj_set_hidden(name,value.title_position==3);
     }
     /* Small marks in the corner say what else a key does: a ring for a long press, two dots for a double tap. */
@@ -495,10 +519,6 @@ void create_key(int slot,const deck_button_t& value,int Cols,int KeyW,int KeyH,i
 }
 /* A plain key (one slot, a Lucide icon, no gauge or bar) of the same shape as the one at its slot takes the new
  * page's label, icon and colors in place: no widgets are made or deleted, which costs more than drawing them. */
-deck_button_t shown_key[DECK_MAX_BUTTONS]{};
-bool shown_plain[DECK_MAX_BUTTONS]{};
-lv_obj_t *blank[DECK_MAX_BUTTONS]{};  /* the faint tile of an empty slot */
-int built_cols=0,built_rows=0,built_key_w=0,built_key_h=0;
 bool plain_key(const deck_button_t& value) {
     char packed[5]{};
     return value.span<2&&!value.has_gauge&&!value.has_progress&&!value.ring&&strncmp(value.icon,"im:",3)&&deck_lucide_glyph(value.icon,packed);
@@ -508,30 +528,68 @@ bool same_shape(const deck_button_t& a,const deck_button_t& b) {
            a.has_double==b.has_double&&a.confirm==b.confirm&&((a.style^b.style)&DECK_STYLE_BORDER)==0;
 }
 void restyle_key(int slot,const deck_button_t& value) {
-    auto *tile=keys[slot];ids[slot]=value.id;
-    lv_anim_delete(tile,pulse_opa);flash_until[slot]=0;lv_obj_set_style_bg_opa(tile,LV_OPA_COVER,0);  /* a press still pulsing */
-    base_bg[slot]=(value.style&DECK_STYLE_BG)?value.bg:Card;set_color(tile,LV_STYLE_BG_COLOR,base_bg[slot]);
+    auto *tile=K->keys[slot];K->ids[slot]=value.id;
+    lv_anim_delete(tile,pulse_opa);K->flash_until[slot]=0;lv_obj_set_style_bg_opa(tile,LV_OPA_COVER,0);  /* a press still pulsing */
+    K->base_bg[slot]=(value.style&DECK_STYLE_BG)?value.bg:Card;set_color(tile,LV_STYLE_BG_COLOR,K->base_bg[slot]);
     if(value.style&DECK_STYLE_BORDER)set_color(tile,LV_STYLE_BORDER_COLOR,value.border);
     char packed[5]{};deck_lucide_glyph(value.icon,packed);
-    if(strcmp(lv_label_get_text(glyph_label[slot]),packed))lv_label_set_text(glyph_label[slot],packed);
-    set_color(glyph_label[slot],LV_STYLE_TEXT_COLOR,value.color);
-    set_title(name_label[slot],value,built_key_w,built_key_h);
-    const lv_font_t *font=lv_obj_get_style_text_font(name_label[slot],LV_PART_MAIN);
-    const TitleBox at=title_box(value,font,lv_obj_get_style_height(name_label[slot],LV_PART_MAIN)>lv_font_get_line_height(font)?2:1,built_key_h);
-    lv_obj_set_y(glyph_label[slot],at.cy-deck_lucide_60.line_height/2);  /* a title that now takes two lines lifts the icon */
-    set_color(name_label[slot],LV_STYLE_TEXT_COLOR,(value.style&DECK_STYLE_TEXT)?value.text:Text);
+    if(strcmp(lv_label_get_text(K->glyph_label[slot]),packed))lv_label_set_text(K->glyph_label[slot],packed);
+    set_color(K->glyph_label[slot],LV_STYLE_TEXT_COLOR,value.color);
+    set_title(K->name_label[slot],value,K->built_key_w,K->built_key_h);
+    const lv_font_t *font=lv_obj_get_style_text_font(K->name_label[slot],LV_PART_MAIN);
+    const TitleBox at=title_box(value,font,lv_obj_get_style_height(K->name_label[slot],LV_PART_MAIN)>lv_font_get_line_height(font)?2:1,K->built_key_h);
+    lv_obj_set_y(K->glyph_label[slot],at.cy-deck_lucide_60.line_height/2);  /* a title that now takes two lines lifts the icon */
+    set_color(K->name_label[slot],LV_STYLE_TEXT_COLOR,(value.style&DECK_STYLE_TEXT)?value.text:Text);
 }
 void drop_key(int slot) {
-    if(keys[slot])lv_obj_delete(keys[slot]);  /* its animations and a confirm ring go with it */
-    if(blank[slot])lv_obj_delete(blank[slot]);
-    if(confirm_slot==slot){confirm_ring=nullptr;confirm_slot=-1;}
-    lv_image_cache_drop(&images[slot].descriptor);images[slot]=ImageTile{};
-    keys[slot]=blank[slot]=name_label[slot]=glyph_label[slot]=value_label[slot]=sub_label[slot]=bar_fill[slot]=ring_arc[slot]=nullptr;
-    gauge[slot]=shown_plain[slot]=false;ids[slot]=0;flash_until[slot]=0;bar_width[slot]=0;image_wait[slot]=ImageWait{};
+    if(K->keys[slot])lv_obj_delete(K->keys[slot]);  /* its animations and a confirm ring go with it */
+    if(K->blank[slot])lv_obj_delete(K->blank[slot]);
+    if(!building_ahead&&confirm_slot==slot){confirm_ring=nullptr;confirm_slot=-1;}
+    lv_image_cache_drop(&K->images[slot].descriptor);K->images[slot]=ImageTile{};
+    K->keys[slot]=K->blank[slot]=K->name_label[slot]=K->glyph_label[slot]=K->value_label[slot]=K->sub_label[slot]=K->bar_fill[slot]=K->ring_arc[slot]=nullptr;
+    K->gauge[slot]=K->shown_plain[slot]=false;K->ids[slot]=0;K->flash_until[slot]=0;K->bar_width[slot]=0;K->image_wait[slot]=ImageWait{};
 }
 bool key_pressed() {
-    for(auto *tile:keys)if(tile&&lv_obj_has_state(tile,LV_STATE_PRESSED))return true;
+    for(auto *tile:K->keys)if(tile&&lv_obj_has_state(tile,LV_STATE_PRESSED))return true;
     return false;
+}
+/* Builds *K from `list`: the page on the glass, or a page kept ahead (K pointed at it for the while). */
+void build_page(const deck_button_t *list,int count) {
+    const deck_grid_t grid=deck_model_grid();const int Cols=grid.cols,Rows=grid.rows,Slots=Cols*Rows;
+    const int Gap=sc(12),KeyW=(ContentW-(Cols-1)*Gap)/Cols,KeyH=(H-2*Top-HeadH-(Rows-1)*Gap)/Rows;  /* 138 x 160 at 6 x 3 on 1024 x 600 */
+    key_scale=LV_MIN(KeyW/138.f,KeyH/160.f);key_large=key_scale>1.1f;title_up=key_scale>.97f;  /* 7 x 4: 147 x 165 */
+    K->built_key_w=KeyW;K->built_key_h=KeyH;
+    /* Another grid, or a finger on a key: everything new. A key kept under a finger would take the release as a
+     * click on the new page's key. */
+    if(Cols!=K->built_cols||Rows!=K->built_rows||key_pressed()){
+        lv_obj_clean(K->area);
+        for(int slot=0;slot<DECK_MAX_BUTTONS;++slot){K->keys[slot]=K->blank[slot]=nullptr;drop_key(slot);}
+        K->built_cols=Cols;K->built_rows=Rows;
+    }
+    bool covered[DECK_MAX_BUTTONS]{};
+    deck_button_t next[DECK_MAX_BUTTONS]{};bool has[DECK_MAX_BUTTONS]{};
+    for(int n=0;n<count;++n){const deck_button_t& value=list[n];
+        if(value.id<1||value.id>Slots)continue;
+        next[value.id-1]=value;has[value.id-1]=true;
+        for(int extra=1;extra<value.span&&value.id-1+extra<Slots&&(value.id-1)%Cols+extra<Cols;++extra)covered[value.id-1+extra]=true;}
+    /* Out with what does not stay, before anything new is made. */
+    for(int slot=0;slot<DECK_MAX_BUTTONS;++slot){
+        const bool keep_key=slot<Slots&&K->keys[slot]&&has[slot]&&K->shown_plain[slot]&&plain_key(next[slot])&&same_shape(K->shown_key[slot],next[slot]);
+        const bool keep_blank=slot<Slots&&K->blank[slot]&&!has[slot]&&!covered[slot];
+        if(!keep_key&&!keep_blank&&(K->keys[slot]||K->blank[slot]))drop_key(slot);
+    }
+    for(int slot=0;slot<Slots;++slot){
+        if(has[slot]){
+            if(K->keys[slot])restyle_key(slot,next[slot]);
+            else{create_key(slot,next[slot],Cols,KeyW,KeyH,Gap);K->shown_plain[slot]=plain_key(next[slot])&&K->glyph_label[slot]&&K->name_label[slot];}
+            K->shown_key[slot]=next[slot];
+        } else if(!covered[slot]&&!K->blank[slot]){
+            /* Empty slots stay as a faint outline, so the deck keeps its shape without looking like keys. */
+            auto *empty=K->blank[slot]=box(K->area,(slot%Cols)*(KeyW+Gap),(slot/Cols)*(KeyH+Gap),KeyW,KeyH,ks(20),Bg);
+            lv_obj_set_style_bg_opa(empty,LV_OPA_TRANSP,0);lv_obj_set_style_border_width(empty,2,0);
+            lv_obj_set_style_border_color(empty,lv_color_hex(0x121A1E),0);
+        }
+    }
 }
 void build_keys_now() {
     /* Versions read before the copy: a change that lands during it bumps them again and is drawn next tick. */
@@ -539,86 +597,256 @@ void build_keys_now() {
     if(button_version!=buttons_now)for(int id=0;id<=DECK_MAX_BUTTONS;++id)if(awaiting[id]){stale[id]=true;awaiting[id]=false;}
     image_missing=false;image_generation=deck_image_generation();
     confirm_stop();  /* a new page ends a confirm hold */
-    const deck_grid_t grid=deck_model_grid();const int Cols=grid.cols,Rows=grid.rows,Slots=Cols*Rows;
-    const int Gap=sc(12),KeyW=(ContentW-(Cols-1)*Gap)/Cols,KeyH=(H-2*Top-HeadH-(Rows-1)*Gap)/Rows;  /* 138 x 160 at 6 x 3 on 1024 x 600 */
-    key_scale=LV_MIN(KeyW/138.f,KeyH/160.f);key_large=key_scale>1.1f;title_up=key_scale>.97f;  /* 7 x 4: 147 x 165 */
-    built_key_w=KeyW;built_key_h=KeyH;
-    /* Another grid, or a finger on a key: everything new. A key kept under a finger would take the release as a
-     * click on the new page's key. */
-    if(Cols!=built_cols||Rows!=built_rows||key_pressed()){
-        lv_obj_clean(keys_area);
-        for(int slot=0;slot<DECK_MAX_BUTTONS;++slot){keys[slot]=blank[slot]=nullptr;drop_key(slot);}
-        built_cols=Cols;built_rows=Rows;
-    }
-    const int count=deck_model_button_count();
-    bool covered[DECK_MAX_BUTTONS]{};
-    deck_button_t next[DECK_MAX_BUTTONS]{};bool has[DECK_MAX_BUTTONS]{};
-    for(int n=0;n<count;++n){deck_button_t value{};
-        if(!deck_model_get_button(n,&value)||value.id<1||value.id>Slots)continue;
-        next[value.id-1]=value;has[value.id-1]=true;
-        for(int extra=1;extra<value.span&&value.id-1+extra<Slots&&(value.id-1)%Cols+extra<Cols;++extra)covered[value.id-1+extra]=true;}
-    /* Out with what does not stay, before anything new is made. */
-    for(int slot=0;slot<DECK_MAX_BUTTONS;++slot){
-        const bool keep_key=slot<Slots&&keys[slot]&&has[slot]&&shown_plain[slot]&&plain_key(next[slot])&&same_shape(shown_key[slot],next[slot]);
-        const bool keep_blank=slot<Slots&&blank[slot]&&!has[slot]&&!covered[slot];
-        if(!keep_key&&!keep_blank&&(keys[slot]||blank[slot]))drop_key(slot);
-    }
-    for(int slot=0;slot<Slots;++slot){
-        if(has[slot]){
-            if(keys[slot])restyle_key(slot,next[slot]);
-            else{create_key(slot,next[slot],Cols,KeyW,KeyH,Gap);shown_plain[slot]=plain_key(next[slot])&&glyph_label[slot]&&name_label[slot];}
-            shown_key[slot]=next[slot];
-        } else if(!covered[slot]&&!blank[slot]){
-            /* Empty slots stay as a faint outline, so the deck keeps its shape without looking like keys. */
-            auto *empty=blank[slot]=box(keys_area,(slot%Cols)*(KeyW+Gap),(slot/Cols)*(KeyH+Gap),KeyW,KeyH,ks(20),Bg);
-            lv_obj_set_style_bg_opa(empty,LV_OPA_TRANSP,0);lv_obj_set_style_border_width(empty,2,0);
-            lv_obj_set_style_border_color(empty,lv_color_hex(0x121A1E),0);
-        }
-    }
+    static deck_button_t list[DECK_MAX_BUTTONS];int count=0;  /* static: 28 keys are too big for the LVGL task's stack */
+    for(int n=0;n<deck_model_button_count()&&count<DECK_MAX_BUTTONS;++n)if(deck_model_get_button(n,&list[count]))++count;
+    build_page(list,count);
     button_version=buttons_now;live_version=live_now;
 }
 /* A new page replaces a few hundred widgets. Each one created, styled and placed would mark its area for redraw and
  * walk its parents to see whether it shows: the page is marked once instead, as a whole. */
+void shown_changed_now();
 void build_keys() {
     lv_display_t *display=lv_obj_get_display(keys_area);
     lv_display_enable_invalidation(display,false);
     build_keys_now();
     lv_display_enable_invalidation(display,true);
-    lv_obj_invalidate(keys_area);
+    lv_obj_invalidate(keys_area);shown_changed_now();
 }
 /* An image that arrives for a key on show goes into that key alone. A rebuild of the grid for it redrew every key,
  * once per image, and dropped a touch in progress. */
 void fill_images() {
     image_generation=deck_image_generation();image_missing=false;
     for(int slot=0;slot<DECK_MAX_BUTTONS;++slot){
-        auto& wait=image_wait[slot];if(!wait.icon[0]||!keys[slot])continue;
+        auto& wait=K->image_wait[slot];if(!wait.icon[0]||!K->keys[slot])continue;
         auto image=deck_image_get(wait.icon);
         if(!image){image_missing=true;continue;}
         wait.icon[0]='\0';
-        if(glyph_label[slot]){lv_obj_delete(glyph_label[slot]);glyph_label[slot]=nullptr;}
-        auto& target=images[slot];target.image=image;target.widget=lv_image_create(keys[slot]);
+        if(K->glyph_label[slot]){lv_obj_delete(K->glyph_label[slot]);K->glyph_label[slot]=nullptr;}
+        auto& target=K->images[slot];target.image=image;target.widget=lv_image_create(K->keys[slot]);
         lv_obj_move_to_index(target.widget,0);  /* under the title and marks, where build_keys puts it */
         lv_obj_set_pos(target.widget,wait.cx-image->width/2,wait.cy-image->height/2);lv_obj_set_clickable(target.widget,false);
         image_frame(target);
+        shown_changed_now();
     }
+}
+/* ---- Swipes: the page follows the finger ------------------------------------------------------------- */
+/* The host sends the pages either side of the shown one ahead (AD_CFG_BEGIN -1 / +1). Each is built off the glass, on
+ * the shelf, and drawn once into a picture; so is the shown page, whenever it is quiet. A sideways swipe then slides
+ * the two pictures under the finger, which costs a copy per frame, not a page of widgets. When the swipe lands the
+ * built page takes the place of the shown one with nothing drawn again (its picture is the same pixels), the page left
+ * is kept as the one the other way, and only then is the host told. */
+/* The board turns a picture for its turned stripes (bsp/esp-bsp.h); elsewhere (the native UI tests) it stays as it is. */
+extern "C" __attribute__((weak)) bool bsp_display_picture_turn(lv_draw_buf_t *) {return false;}
+extern "C" __attribute__((weak)) void bsp_display_picture_forget(const lv_draw_buf_t *) {}
+struct Ahead {KeyPage *page=nullptr;uint32_t version=UINT32_MAX;int cols=0,rows=0;lv_draw_buf_t *picture=nullptr;};
+Ahead ahead[2];  /* [0] the page before (step -1), [1] the page after (+1) */
+lv_draw_buf_t *shown_picture=nullptr;
+bool shown_stale=true;uint32_t shown_changed=0;
+lv_obj_t *slide=nullptr;  /* over the keys during a swipe: the two pages' pictures, drawn by slide_draw */
+struct Drag {lv_indev_t *indev=nullptr;lv_timer_t *timer=nullptr;int32_t press_x=0,dx=0,shown_step=0;
+             int32_t past_x[4]{};uint32_t past_t[4]{};int samples=0;bool on=false,landing=false,landed=false;int land_step=0;} drag;
+uint32_t ahead_generation=0;
+int ahead_index(int step) {return step<0?0:1;}
+int32_t page_pitch() {return lv_obj_get_width(keys_area)+sc(12);}
+void drop_picture(lv_draw_buf_t *&picture) {
+    if(!picture)return;
+    bsp_display_picture_forget(picture);lv_image_cache_drop(picture);lv_draw_buf_destroy(picture);picture=nullptr;
+}
+/* The page's keys on the deck's background: the pixels the glass shows there. None if they would not be (another size). */
+lv_draw_buf_t *picture_of(KeyPage *page) {
+    lv_display_t *display=lv_obj_get_display(keys_area);
+    lv_display_enable_invalidation(display,false);
+    lv_obj_set_style_bg_opa(page->area,LV_OPA_COVER,0);
+    lv_draw_buf_t *picture=lv_snapshot_take(page->area,LV_COLOR_FORMAT_RGB565);
+    lv_obj_set_style_bg_opa(page->area,LV_OPA_TRANSP,0);
+    lv_display_enable_invalidation(display,true);
+    if(picture&&(static_cast<int32_t>(picture->header.w)!=lv_obj_get_width(page->area)||static_cast<int32_t>(picture->header.h)!=lv_obj_get_height(page->area))){
+        lv_draw_buf_destroy(picture);picture=nullptr;}
+    if(picture)bsp_display_picture_turn(picture);  /* drawn a column at a time on the turned stripes */
+    return picture;
+}
+/* Anything drawn again over the keys makes the shown page's picture old, except while a finger is down: a key lit
+ * under it goes dark again before a swipe takes the picture. What changes under a still finger marks it itself. */
+void keys_invalidated(lv_event_t *event) {
+    if(drag.on||!keys_area)return;
+    const auto *area=static_cast<const lv_area_t*>(lv_event_get_param(event));
+    lv_area_t keys;lv_obj_get_coords(keys_area,&keys);
+    if(!area||area->x2<keys.x1||area->x1>keys.x2||area->y2<keys.y1||area->y1>keys.y2)return;
+    for(auto *indev=lv_indev_get_next(nullptr);indev;indev=lv_indev_get_next(indev))
+        if(lv_indev_get_type(indev)==LV_INDEV_TYPE_POINTER&&lv_indev_get_state(indev)==LV_INDEV_STATE_PRESSED)return;
+    shown_stale=true;shown_changed=millis();
+}
+void shown_changed_now() {shown_stale=true;shown_changed=millis();}
+bool touch_down() {
+    for(auto *indev=lv_indev_get_next(nullptr);indev;indev=lv_indev_get_next(indev))
+        if(lv_indev_get_type(indev)==LV_INDEV_TYPE_POINTER&&lv_indev_get_state(indev)==LV_INDEV_STATE_PRESSED)return true;
+    return false;
+}
+/* One page kept ahead brought up to date, or the shown page's picture, per call: each is a page of work. */
+void keep_ahead(bool keys_seen) {
+    if(drag.on||touch_down())return;
+    const deck_grid_t grid=deck_model_grid();
+    for(int i=0;i<2;++i){
+        auto& side=ahead[i];const int step=i?1:-1;
+        const uint32_t version=deck_model_neighbour_version(step);  /* before the copy, as in build_keys */
+        if(side.version==version&&side.cols==grid.cols&&side.rows==grid.rows)continue;
+        static deck_button_t list[DECK_MAX_BUTTONS];
+        const int count=deck_model_neighbour(step,list,DECK_MAX_BUTTONS,nullptr,0);
+        side.version=version;side.cols=grid.cols;side.rows=grid.rows;drop_picture(side.picture);
+        if(count<0)continue;  /* none that way, or not sent yet */
+        lv_display_t *display=lv_obj_get_display(keys_area);
+        KeyPage *shown=K;K=side.page;building_ahead=true;
+        const float scale=key_scale;const bool large=key_large,up=title_up;const bool missing=image_missing;
+        lv_display_enable_invalidation(display,false);
+        build_page(list,count);
+        lv_display_enable_invalidation(display,true);
+        key_scale=scale;key_large=large;title_up=up;image_missing=missing;
+        K=shown;building_ahead=false;
+        side.picture=picture_of(side.page);
+        return;
+    }
+    if(keys_seen&&(shown_stale||!shown_picture)&&millis()-shown_changed>=300){
+        drop_picture(shown_picture);shown_picture=picture_of(K);shown_stale=!shown_picture;
+    }
+}
+/* A page kept ahead that waits for an image the host has sent since is built again. */
+void ahead_images_arrived() {
+    for(auto& side:ahead)for(const auto& wait:side.page->image_wait)if(wait.icon[0]&&deck_image_get(wait.icon)){side.version=UINT32_MAX;break;}
+}
+void place_slide() {lv_obj_invalidate(slide);}
+/* The slide covers the keys whole, so nothing under it is drawn: the pictures, and the background where they leave a gap. */
+void slide_cover(lv_event_t *event) {
+    lv_area_t box;lv_obj_get_coords(slide,&box);
+    const lv_area_t *area=lv_event_get_cover_area(event);
+    /* Set, not lv_event_set_cover_res(): that can only lower the answer, and the base said "not covered" (no background). */
+    if(area->x1>=box.x1&&area->x2<=box.x2&&area->y1>=box.y1&&area->y2<=box.y2)
+        static_cast<lv_cover_check_info_t*>(lv_event_get_param(event))->res=LV_COVER_RES_COVER;
+}
+void slide_draw(lv_event_t *event) {
+    lv_layer_t *layer=lv_event_get_layer(event);
+    lv_area_t box;lv_obj_get_coords(slide,&box);
+    const int32_t width=lv_area_get_width(&box);
+    const int step=drag.dx<0?1:drag.dx>0?-1:0;
+    lv_draw_buf_t *pictures[2]={shown_picture,step?ahead[ahead_index(step)].picture:nullptr};
+    const int32_t at[2]={box.x1+drag.dx,box.x1+drag.dx+step*page_pitch()};
+    int32_t open_from=box.x1;  /* the background goes where no picture is, left to right */
+    auto background=[&](int32_t x1,int32_t x2){
+        if(x1>x2)return;
+        lv_draw_rect_dsc_t fill;lv_draw_rect_dsc_init(&fill);fill.bg_color=lv_color_hex(Bg);fill.radius=0;
+        const lv_area_t part={x1,box.y1,x2,box.y2};lv_draw_rect(layer,&fill,&part);
+    };
+    const int first=at[1]<at[0]&&pictures[1]?1:0;
+    for(int n=0;n<2;++n){
+        const int i=n?1-first:first;
+        if(!pictures[i])continue;
+        const lv_area_t place={at[i],box.y1,at[i]+width-1,box.y1+lv_area_get_height(&box)-1};
+        background(open_from,LV_MIN(place.x1-1,box.x2));
+        lv_draw_image_dsc_t image;lv_draw_image_dsc_init(&image);image.src=pictures[i];
+        lv_draw_image(layer,&image,&place);
+        open_from=LV_MAX(open_from,place.x2+1);
+    }
+    background(open_from,box.x2);
+}
+void end_drag(bool land,int step);
+void slide_to(void *,int32_t x) {drag.dx=x;place_slide();}
+/* The slide is at its end. Its last position is drawn from the pictures first (drag_tick waits for that frame): swapped
+ * now, the page itself would be drawn for it, at many times the cost. */
+void slide_done(lv_anim_t *anim) {
+    drag.land_step=static_cast<int>(reinterpret_cast<intptr_t>(lv_anim_get_user_data(anim)));drag.landed=true;
+}
+void drag_tick(lv_timer_t *) {
+    if(drag.on&&drag.landed&&lv_obj_get_display(keys_area)->inv_p==0){end_drag(drag.land_step!=0,drag.land_step);return;}
+    if(!drag.on||drag.landing)return;
+    lv_point_t point;lv_indev_get_point(drag.indev,&point);
+    int32_t dx=point.x-drag.press_x;
+    const int step=dx<0?1:dx>0?-1:0;
+    if(step&&!ahead[ahead_index(step)].picture)dx/=4;  /* nothing that way: the page gives a little and comes back */
+    const int i=drag.samples%4;drag.past_x[i]=point.x;drag.past_t[i]=millis();++drag.samples;
+    if(lv_indev_get_state(drag.indev)==LV_INDEV_STATE_PRESSED){
+        if(dx!=drag.dx){drag.dx=dx;place_slide();}
+        return;
+    }
+    /* Let go: on to the next page past a quarter of the way, or on a flick; else back. */
+    const int oldest=drag.samples>=4?drag.samples%4:0;
+    const uint32_t dt=millis()-drag.past_t[oldest];
+    const float speed=dt?static_cast<float>(point.x-drag.past_x[oldest])/dt:0.f;  /* px per ms, + to the right */
+    const int32_t pitch=page_pitch();
+    int land=0;
+    if(step&&ahead[ahead_index(step)].picture&&(LV_ABS(drag.dx)>pitch/4||(speed*-step>0.4f&&LV_ABS(drag.dx)>sc(30))))land=step;
+    const int32_t to=land?-land*pitch:0;
+    drag.landing=true;
+    const int32_t left=LV_ABS(to-drag.dx);
+    lv_anim_t anim;lv_anim_init(&anim);lv_anim_set_var(&anim,&drag);lv_anim_set_values(&anim,drag.dx,to);
+    lv_anim_set_duration(&anim,LV_CLAMP(90,static_cast<int32_t>(left*260/(pitch?pitch:1)),260));
+    lv_anim_set_path_cb(&anim,lv_anim_path_ease_out);lv_anim_set_exec_cb(&anim,slide_to);
+    lv_anim_set_user_data(&anim,reinterpret_cast<void*>(static_cast<intptr_t>(land)));
+    lv_anim_set_completed_cb(&anim,slide_done);lv_anim_start(&anim);
+}
+/* A sideways swipe on the keys, one finger, a page to go to that way, built and drawn: the slide starts. */
+bool start_drag(lv_indev_t *indev,int step) {
+    if(drag.on||!ahead[ahead_index(step)].picture||!slide)return false;
+    if(deck_model_locked()||!deck_model_host_linked(HostTimeoutMs)||deck_model_dimmed())return false;
+    for(int slot=0;slot<DECK_MAX_BUTTONS;++slot)  /* the key the swipe started on is not pressed */
+        if(K->keys[slot]&&lv_obj_has_state(K->keys[slot],LV_STATE_PRESSED))lv_obj_send_event(K->keys[slot],LV_EVENT_PRESS_LOST,indev);
+    if(shown_stale||!shown_picture){drop_picture(shown_picture);shown_picture=picture_of(K);shown_stale=!shown_picture;}
+    if(!shown_picture)return false;
+    lv_display_t *display=lv_obj_get_display(keys_area);
+    /* The picture in the page's place shows the same pixels: nothing to draw until it moves. */
+    lv_display_enable_invalidation(display,false);
+    lv_obj_set_hidden(slide,false);lv_obj_set_hidden(K->area,true);
+    lv_display_enable_invalidation(display,true);
+    drag=Drag{};drag.on=true;drag.indev=indev;
+    drag.press_x=touch_x;  /* the swipe is seen some way in: the page is that far along at once, under the finger */
+    drag.timer=lv_timer_create(drag_tick,5,nullptr);
+    drag_tick(nullptr);
+    return true;
+}
+void end_drag(bool land,int step) {
+    lv_display_t *display=lv_obj_get_display(keys_area);
+    if(drag.timer)lv_timer_delete(drag.timer);
+    const bool took=land&&deck_model_take_neighbour(step,ahead[ahead_index(step)].version);
+    lv_display_enable_invalidation(display,false);
+    if(took){
+        /* The page kept ahead takes the shown page's place; the one left waits on the shelf as the page the other way. */
+        auto& coming=ahead[ahead_index(step)];auto& behind=ahead[ahead_index(-step)];
+        KeyPage *left=K,*spare=behind.page;lv_draw_buf_t *left_picture=shown_picture;
+        lv_obj_set_parent(coming.page->area,keys_area);lv_obj_move_to_index(coming.page->area,0);lv_obj_set_parent(left->area,shelf);
+        lv_obj_set_hidden(left->area,false);
+        K=coming.page;shown_picture=coming.picture;coming.picture=nullptr;shown_stale=!shown_picture;
+        drop_picture(behind.picture);
+        behind.page=left;behind.picture=left_picture;behind.version=deck_model_neighbour_version(-step);
+        coming.page=spare;coming.version=UINT32_MAX;
+        for(int id=0;id<=DECK_MAX_BUTTONS;++id)if(awaiting[id]){stale[id]=true;awaiting[id]=false;}
+        button_version=deck_model_buttons_version();live_version=deck_model_live_version();
+        image_missing=true;image_generation=deck_image_generation()-1;  /* an image that came while it waited */
+    }
+    lv_obj_set_hidden(K->area,false);
+    lv_obj_set_hidden(slide,true);
+    /* Placed in its new parent now: done when the screen is next drawn, the move would mark the whole page for drawing. */
+    lv_obj_update_layout(keys_area);lv_obj_update_layout(shelf);
+    lv_display_enable_invalidation(display,true);
+    for(auto& image:K->images)if(image.widget&&image.image&&image.image->frames.size()>1)lv_obj_invalidate(image.widget);  /* moved on meanwhile */
+    if(!took&&land){lv_obj_invalidate(keys_area);send_nav("page",step);}  /* it changed meanwhile: the host draws it */
+    else if(took)send_nav("page",step);
+    drag=Drag{};
 }
 /* Labels, colors and gauge values change in place: a rebuild would drop a touch in progress. */
 void update_live() {
     const uint32_t version=deck_model_live_version();  /* before the copy, as in build_keys */
     for(int n=0;n<deck_model_button_count();++n){deck_button_t item{};
-        if(!deck_model_get_button(n,&item)||item.id<1||item.id>DECK_MAX_BUTTONS||!keys[item.id-1])continue;
+        if(!deck_model_get_button(n,&item)||item.id<1||item.id>DECK_MAX_BUTTONS||!K->keys[item.id-1])continue;
         const int slot=item.id-1;
-        if(value_label[slot]){
-            if(strcmp(lv_label_get_text(value_label[slot]),item.gauge_text))gauge_value(value_label[slot],item.gauge_text);
-            set_color(value_label[slot],LV_STYLE_TEXT_COLOR,item.color);
+        if(K->value_label[slot]){
+            if(strcmp(lv_label_get_text(K->value_label[slot]),item.gauge_text))gauge_value(K->value_label[slot],item.gauge_text);
+            set_color(K->value_label[slot],LV_STYLE_TEXT_COLOR,item.color);
         }
-        if(glyph_label[slot])set_color(glyph_label[slot],LV_STYLE_TEXT_COLOR,item.color);
-        if(name_label[slot]&&strcmp(lv_label_get_text(name_label[slot]),item.label))lv_label_set_text(name_label[slot],item.label);
-        if(sub_label[slot]&&strcmp(lv_label_get_text(sub_label[slot]),item.sub))lv_label_set_text(sub_label[slot],item.sub);
+        if(K->glyph_label[slot])set_color(K->glyph_label[slot],LV_STYLE_TEXT_COLOR,item.color);
+        if(K->name_label[slot]&&strcmp(lv_label_get_text(K->name_label[slot]),item.label))lv_label_set_text(K->name_label[slot],item.label);
+        if(K->sub_label[slot]&&strcmp(lv_label_get_text(K->sub_label[slot]),item.sub))lv_label_set_text(K->sub_label[slot],item.sub);
         /* Color is not structural (deck_model same_structure), so the gauges recolor here too. */
-        if(bar_fill[slot]){lv_obj_set_width(bar_fill[slot],bar_width[slot]*item.progress/100);set_color(bar_fill[slot],LV_STYLE_BG_COLOR,item.color);}
-        if(ring_arc[slot]){lv_arc_set_value(ring_arc[slot],gauge[slot]?item.gauge_percent:item.progress);set_color(ring_arc[slot],LV_STYLE_ARC_COLOR,item.color,LV_PART_INDICATOR);}}
-    live_version=version;
+        if(K->bar_fill[slot]){lv_obj_set_width(K->bar_fill[slot],K->bar_width[slot]*item.progress/100);set_color(K->bar_fill[slot],LV_STYLE_BG_COLOR,item.color);}
+        if(K->ring_arc[slot]){lv_arc_set_value(K->ring_arc[slot],K->gauge[slot]?item.gauge_percent:item.progress);set_color(K->ring_arc[slot],LV_STYLE_ARC_COLOR,item.color,LV_PART_INDICATOR);}}
+    live_version=version;shown_changed_now();
 }
 /* ASCII only: UTF-8 multi-byte sequences are copied untouched. */
 void title_case(const char *in,char *out,size_t size) {
@@ -1550,9 +1778,11 @@ void update_notice() {
 }
 
 void update(lv_timer_t*) {
-    if(button_version!=deck_model_buttons_version())build_keys();
+    if(drag.on){}  /* the keys under a swipe change when it lands */
+    else if(button_version!=deck_model_buttons_version())build_keys();
     else {
         /* Compare the insert generation, not the count: a full cache evicts one image per insert. */
+        if(deck_image_generation()!=ahead_generation){ahead_generation=deck_image_generation();ahead_images_arrived();}
         if(image_missing&&deck_image_generation()!=image_generation)fill_images();
         if(live_version!=deck_model_live_version())update_live();
     }
@@ -1575,14 +1805,15 @@ void update(lv_timer_t*) {
     if(stats_version!=deck_model_stats_version())sync_stats();
     sample_stats();
     const bool keys_seen=view==ViewKeys&&deck_model_screen()==DECK_SCREEN_DECK&&!deck_model_dimmed();
-    if(keys_seen)for(auto& image:images)if(image.image&&image.image->frames.size()>1&&static_cast<int32_t>(millis()-image.due)>=0){image.frame=(image.frame+1)%image.image->frames.size();image_frame(image);}
+    if(keys_seen&&!drag.on)for(auto& image:K->images)if(image.image&&image.image->frames.size()>1&&static_cast<int32_t>(millis()-image.due)>=0){image.frame=(image.frame+1)%image.image->frames.size();image_frame(image);shown_changed_now();}
+    keep_ahead(keys_seen);
     int id=0;deck_feedback_t result;
     while(deck_model_take_feedback(&id,&result)){
         if(id<1||id>DECK_MAX_BUTTONS)continue;
         awaiting[id]=false;if(stale[id]){stale[id]=false;continue;}
-        for(int i=0;i<DECK_MAX_BUTTONS;++i)if(ids[i]==id&&keys[i])flash(i,result==DECK_FEEDBACK_ALERT?AlertBg:OkBg,500);
+        for(int i=0;i<DECK_MAX_BUTTONS;++i)if(K->ids[i]==id&&K->keys[i])flash(i,result==DECK_FEEDBACK_ALERT?AlertBg:OkBg,500);
     }
-    for(int i=0;i<DECK_MAX_BUTTONS;++i)if(flash_until[i]&&keys[i]&&static_cast<int32_t>(millis()-flash_until[i])>=0){lv_anim_delete(keys[i],pulse_opa);lv_obj_set_style_bg_opa(keys[i],LV_OPA_COVER,0);lv_obj_set_style_bg_color(keys[i],lv_color_hex(base_bg[i]),0);flash_until[i]=0;}
+    for(int i=0;i<DECK_MAX_BUTTONS;++i)if(K->flash_until[i]&&K->keys[i]&&static_cast<int32_t>(millis()-K->flash_until[i])>=0){lv_anim_delete(K->keys[i],pulse_opa);lv_obj_set_style_bg_opa(K->keys[i],LV_OPA_COVER,0);lv_obj_set_style_bg_color(K->keys[i],lv_color_hex(K->base_bg[i]),0);K->flash_until[i]=0;}
     confirm_tick();
     update_link();
     update_lock();
@@ -1631,6 +1862,16 @@ extern "C" void ui_init(void) {
     /* Swipes end here (keys bubble them up); clickable so a swipe may start between keys too. */
     lv_obj_set_clickable(keys_area,true);lv_obj_set_gesture_bubble(keys_area,false);
     lv_obj_add_event_cb(keys_area,swipe,LV_EVENT_GESTURE,nullptr);
+    /* The page on the glass sits in keys_area; the pages built ahead wait on a screen that is never shown. */
+    shelf=lv_obj_create(nullptr);flat(shelf,Bg);
+    for(int i=0;i<3;++i){
+        auto *area=key_pages[i].area=clear_box(i?shelf:keys_area,0,0,ContentW,H-Top-HeadH-Top);
+        lv_obj_set_clickable(area,false);
+    }
+    ahead[0].page=&key_pages[1];ahead[1].page=&key_pages[2];
+    slide=clear_box(keys_area,0,0,ContentW,H-Top-HeadH-Top);lv_obj_set_clickable(slide,false);lv_obj_set_hidden(slide,true);
+    lv_obj_add_event_cb(slide,slide_cover,LV_EVENT_COVER_CHECK,nullptr);lv_obj_add_event_cb(slide,slide_draw,LV_EVENT_DRAW_MAIN,nullptr);
+    lv_display_add_event_cb(lv_obj_get_display(keys_area),keys_invalidated,LV_EVENT_INVALIDATE_AREA,nullptr);
     keys_veil=box(views[ViewKeys],Pad,Top+HeadH,ContentW,H-Top-HeadH-Top,0,Bg);lv_obj_set_clickable(keys_veil,false);
     lv_obj_set_hidden(keys_veil,true);
     page_dots=clear_box(views[ViewKeys],0,H-Top+(Top-sc(8))/2,LV_SIZE_CONTENT,sc(8));
@@ -1697,7 +1938,8 @@ extern "C" void ui_init(void) {
     link_label=label(rail,"NO PC",0,H-sc(80),Rail,&fq_font_dejavu_bold_20,Amber);lv_obj_set_style_text_align(link_label,LV_TEXT_ALIGN_CENTER,0);
     lv_obj_bind_int(link_label,link_subject,hide_when_linked);
     clock_label=label(rail,"--:--",0,H-sc(48),Rail,&fq_font_dejavu_bold_24,Text);lv_obj_set_style_text_align(clock_label,LV_TEXT_ALIGN_CENTER,0);
-    for(lv_indev_t *indev=lv_indev_get_next(nullptr);indev;indev=lv_indev_get_next(indev))lv_indev_add_event_cb(indev,wake_touch,LV_EVENT_PRESSED,nullptr);
+    for(lv_indev_t *indev=lv_indev_get_next(nullptr);indev;indev=lv_indev_get_next(indev)){
+        lv_indev_add_event_cb(indev,wake_touch,LV_EVENT_PRESSED,nullptr);lv_indev_add_event_cb(indev,touch_started,LV_EVENT_PRESSED,nullptr);}
     build_ambient();
     build_keys();build_rail();update_context();build_t3();sync_faders();sync_stats();set_view(ViewKeys);
     for(auto *area:{t3_area,t3_side,mixer_area,stats_area})add_offline_card(area);

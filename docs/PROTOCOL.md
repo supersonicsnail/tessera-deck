@@ -69,6 +69,12 @@ Each key needs `id` (1 to cols × rows, no duplicates) and a non-empty `label`. 
 
 An invalid key makes the whole layout `INVALID`. A valid layout is saved on the panel after a short delay, so the panel shows its keys without the PC. The panel keeps the previous layout as a backup (`/store/layout.json` and `layout.bak`). A saved layout for another grid than the panel's is rearranged by the rules in [Key grids](GRID.md) before the panel shows it. Firmware from before the A/B layout kept only 3,800 bytes.
 
+#### Pages kept ahead
+
+A panel whose `get_info` has `"ahead":1` keeps the pages a sideways swipe goes to, so the page follows the finger and lands without waiting for the host. The host then names every page it pushes, `{"grid":…,"buttons":[…],"page":"two"}` (the same name as `page` in `AD_CONTEXT`), and after each page change sends the pages either side the same way, opened with `AD_CFG_BEGIN -1` (the page before) or `AD_CFG_BEGIN +1` (the page after). `{"none":true}` says there is no page that way (the first or last page, a folder, or a page too large to send). A page kept ahead is answered `AD_CFG_END OK <keys>` and changes nothing on the glass.
+
+When a swipe lands on a page kept ahead the panel shows it, takes its name and page number as its context, keeps the page it left as the one the other way, and sends the usual `{"type":"nav","do":"page","step":±1}`. For 2 s after, a push or `AD_CONTEXT` of the page it left is answered `OK` and dropped: it was sent before the host heard of the swipe. A named page other than the one shown, or `AD_CONTEXT` of another profile, drops the pages kept ahead until the host sends new ones; a swipe with none kept waits for the host as before.
+
 ### Screens
 
 Each list is a JSON object with one array. Text fields are shortened to fit; ids are limited to 39 safe characters.
@@ -116,6 +122,7 @@ A color is a hex string. A wrong color, an unknown `k` or a missing name makes t
 | `notify` | `1` when the panel shows `AD_NOTIFY` banners. Missing on older firmware. |
 | `statsMax` | How many readings one `AD_STATS` list may hold (12). The panel refuses a longer list as a whole. Missing on older firmware, which shows 8; the host then sends at most 8. |
 | `cols`, `rows`, `grids` | Protocol 5 only: the panel's key grid, and every grid `AD_GRID` can switch to, as `[[6,3],[7,4],[8,4]]`. A panel without them is 6 × 3. See [Key grids](GRID.md). |
+| `ahead` | `1` when the panel keeps the pages either side of the shown one. See [Pages kept ahead](#pages-kept-ahead). Missing on older firmware. |
 | `layoutMax` | The largest layout in bytes `AD_CFG` takes. Missing on older firmware, which takes 8,192. |
 | `imgSize`, `railMax`, `fadersMax` | The key image size in pixels (72), and how many rail buttons (7) and faders (5) the panel shows. Missing on older firmware, which has those values. |
 | `t3Max` | How many threads the T3 screen shows (6). Only a panel that sends it gets `AD_T3`. |

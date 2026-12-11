@@ -18,6 +18,13 @@ void turned_draw_start(lv_display_t *display);
 bool turned_draw_on(void);
 void turned_draw_set(bool on);
 
+/* A picture kept turned: an RGB565 picture (an LVGL snapshot) rearranged in place into the order the turned stripes
+ * hold it, one landscape column after another, so drawing it opaque is a memcpy per column. LVGL still sees the w x h
+ * picture it was; only this blend handler reads its pixels. False (the picture unchanged) without a quarter turn or
+ * memory for the rearranging. Forget it before it is freed. */
+bool turned_picture_make(void *data, int32_t w, int32_t h, int32_t stride);
+void turned_picture_forget(const void *data);
+
 #ifdef __cplusplus
 }
 #endif

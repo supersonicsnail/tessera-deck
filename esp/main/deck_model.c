@@ -165,6 +165,118 @@ bool deck_model_replace_buttons(const deck_button_t *buttons, int count)
     return true;
 }
 
+/* ---- Pages either side (the page cache) --------------------------------------------------------- */
+typedef struct {
+    deck_button_t buttons[DECK_MAX_BUTTONS];
+    int count;                                 /* -1: none */
+    char page[DECK_CONTEXT_TEXT_MAX + 1];
+    uint32_t version;
+} neighbour_t;
+static neighbour_t s_neighbours[2] = {{.count = -1}, {.count = -1}};  /* [0] the page before, [1] the page after */
+
+static char s_left_page[DECK_CONTEXT_TEXT_MAX + 1];  /* deck_model_page_left */
+static int64_t s_left_at_us;
+
+static neighbour_t *neighbour_at(int step)
+{
+    return step == -1 ? &s_neighbours[0] : step == 1 ? &s_neighbours[1] : NULL;
+}
+
+bool deck_model_set_neighbour(int step, const deck_button_t *buttons, int count, const char *page)
+{
+    neighbour_t *n = neighbour_at(step);
+    if (!n || (count > 0 && !buttons) || count > DECK_MAX_BUTTONS) return false;
+    model_lock();
+    const bool same = n->count == count && strcmp(n->page, page ? page : "") == 0 &&
+                      (count <= 0 || memcmp(n->buttons, buttons, sizeof(deck_button_t) * (size_t)count) == 0);
+    if (!same) {
+        n->count = count;
+        if (count > 0) memcpy(n->buttons, buttons, sizeof(deck_button_t) * (size_t)count);
+        copy_text(n->page, sizeof(n->page), page ? page : "");
+        ++n->version;
+    }
+    model_unlock();
+    return true;
+}
+
+int deck_model_neighbour(int step, deck_button_t *out, int max_out, char *page, size_t page_size)
+{
+    const neighbour_t *n = neighbour_at(step);
+    if (!n) return -1;
+    model_lock();
+    const int count = n->count;
+    if (count > 0 && out) memcpy(out, n->buttons, sizeof(deck_button_t) * (size_t)(count < max_out ? count : max_out));
+    if (page && page_size) copy_text(page, page_size, n->page);
+    model_unlock();
+    return count;
+}
+
+uint32_t deck_model_neighbour_version(int step)
+{
+    const neighbour_t *n = neighbour_at(step);
+    return n ? n->version : 0;
+}
+
+bool deck_model_take_neighbour(int step, uint32_t version)
+{
+    neighbour_t *n = neighbour_at(step), *back = neighbour_at(-step);
+    if (!n) return false;
+    model_lock();
+    const bool ok = n->version == version && n->count >= 0 && s_context.page_no && s_context.page_no + step >= 1 &&
+                    s_context.page_no + step <= s_context.pages;
+    if (ok) {
+        /* The page left becomes the one the other way; the one beyond the new page is not known yet. */
+        back->count = s_button_count;
+        memcpy(back->buttons, s_buttons, sizeof(deck_button_t) * (size_t)s_button_count);
+        copy_text(back->page, sizeof(back->page), s_context.page);
+        ++back->version;
+        copy_text(s_left_page, sizeof(s_left_page), s_context.page);
+        s_left_at_us = esp_timer_get_time();
+        s_button_count = n->count;
+        memcpy(s_buttons, n->buttons, sizeof(deck_button_t) * (size_t)n->count);
+        ++s_buttons_version;
+        copy_text(s_context.page, sizeof(s_context.page), n->page);
+        s_context.page_no = (uint8_t)(s_context.page_no + step);
+        ++s_context_version;
+        n->count = -1;
+        ++n->version;
+    }
+    model_unlock();
+    return ok;
+}
+
+/* A swipe shows the page ahead at once and tells the host afterwards, so a push of the page it left can still be on its
+ * way. For two seconds such a push is taken as stale. */
+
+void deck_model_note_page_left(const char *page)
+{
+    model_lock();
+    copy_text(s_left_page, sizeof(s_left_page), page ? page : "");
+    s_left_at_us = esp_timer_get_time();
+    model_unlock();
+}
+
+bool deck_model_page_left(const char *page)
+{
+    model_lock();
+    const bool left = page && s_left_page[0] && strcmp(page, s_left_page) == 0 &&
+                      esp_timer_get_time() - s_left_at_us < 2000000;
+    model_unlock();
+    return left;
+}
+
+void deck_model_clear_neighbours(void)
+{
+    model_lock();
+    for (int i = 0; i < 2; ++i) {
+        if (s_neighbours[i].count != -1) {
+            s_neighbours[i].count = -1;
+            ++s_neighbours[i].version;
+        }
+    }
+    model_unlock();
+}
+
 /* ---- Key grid (docs/GRID.md) -------------------------------------------------------------------- */
 static deck_grid_t s_grid = {DECK_GRID_DEFAULT_COLS, DECK_GRID_DEFAULT_ROWS};
 static deck_grid_t s_grids[DECK_GRIDS_MAX] = {{DECK_GRID_DEFAULT_COLS, DECK_GRID_DEFAULT_ROWS}};
@@ -303,6 +415,10 @@ bool deck_model_set_grid(deck_grid_t grid)
         s_button_count = deck_grid_convert(s_buttons, s_button_count, s_grid, grid);
         s_grid = grid;
         s_buttons_version++;  /* the UI rebuilds the deck for the new grid */
+        for (int i = 0; i < 2; ++i) {  /* the pages kept ahead were placed for the old grid: the host sends them again */
+            s_neighbours[i].count = -1;
+            ++s_neighbours[i].version;
+        }
     }
     model_unlock();
     return true;

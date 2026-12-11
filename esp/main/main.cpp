@@ -578,6 +578,7 @@ static void usb_console_task(void *)
     size_t cfg_len = 0;
     bool cfg_active = false;
     bool cfg_too_big = false;
+    int cfg_step = 0;  /* -1 or +1: the push is a page kept ahead, not the one to show */
     /* A binary piece (docs/WIFI.md, binary transfer): "AD_IMG_BIN <offset> <length>" or "AD_OTA_BIN …", then exactly
      * <length> raw bytes from the same source. They are collected here between reads, so the loop never blocks. */
     static uint8_t *bin_buf = static_cast<uint8_t *>(heap_caps_malloc(BIN_PIECE_MAX, MALLOC_CAP_SPIRAM));
@@ -786,6 +787,7 @@ static void usb_console_task(void *)
                 cJSON_AddNumberToObject(reply,"layoutMax",LAYOUT_MAX);cJSON_AddNumberToObject(reply,"imgSize",72);
                 cJSON_AddNumberToObject(reply,"railMax",DECK_RAIL_MAX);cJSON_AddNumberToObject(reply,"fadersMax",DECK_FADERS_MAX);
                 cJSON_AddNumberToObject(reply,"t3Max",DECK_T3_MAX);
+                cJSON_AddNumberToObject(reply,"ahead",1);  /* takes the pages either side ahead (AD_CFG_BEGIN -1/+1): swipes follow the finger */
                 link_add_info(reply);  /* protocol 6: wifi, link, devices, linkPort (docs/WIFI.md) */  /* the T3 screen; the host sends AD_T3 only to a panel that has it */
                 cJSON_AddNumberToObject(reply,"layoutSaved",static_cast<double>(s_layout_saved_unix));
                 cJSON_AddNumberToObject(reply,"draws",s_draws.exchange(0));
@@ -858,7 +860,10 @@ static void usb_console_task(void *)
             }
             heap_caps_free(labels);
         }
-        if (!overflow && strcmp(line, "AD_CFG_BEGIN") == 0) {
+        if (!overflow && (strcmp(line, "AD_CFG_BEGIN") == 0 || strcmp(line, "AD_CFG_BEGIN -1") == 0 ||
+                          strcmp(line, "AD_CFG_BEGIN +1") == 0)) {
+            /* With -1 or +1: the page before or after the one shown, kept for a swipe (deck_model_set_neighbour). */
+            cfg_step = line[12] == ' ' ? (line[13] == '-' ? -1 : 1) : 0;
             cfg_active = true;
             cfg_too_big = false;
             cfg_len = 0;
@@ -884,7 +889,31 @@ static void usb_console_task(void *)
             int count = 0;
             if (cfg_active && cfg_buf)
                 parsed = deck_model_layout_from_json(cfg_buf, &grid, buttons, DECK_MAX_BUTTONS, &count, nullptr);
-            if (parsed == DECK_LAYOUT_OTHER_GRID) {
+            /* The page's name (the host adds it from protocol "ahead" on): for a page kept ahead, and to drop a push of
+             * the page a swipe just left, which can cross the swipe on the link. "none": no page that way. */
+            char page[DECK_CONTEXT_TEXT_MAX + 1] = "";
+            bool none = false;
+            if (cfg_active && cfg_buf) {
+                if (cJSON *root = cJSON_Parse(cfg_buf)) {
+                    const cJSON *name = cJSON_GetObjectItemCaseSensitive(root, "page");
+                    if (cJSON_IsString(name)) snprintf(page, sizeof(page), "%s", name->valuestring);
+                    none = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "none"));
+                    cJSON_Delete(root);
+                }
+            }
+            /* Another page than the one shown, not by a swipe: the pages kept either side were the old page's. */
+            if (cfg_active && !cfg_step && parsed == DECK_LAYOUT_OK && page[0] && !deck_model_page_left(page) &&
+                strcmp(page, deck_model_context().page) != 0)
+                deck_model_clear_neighbours();
+            if (cfg_active && cfg_step && none) {
+                deck_model_set_neighbour(cfg_step, nullptr, -1, "");
+                link_printf("AD_CFG_END OK 0\n");
+            } else if (cfg_active && cfg_step && parsed == DECK_LAYOUT_OK) {
+                deck_model_set_neighbour(cfg_step, buttons, count, page);
+                link_printf("AD_CFG_END OK %d\n", count);
+            } else if (cfg_active && !cfg_step && parsed == DECK_LAYOUT_OK && page[0] && deck_model_page_left(page)) {
+                link_printf("AD_CFG_END OK %d\n", count);  /* the page a swipe has just left: the host is moving on */
+            } else if (parsed == DECK_LAYOUT_OTHER_GRID) {
                 link_printf("AD_CFG_END GRID %dx%d\n", grid.cols, grid.rows);  /* the host reads get_info again */
             } else if (cfg_active && cfg_buf) {
                 if (parsed == DECK_LAYOUT_OK && deck_model_replace_buttons(buttons, count)) {
@@ -912,7 +941,10 @@ static void usb_console_task(void *)
             const cJSON *profile = cJSON_GetObjectItemCaseSensitive(context, "profile");
             const cJSON *page = cJSON_GetObjectItemCaseSensitive(context, "page");
             const cJSON *back = cJSON_GetObjectItemCaseSensitive(context, "canBack");
-            if (cJSON_IsString(profile) && cJSON_IsString(page)) {
+            if (cJSON_IsString(profile) && cJSON_IsString(page) && deck_model_page_left(page->valuestring)) {
+                link_printf("AD_CONTEXT OK\n");  /* the page a swipe has just left, sent before the host heard of it */
+            } else if (cJSON_IsString(profile) && cJSON_IsString(page)) {
+                if (strcmp(profile->valuestring, deck_model_context().profile) != 0) deck_model_clear_neighbours();
                 const auto whole = [context](const char *name) {  /* the swipe positions; absent or odd means 0 */
                     const cJSON *item = cJSON_GetObjectItemCaseSensitive(context, name);
                     return cJSON_IsNumber(item) && item->valuedouble >= 0 && item->valuedouble <= 255 ? item->valueint : 0;

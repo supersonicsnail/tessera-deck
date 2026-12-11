@@ -319,6 +319,20 @@ void bsp_display_set_turned(bool on)
     lv_obj_invalidate(lv_layer_sys());
 }
 
+bool bsp_display_picture_turn(lv_draw_buf_t *picture)
+{
+    return picture && picture->header.cf == LV_COLOR_FORMAT_RGB565 &&
+           turned_picture_make(picture->data, (int32_t)picture->header.w, (int32_t)picture->header.h,
+                               (int32_t)picture->header.stride);
+}
+
+void bsp_display_picture_forget(const lv_draw_buf_t *picture)
+{
+    if (picture) {
+        turned_picture_forget(picture->data);
+    }
+}
+
 float bsp_display_refresh_hz(void)
 {
     return s_refresh_hz;
