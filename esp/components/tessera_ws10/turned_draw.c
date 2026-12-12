@@ -21,18 +21,30 @@
 
 #include <stdatomic.h>
 #include <string.h>
+#include "sdkconfig.h"
+#if __has_include("esp_attr.h")
+#include "esp_attr.h"
+#endif
+#ifndef IRAM_ATTR
+#define IRAM_ATTR
+#endif
+#ifndef EXT_RAM_BSS_ATTR
+#define EXT_RAM_BSS_ATTR
+#endif
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "lvgl_private.h"
+#include "src/draw/lv_draw_private.h"
+#include "src/draw/sw/lv_draw_sw_mask_private.h"
 #include "src/draw/sw/blend/lv_draw_sw_blend_private.h"
 #include "src/draw/sw/blend/lv_draw_sw_blend_to_rgb565.h"
 
 static const char *TAG = "turned";
 
-/* Upright tile per drawing thread: 8192 pixels is at least 6 full-width lines. Two threads draw (LV_DRAW_SW_DRAW_UNIT_CNT);
- * the spare slots only matter if that grows. Threads are told apart by a thread-local pointer: LVGL 9.6 does not fill in
- * a task's draw_unit. */
-#define TILE_PX     8192
+/* Upright fallback tile per drawing thread: 2048 pixels (4 KB each, 28 rows of a 72 px icon). Almost all drawing
+ * (solid fills, rounded rects, text, icons, translucent fills, RGB565 images) runs directly in the turned stripe
+ * without touching this tile, freeing 24 KB of internal RAM over the old 8192-pixel tiles. */
+#define TILE_PX     2048
 #define TILE_SLOTS  4
 
 typedef struct {
@@ -126,7 +138,57 @@ static inline int32_t col_of(const stripe_t *s, int32_t y)
     return s_turned.flip_y ? s->h - 1 - ly : ly;
 }
 
-static void fill16(uint16_t *p, uint16_t color, int32_t n)
+#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32P4)
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+/* FreeRTOS lazily pins any task that executes a PIE instruction to its current core. LVGL's SW draw unit always
+ * dispatches the first task of a tile (background / card fill) to thread 0, while the LVGL refresh task runs on
+ * Core 0: assign thread 0 to Core 1 so Core 1 blasts PIE fills in parallel while Core 0 walks widgets, and thread 1
+ * to Core 0 to help once Core 0 waits. */
+static atomic_int s_pie_next_core;
+static _Thread_local int8_t s_pie_want = -1;
+
+static inline bool pie_begin_fill(uint16_t color)
+{
+    if (s_pie_want < 0) {
+        const BaseType_t aff = xTaskGetCoreID(NULL);
+        s_pie_want = (aff == 0 || aff == 1) ? (int8_t)aff : (int8_t)((atomic_fetch_add(&s_pie_next_core, 1) + 1) & 1);
+    }
+    if (xPortGetCoreID() != s_pie_want) {
+        return false;
+    }
+    const uint32_t two = (uint32_t)color | ((uint32_t)color << 16);
+    const uint32_t vec[4] __attribute__((aligned(16))) = {two, two, two, two};
+    __asm__ volatile("esp.vld.128.ip q0, %0, 0" :: "r"(vec), "m"(vec));
+    return true;
+}
+
+static inline void fill16_q0(uint16_t *p, uint16_t color, int32_t n)
+{
+    if (n >= 16) {
+        while (((uintptr_t)p & 15u)) {
+            *p++ = color;
+            --n;
+        }
+        for (; n >= 32; n -= 32) {
+            __asm__ volatile(
+                "esp.vst.128.ip q0, %0, 16\n"
+                "esp.vst.128.ip q0, %0, 16\n"
+                "esp.vst.128.ip q0, %0, 16\n"
+                "esp.vst.128.ip q0, %0, 16\n"
+                : "+r"(p) :: "memory");
+        }
+        for (; n >= 8; n -= 8) {
+            __asm__ volatile("esp.vst.128.ip q0, %0, 16" : "+r"(p) :: "memory");
+        }
+    }
+    while (n-- > 0) {
+        *p++ = color;
+    }
+}
+#endif
+
+static IRAM_ATTR void fill16(uint16_t *p, uint16_t color, int32_t n)
 {
     if (n > 0 && ((uintptr_t)p & 2)) {
         *p++ = color;
@@ -154,11 +216,19 @@ static void fill16(uint16_t *p, uint16_t color, int32_t n)
 }
 
 /* Solid, opaque: write straight into the turned stripe, one contiguous run per screen column. */
-static void turned_fill(const stripe_t *s, const lv_area_t *a, uint16_t color)
+static IRAM_ATTR void turned_fill(const stripe_t *s, const lv_area_t *a, uint16_t color)
 {
     const int32_t first = LV_MIN(col_of(s, a->y1), col_of(s, a->y2));
     const int32_t n = lv_area_get_height(a), next = next_row(s);
     uint16_t *d = row_of(s, a->x1) + first;
+#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32P4)
+    if (n >= 16 && pie_begin_fill(color)) {
+        for (int32_t x = a->x1; x <= a->x2; ++x, d += next) {
+            fill16_q0(d, color, n);
+        }
+        return;
+    }
+#endif
     for (int32_t x = a->x1; x <= a->x2; ++x, d += next) {
         fill16(d, color, n);
     }
@@ -175,8 +245,8 @@ static inline uint16_t mix16(uint32_t fg_prep, uint16_t bg, uint32_t mix)
 /* The colour fills LVGL's lv_draw_sw_blend_color_to_rgb565 does, done in the turned stripe itself: no copy to a tile
  * and back. Each screen column is one contiguous run of the stripe; the mask (upright, `mask_stride` a line) is read
  * down its column. Same arithmetic as LVGL's, so the same pixels. */
-static void turned_fill_blend(const stripe_t *s, const lv_area_t *a, lv_color_t color, lv_opa_t opa,
-                              const lv_opa_t *mask, int32_t mask_stride)
+static IRAM_ATTR void turned_fill_blend(const stripe_t *s, const lv_area_t *a, lv_color_t color, lv_opa_t opa,
+                                        const lv_opa_t *mask, int32_t mask_stride)
 {
     const uint16_t color16 = lv_color_to_u16(color);
     const uint32_t fg_prep = LV_COLOR_MIX_16_PREPARE(color16);
@@ -255,10 +325,12 @@ static void turned_fill_blend(const stripe_t *s, const lv_area_t *a, lv_color_t 
                     d[3 * next] = color16;
                     continue;
                 }
-                for (int32_t k = 0; k < 4; ++k) {
-                    const uint32_t v = mask[x + k];
+                uint32_t m = four;
+                uint16_t *dst = d;
+                for (int32_t k = 0; k < 4; ++k, m >>= 8, dst += next) {
+                    const uint32_t v = m & 0xFFu;
                     if (v) {
-                        d[k * next] = v >= LV_OPA_MAX ? color16 : mix16(fg_prep, d[k * next], v);
+                        *dst = v >= LV_OPA_MAX ? color16 : mix16(fg_prep, *dst, v);
                     }
                 }
             }
@@ -612,6 +684,199 @@ static void blend(lv_draw_task_t *t, const lv_draw_sw_blend_dsc_t *dsc)
         blend_rgb565(dsc, &part, tile, w * (int32_t)sizeof(uint16_t), &in_tile);
         tile_out(&stripe, &part, tile);
     }
+}
+
+/* ------------------------------------------------------------------------------------- turned rounded rectangles */
+
+/* LVGL's lv_draw_sw_fill draws rounded rectangles one 1-pixel horizontal row at a time with a radius mask, allocating
+ * a mask buffer per rect and scattering writes across every column of the turned stripe (42 h=1 rows per key = 1,176
+ * scattered rows on 7x4 keys). Wrapping lv_draw_sw_fill lets the SW draw threads run opaque solid rounded fills
+ * directly column-by-column in the turned stripe in parallel with Core 0's widget walk, using a cached quarter-circle
+ * mask generated once per radius by LVGL's own radius mask so pixels match LVGL bit-for-bit with zero per-rect allocs. */
+#define RRECT_MAX_R    64
+#define RRECT_CACHE_N  16
+#define RRECT_AA_MAX   512
+
+typedef struct {
+    uint8_t r;
+    uint8_t skip[RRECT_MAX_R];
+    uint8_t solid[RRECT_MAX_R];
+    uint16_t off[RRECT_MAX_R];
+    uint8_t aa[RRECT_AA_MAX];
+} rrect_corner_t;
+
+EXT_RAM_BSS_ATTR static rrect_corner_t s_rrect_cache[RRECT_CACHE_N];
+static atomic_int s_rrect_count;
+static atomic_flag s_rrect_lock = ATOMIC_FLAG_INIT;
+
+static const rrect_corner_t *rrect_corner_get(int32_t r)
+{
+    if (r < 1 || r > RRECT_MAX_R) {
+        return NULL;
+    }
+    const int n0 = atomic_load_explicit(&s_rrect_count, memory_order_acquire);
+    for (int i = 0; i < n0; ++i) {
+        if (s_rrect_cache[i].r == (uint8_t)r) {
+            return &s_rrect_cache[i];
+        }
+    }
+    while (atomic_flag_test_and_set_explicit(&s_rrect_lock, memory_order_acquire)) {
+    }
+    const int n = atomic_load_explicit(&s_rrect_count, memory_order_relaxed);
+    for (int i = 0; i < n; ++i) {
+        if (s_rrect_cache[i].r == (uint8_t)r) {
+            atomic_flag_clear_explicit(&s_rrect_lock, memory_order_release);
+            return &s_rrect_cache[i];
+        }
+    }
+    if (n >= RRECT_CACHE_N) {
+        atomic_flag_clear_explicit(&s_rrect_lock, memory_order_release);
+        return NULL;
+    }
+    uint8_t *grid = lv_malloc((size_t)r * (size_t)r);
+    if (!grid) {
+        atomic_flag_clear_explicit(&s_rrect_lock, memory_order_release);
+        return NULL;
+    }
+    const lv_area_t rect = {0, 0, 2 * r, 2 * r};
+    lv_draw_sw_mask_radius_param_t param;
+    lv_draw_sw_mask_radius_init(&param, &rect, r, false);
+    void *masks[2] = {&param, NULL};
+    for (int32_t dy = 0; dy < r; ++dy) {
+        uint8_t *row = grid + dy * r;
+        memset(row, LV_OPA_COVER, (size_t)r);
+        lv_draw_sw_mask_apply(masks, row, 0, dy, r);
+    }
+    lv_draw_sw_mask_free_param(&param);
+
+    rrect_corner_t *c = &s_rrect_cache[n];
+    uint16_t used = 0;
+    for (int32_t dx = 0; dx < r; ++dx) {
+        int32_t sk = 0;
+        while (sk < r && grid[sk * r + dx] == 0) {
+            ++sk;
+        }
+        int32_t so = r;
+        while (so > sk && grid[(so - 1) * r + dx] >= LV_OPA_MAX) {
+            --so;
+        }
+        const uint16_t len = (uint16_t)(so - sk);
+        if ((uint32_t)used + len > RRECT_AA_MAX) {
+            lv_free(grid);
+            atomic_flag_clear_explicit(&s_rrect_lock, memory_order_release);
+            return NULL;
+        }
+        c->skip[dx] = (uint8_t)sk;
+        c->solid[dx] = (uint8_t)so;
+        c->off[dx] = used;
+        for (int32_t dy = sk; dy < so; ++dy) {
+            c->aa[used++] = grid[dy * r + dx];
+        }
+    }
+    lv_free(grid);
+    c->r = (uint8_t)r;
+    atomic_store_explicit(&s_rrect_count, n + 1, memory_order_release);
+    atomic_flag_clear_explicit(&s_rrect_lock, memory_order_release);
+    return c;
+}
+
+static IRAM_ATTR void turned_rrect_fill(const stripe_t *s, const lv_area_t *bg, const lv_area_t *clip,
+                                        const rrect_corner_t *c, lv_color_t color)
+{
+    const uint16_t color16 = lv_color_to_u16(color);
+    const uint32_t fg_prep = LV_COLOR_MIX_16_PREPARE(color16);
+    const int32_t r = c->r;
+    const int32_t x1 = bg->x1, y1 = bg->y1, x2 = bg->x2, y2 = bg->y2;
+    const int32_t cx1 = clip->x1, cy1 = clip->y1, cx2 = clip->x2, cy2 = clip->y2;
+    const int32_t next = next_row(s);
+    const int32_t full_c1 = col_of(s, cy1), full_c2 = col_of(s, cy2);
+    const int32_t full_low = LV_MIN(full_c1, full_c2), full_n = cy2 - cy1 + 1;
+    uint16_t *col = row_of(s, cx1);
+#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32P4)
+    const bool use_pie = full_n >= 16 && pie_begin_fill(color16);
+#endif
+
+    for (int32_t x = cx1; x <= cx2; ++x, col += next) {
+        int32_t dx;
+        if (x < x1 + r) {
+            dx = x - x1;
+        } else if (x > x2 - r) {
+            dx = x2 - x;
+        } else {
+#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32P4)
+            if (use_pie) {
+                fill16_q0(col + full_low, color16, full_n);
+            } else
+#endif
+            fill16(col + full_low, color16, full_n);
+            continue;
+        }
+        const int32_t sk = c->skip[dx];
+        const int32_t so = c->solid[dx];
+        const uint8_t *aa = c->aa + c->off[dx];
+
+        const int32_t sy1 = LV_MAX(cy1, y1 + so);
+        const int32_t sy2 = LV_MIN(cy2, y2 - so);
+        if (sy1 <= sy2) {
+            const int32_t c1 = col_of(s, sy1), c2 = col_of(s, sy2);
+#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32P4)
+            if (use_pie) {
+                fill16_q0(col + LV_MIN(c1, c2), color16, sy2 - sy1 + 1);
+            } else
+#endif
+            fill16(col + LV_MIN(c1, c2), color16, sy2 - sy1 + 1);
+        }
+
+        if (so > sk) {
+            const int32_t td1 = LV_MAX(sk, cy1 - y1);
+            const int32_t td2 = LV_MIN(so - 1, cy2 - y1);
+            for (int32_t dy = td1; dy <= td2; ++dy) {
+                const uint32_t a = aa[dy - sk];
+                if (a) {
+                    uint16_t *p = col + col_of(s, y1 + dy);
+                    *p = a >= LV_OPA_MAX ? color16 : mix16(fg_prep, *p, a);
+                }
+            }
+            const int32_t bd1 = LV_MAX(sk, y2 - cy2);
+            const int32_t bd2 = LV_MIN(so - 1, y2 - cy1);
+            for (int32_t dy = bd1; dy <= bd2; ++dy) {
+                const uint32_t a = aa[dy - sk];
+                if (a) {
+                    uint16_t *p = col + col_of(s, y2 - dy);
+                    *p = a >= LV_OPA_MAX ? color16 : mix16(fg_prep, *p, a);
+                }
+            }
+        }
+    }
+}
+
+extern void __real_lv_draw_sw_fill(lv_draw_task_t *t, lv_draw_fill_dsc_t *dsc, const lv_area_t *coords);
+
+void __wrap_lv_draw_sw_fill(lv_draw_task_t *t, lv_draw_fill_dsc_t *dsc, const lv_area_t *coords)
+{
+    if (s_turned.on && dsc->radius > 0 && dsc->grad.dir == LV_GRAD_DIR_NONE && dsc->opa >= LV_OPA_MAX &&
+        t->opa >= LV_OPA_MAX && t->target_layer && is_turned(t->target_layer)) {
+        const int32_t w = lv_area_get_width(coords), h = lv_area_get_height(coords);
+        const int32_t rout = LV_MIN(dsc->radius, LV_MIN(w, h) >> 1);
+        const rrect_corner_t *c = rrect_corner_get(rout);
+        if (c) {
+            lv_layer_t *layer = t->target_layer;
+            lv_area_t clip;
+            if (lv_area_intersect(&clip, coords, &t->clip_area) &&
+                lv_area_intersect(&clip, &clip, &layer->buf_area)) {
+                const stripe_t stripe = {
+                    .base = (uint16_t *)layer->draw_buf->data,
+                    .x0 = layer->buf_area.x1,
+                    .y0 = layer->buf_area.y1,
+                    .w = lv_area_get_width(&layer->buf_area),
+                    .h = lv_area_get_height(&layer->buf_area),
+                };
+                turned_rrect_fill(&stripe, coords, &clip, c, dsc->color);
+            }
+            return;
+        }
+    }
+    __real_lv_draw_sw_fill(t, dsc, coords);
 }
 
 /* ----------------------------------------------------------------------------------------------------- control */

@@ -19,6 +19,7 @@
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "lvgl.h"
 #include "ui.h"
@@ -32,26 +33,65 @@ struct Timing {
     double median_ms = 0, best_ms = 0, worst_ms = 0, scan_wait_ms = 0;
 };
 
-// Whole-screen refreshes, timed one by one. Call with the display lock held.
+#ifdef ESP_PLATFORM
+struct RefrReq {
+    SemaphoreHandle_t done = nullptr;
+    int64_t elapsed_us = 0;
+    uint64_t wait_us = 0;
+};
+
+void run_one_refr(void *arg)
+{
+    auto *req = static_cast<RefrReq *>(arg);
+    lv_obj_invalidate(lv_screen_active());
+    const uint64_t wait_before = bsp_display_scan_wait_us();
+    const int64_t start = esp_timer_get_time();
+    lv_refr_now(nullptr);
+    req->elapsed_us = esp_timer_get_time() - start;
+    req->wait_us = bsp_display_scan_wait_us() - wait_before;
+    xSemaphoreGive(req->done);
+}
+#endif
+
+// Whole-screen refreshes, timed one by one on the LVGL task (Core 0, matching real UI frames). Call with the display lock held.
 Timing time_refreshes(bool dry, int runs = kRuns)
 {
     std::vector<int64_t> times;
     uint64_t waited = 0;
+#ifdef ESP_PLATFORM
+    SemaphoreHandle_t done = xSemaphoreCreateBinary();
+#endif
     bsp_display_set_dry_run(dry);
     for (int i = 0; i < runs; ++i) {
+#ifdef ESP_PLATFORM
+        if (done) {
+            RefrReq req{done, 0, 0};
+            lv_async_call(run_one_refr, &req);
+            bsp_display_unlock();
+            while (xSemaphoreTake(done, pdMS_TO_TICKS(500)) != pdTRUE) {
+                esp_task_wdt_reset();
+            }
+            esp_task_wdt_reset();
+            bsp_display_lock(0);
+            times.push_back(req.elapsed_us);
+            waited += req.wait_us;
+            continue;
+        }
+#endif
         lv_obj_invalidate(lv_screen_active());
         const uint64_t wait_before = bsp_display_scan_wait_us();
         const int64_t start = esp_timer_get_time();
         lv_refr_now(nullptr);
         times.push_back(esp_timer_get_time() - start);
         waited += bsp_display_scan_wait_us() - wait_before;
-        /* The whole bench runs for well over the task watchdog's 5 s on the board, in the console task, which the
-         * watchdog checks; and LVGL, also checked, waits for the lock: check in, and let LVGL in between frames. */
         esp_task_wdt_reset();
         bsp_display_unlock();
         vTaskDelay(pdMS_TO_TICKS(5));
         bsp_display_lock(0);
     }
+#ifdef ESP_PLATFORM
+    if (done) vSemaphoreDelete(done);
+#endif
     bsp_display_set_dry_run(false);
     if (dry) {  // the glass still shows the last real frame: bring the frame buffers back in step with the screen
         lv_obj_invalidate(lv_screen_active());

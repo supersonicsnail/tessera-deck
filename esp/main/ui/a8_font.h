@@ -11,6 +11,10 @@ extern "C" {
  * `font` itself if it is not such a font or memory runs out. */
 const lv_font_t *a8_font(const lv_font_t *font);
 
+/* Same as a8_font(), scaled from `base_px` to `target_px` once per glyph on first use: avoids LVGL's per-frame
+ * ARGB8888 transform layer (transform_scale) for scaled icon glyphs. */
+const lv_font_t *a8_font_scaled(const lv_font_t *font, int32_t base_px, int32_t target_px);
+
 #ifdef __cplusplus
 }
 #endif

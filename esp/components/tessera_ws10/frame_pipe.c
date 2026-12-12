@@ -34,6 +34,15 @@
 #include "esp_lcd_panel_ops.h"
 #include "driver/ppa.h"
 #include "esp_private/async_memcpy_dma2d.h"
+#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32P4)
+#include <stdatomic.h>
+#include "esp_cache.h"
+#include "esp_private/esp_cache_private.h"
+#include "esp_private/dma2d.h"
+#include "soc/dma2d_channel.h"
+#include "hal/dma2d_types.h"
+#include "hal/dma2d_ll.h"
+#endif
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "lvgl_private.h"  /* the display's list of invalidated areas, read at the start of each frame */
@@ -70,8 +79,20 @@ static const char *TAG = "frame";
 /* Copies the DMA2D queues (its backlog): one more is only issued once one is done, so the driver never refuses one
  * (it logs an error each time it does). */
 #define DMA2D_BACKLOG 8
+#define DMA2D_SLOTS   (DMA2D_BACKLOG + 2)
 /* Frames the trace keeps between two reads (FQ_TRACE): over four seconds at 60 Hz. */
 #define TRACE_LEN         256
+
+#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32P4)
+typedef struct {
+    dma2d_descriptor_t *tx_desc;
+    dma2d_descriptor_t *rx_desc;
+    dma2d_trans_t *placeholder;
+    dma2d_trans_config_t cfg;
+    SemaphoreHandle_t done_sem;
+    atomic_bool busy;
+} fast_dma2d_slot_t;
+#endif
 
 typedef struct {
     lv_display_t *display;
@@ -125,7 +146,14 @@ typedef struct {
     uint16_t *glide_tile;            /* GLIDE_TILE_ROWS x fb_w pixels of the background, PSRAM */
     uint16_t glide_tile_bg;
     int32_t glide_tile_h;            /* the row length the tile was filled for (0: not yet) */
+#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32P4)
+    dma2d_pool_handle_t dma2d_pool;
+    size_t desc_sync_size;
+    bool dma2d_check_align;
+    fast_dma2d_slot_t dma2d_slots[DMA2D_SLOTS];
+#else
     async_memcpy_dma2d_handle_t dma2d;
+#endif
     SemaphoreHandle_t glide_done;
     int glide_pending;               /* copies issued and not yet waited for */
     volatile uint32_t shown_scan;
@@ -188,26 +216,27 @@ static IRAM_ATTR bool on_scan_done(esp_lcd_panel_handle_t panel, esp_lcd_dpi_pan
 
 static void glide_wait(pipe_t *pipe, int n);
 static void cull_restore_all(void);
-static bool on_glide_copied(async_memcpy_dma2d_handle_t mcp, async_memcpy_dma2d_event_data_t *event, void *arg);
+static bool pipe_has_dma2d(const pipe_t *pipe);
+static esp_err_t dma2d_copy_2d(pipe_t *pipe, const void *src, uint32_t src_stride, uint32_t src_h,
+                               uint32_t src_x, uint32_t src_y, void *dst, uint32_t dst_stride, uint32_t dst_h,
+                               uint32_t dst_x, uint32_t dst_y, uint32_t copy_w, uint32_t copy_h,
+                               bool sync_src, SemaphoreHandle_t done_sem);
 
 /* Copy one panel area from the front buffer into the back buffer: by the DMA2D (about twice the PPA's speed, FQ_COPY),
  * not waited for (end_frame waits, or the caller), or else by the PPA. */
 static void copy_from_front(pipe_t *pipe, const lv_area_t *area)
 {
-    if (pipe->dma2d) {
-        const async_memcpy_dma2d_trans_desc_t copy = {
-            .src_buffer = pipe->fb[!pipe->back], .src_stride = (uint32_t)pipe->fb_w, .src_height = (uint32_t)pipe->fb_h,
-            .src_x = (uint32_t)area->x1, .src_y = (uint32_t)area->y1,
-            .dst_buffer = pipe->fb[pipe->back], .dst_stride = (uint32_t)pipe->fb_w, .dst_height = (uint32_t)pipe->fb_h,
-            .dst_x = (uint32_t)area->x1, .dst_y = (uint32_t)area->y1,
-            .copy_width = (uint32_t)lv_area_get_width(area), .copy_height = (uint32_t)lv_area_get_height(area),
-            .pixel_format = ESP_COLOR_FOURCC_RGB16,
-        };
+    if (pipe_has_dma2d(pipe)) {
         esp_err_t err;
         if (pipe->glide_pending >= DMA2D_BACKLOG) {
             glide_wait(pipe, 1);
         }
-        while ((err = esp_async_memcpy_dma2d(pipe->dma2d, &copy, on_glide_copied, pipe)) == ESP_ERR_INVALID_STATE) {
+        while ((err = dma2d_copy_2d(pipe, pipe->fb[!pipe->back], (uint32_t)pipe->fb_w, (uint32_t)pipe->fb_h,
+                                    (uint32_t)area->x1, (uint32_t)area->y1,
+                                    pipe->fb[pipe->back], (uint32_t)pipe->fb_w, (uint32_t)pipe->fb_h,
+                                    (uint32_t)area->x1, (uint32_t)area->y1,
+                                    (uint32_t)lv_area_get_width(area), (uint32_t)lv_area_get_height(area),
+                                    false, pipe->glide_done)) == ESP_ERR_INVALID_STATE) {
             glide_wait(pipe, 1);
         }
         if (err == ESP_OK) {
@@ -290,6 +319,148 @@ static void glide_wait(pipe_t *pipe, int n)
     }
 }
 
+#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32P4)
+static bool pipe_has_dma2d(const pipe_t *pipe)
+{
+    return pipe->dma2d_pool != NULL;
+}
+
+static IRAM_ATTR bool fast_dma2d_eof_cb(dma2d_channel_handle_t chan, dma2d_event_data_t *event, void *arg)
+{
+    (void)chan;
+    (void)event;
+    fast_dma2d_slot_t *slot = (fast_dma2d_slot_t *)arg;
+    SemaphoreHandle_t sem = slot->done_sem;
+    atomic_store_explicit(&slot->busy, false, memory_order_release);
+    BaseType_t woken = pdFALSE;
+    if (sem) {
+        xSemaphoreGiveFromISR(sem, &woken);
+    }
+    return woken == pdTRUE;
+}
+
+static IRAM_ATTR bool fast_dma2d_on_picked(uint32_t num_chans, const dma2d_trans_channel_info_t *chans, void *arg)
+{
+    fast_dma2d_slot_t *slot = (fast_dma2d_slot_t *)arg;
+    dma2d_channel_handle_t tx = NULL, rx = NULL;
+    for (uint32_t i = 0; i < num_chans; ++i) {
+        if (chans[i].dir == DMA2D_CHANNEL_DIRECTION_TX) {
+            tx = chans[i].chan;
+        } else {
+            rx = chans[i].chan;
+        }
+    }
+    dma2d_trigger_t trig = {.periph = DMA2D_TRIG_PERIPH_M2M, .periph_sel_id = SOC_DMA2D_TRIG_PERIPH_M2M_TX};
+    dma2d_connect(tx, &trig);
+    trig.periph_sel_id = SOC_DMA2D_TRIG_PERIPH_M2M_RX;
+    dma2d_connect(rx, &trig);
+    const dma2d_transfer_ability_t ability = {
+        .desc_burst_en = true,
+        .data_burst_length = GLIDE_DMA2D_BURST,
+        .access_ext_mem = true,
+        .mb_size = DMA2D_MACRO_BLOCK_SIZE_NONE,
+    };
+    dma2d_set_transfer_ability(tx, &ability);
+    dma2d_set_transfer_ability(rx, &ability);
+    const dma2d_csc_config_t tx_csc = {
+        .tx_csc_option = DMA2D_CSC_TX_NONE,
+        .pre_scramble = DMA2D_SCRAMBLE_ORDER_BYTE2_1_0,
+        .post_scramble = DMA2D_SCRAMBLE_ORDER_BYTE2_1_0,
+    };
+    const dma2d_csc_config_t rx_csc = {
+        .rx_csc_option = DMA2D_CSC_RX_NONE,
+        .pre_scramble = DMA2D_SCRAMBLE_ORDER_BYTE2_1_0,
+        .post_scramble = DMA2D_SCRAMBLE_ORDER_BYTE2_1_0,
+    };
+    dma2d_configure_color_space_conversion(tx, &tx_csc);
+    dma2d_configure_color_space_conversion(rx, &rx_csc);
+    dma2d_rx_event_callbacks_t cbs = {.on_recv_eof = fast_dma2d_eof_cb};
+    dma2d_register_rx_event_callbacks(rx, &cbs, slot);
+    dma2d_set_desc_addr(rx, (intptr_t)slot->rx_desc);
+    dma2d_set_desc_addr(tx, (intptr_t)slot->tx_desc);
+    dma2d_start(rx);
+    dma2d_start(tx);
+    return false;
+}
+
+static void fast_dma2d_fill_desc(dma2d_descriptor_t *desc, void *buf, uint32_t pic_w, uint32_t pic_h,
+                                 uint32_t win_w, uint32_t win_h, uint32_t x, uint32_t y)
+{
+    memset(desc, 0, sizeof(*desc));
+    desc->owner = DMA2D_DESCRIPTOR_BUFFER_OWNER_DMA;
+    desc->suc_eof = 1;
+    desc->dma2d_en = 1;
+    desc->ha_length = pic_w;
+    desc->va_size = pic_h;
+    desc->hb_length = win_w;
+    desc->vb_size = win_h;
+    desc->x = x;
+    desc->y = y;
+    desc->pbyte = DMA2D_DESCRIPTOR_PBYTE_2B0_PER_PIXEL;
+    desc->mode = DMA2D_DESCRIPTOR_BLOCK_RW_MODE_SINGLE;
+    desc->buffer = buf;
+    desc->next = NULL;
+}
+
+/* Direct DMA2D 2D copy into fb[back]: unlike esp_async_memcpy_dma2d, never walks the CPU cache for fb[back] (the CPU
+ * never reads or writes the frame buffers), and skips source cache writeback for fb[front]. Cuts ~38x 256 KB
+ * redundant cache syncs per full redraw (~2 ms). */
+static esp_err_t dma2d_copy_2d(pipe_t *pipe, const void *src, uint32_t src_stride, uint32_t src_h,
+                               uint32_t src_x, uint32_t src_y, void *dst, uint32_t dst_stride, uint32_t dst_h,
+                               uint32_t dst_x, uint32_t dst_y, uint32_t copy_w, uint32_t copy_h,
+                               bool sync_src, SemaphoreHandle_t done_sem)
+{
+    if (!pipe->dma2d_pool || !src || !dst || !copy_w || !copy_h) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (pipe->dma2d_check_align &&
+        (!dma2d_check_transaction_alignment_constraint(src, src_stride, copy_w, src_x, 16) ||
+         !dma2d_check_transaction_alignment_constraint(dst, dst_stride, copy_w, dst_x, 16))) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    fast_dma2d_slot_t *slot = NULL;
+    for (int i = 0; i < DMA2D_SLOTS; ++i) {
+        bool expected = false;
+        if (atomic_compare_exchange_strong_explicit(&pipe->dma2d_slots[i].busy, &expected, true,
+                                                    memory_order_acquire, memory_order_relaxed)) {
+            slot = &pipe->dma2d_slots[i];
+            break;
+        }
+    }
+    if (!slot) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    slot->done_sem = done_sem;
+    fast_dma2d_fill_desc(slot->tx_desc, (void *)src, src_stride, src_h, copy_w, copy_h, src_x, src_y);
+    fast_dma2d_fill_desc(slot->rx_desc, dst, dst_stride, dst_h, copy_w, copy_h, dst_x, dst_y);
+
+    if (sync_src) {
+        const size_t start = ((size_t)src_y * src_stride + src_x) * sizeof(uint16_t);
+        const size_t end = (((size_t)(src_y + copy_h - 1) * src_stride + src_x + copy_w)) * sizeof(uint16_t);
+        void *addr = (uint8_t *)src + start;
+        if (esp_cache_get_line_size_by_addr(addr) > 0) {
+            esp_cache_msync(addr, end - start, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+        }
+    }
+    if (esp_cache_get_line_size_by_addr(slot->tx_desc) > 0) {
+        esp_cache_msync(slot->tx_desc, pipe->desc_sync_size,
+                        ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
+        esp_cache_msync(slot->rx_desc, pipe->desc_sync_size,
+                        ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
+    }
+
+    const esp_err_t err = dma2d_enqueue(pipe->dma2d_pool, &slot->cfg, slot->placeholder);
+    if (err != ESP_OK) {
+        atomic_store_explicit(&slot->busy, false, memory_order_release);
+    }
+    return err;
+}
+#else
+static bool pipe_has_dma2d(const pipe_t *pipe)
+{
+    return pipe->dma2d != NULL;
+}
+
 /* Copies by the DMA2D finished (its interrupt): one give each. */
 static IRAM_ATTR bool on_glide_copied(async_memcpy_dma2d_handle_t mcp, async_memcpy_dma2d_event_data_t *event, void *arg)
 {
@@ -309,23 +480,36 @@ static IRAM_ATTR bool on_stripe_dma2d_done(async_memcpy_dma2d_handle_t mcp, asyn
     return woken == pdTRUE;
 }
 
+static esp_err_t dma2d_copy_2d(pipe_t *pipe, const void *src, uint32_t src_stride, uint32_t src_h,
+                               uint32_t src_x, uint32_t src_y, void *dst, uint32_t dst_stride, uint32_t dst_h,
+                               uint32_t dst_x, uint32_t dst_y, uint32_t copy_w, uint32_t copy_h,
+                               bool sync_src, SemaphoreHandle_t done_sem)
+{
+    (void)sync_src;
+    const async_memcpy_dma2d_trans_desc_t copy = {
+        .src_buffer = src, .src_stride = src_stride, .src_height = src_h, .src_x = src_x, .src_y = src_y,
+        .dst_buffer = dst, .dst_stride = dst_stride, .dst_height = dst_h, .dst_x = dst_x, .dst_y = dst_y,
+        .copy_width = copy_w, .copy_height = copy_h,
+        .pixel_format = ESP_COLOR_FOURCC_RGB16,
+    };
+    return esp_async_memcpy_dma2d(pipe->dma2d, &copy,
+                                  done_sem == pipe->stripe_done ? on_stripe_dma2d_done : on_glide_copied, pipe);
+}
+#endif
+
 /* One DMA2D copy into the back buffer at panel (x, y): rows `row`.. of `src` (pixels `stride` a row, `height` rows),
  * whole rows of it. Not waited for: end_frame does, before the swap. */
 static void glide_copy(pipe_t *pipe, const void *src, int32_t stride, int32_t height, int32_t row, int32_t rows,
                        int32_t x, int32_t y)
 {
-    const async_memcpy_dma2d_trans_desc_t copy = {
-        .src_buffer = src, .src_stride = (uint32_t)stride, .src_height = (uint32_t)height, .src_y = (uint32_t)row,
-        .dst_buffer = pipe->fb[pipe->back], .dst_stride = (uint32_t)pipe->fb_w, .dst_height = (uint32_t)pipe->fb_h,
-        .dst_x = (uint32_t)x, .dst_y = (uint32_t)y,
-        .copy_width = (uint32_t)stride, .copy_height = (uint32_t)rows,
-        .pixel_format = ESP_COLOR_FOURCC_RGB16,
-    };
     esp_err_t err;
     if (pipe->glide_pending >= DMA2D_BACKLOG) {
         glide_wait(pipe, 1);  /* the queue is full: one done makes room */
     }
-    while ((err = esp_async_memcpy_dma2d(pipe->dma2d, &copy, on_glide_copied, pipe)) == ESP_ERR_INVALID_STATE) {
+    while ((err = dma2d_copy_2d(pipe, src, (uint32_t)stride, (uint32_t)height, 0, (uint32_t)row,
+                                pipe->fb[pipe->back], (uint32_t)pipe->fb_w, (uint32_t)pipe->fb_h,
+                                (uint32_t)x, (uint32_t)y, (uint32_t)stride, (uint32_t)rows,
+                                true, pipe->glide_done)) == ESP_ERR_INVALID_STATE) {
         glide_wait(pipe, 1);
     }
     if (err != ESP_OK) {
@@ -426,7 +610,9 @@ static bool glide_covered(const pipe_t *pipe)
  * would not fit LVGL's list, or something is drawn over it. */
 static bool glide_take(pipe_t *pipe, lv_display_t *display)
 {
-    if (!pipe->glide_on || pipe->dry_run || !pipe->glide_tile || !pipe->dma2d || lv_obj_is_hidden(pipe->glide.under)) {
+    if (!pipe->glide_on || pipe->dry_run || !pipe->glide_tile || !pipe_has_dma2d(pipe) ||
+        !lv_obj_is_visible(pipe->glide.under) ||
+        lv_obj_get_screen(pipe->glide.under) != lv_display_get_screen_active(display)) {
         return false;
     }
     const lv_area_t *box = &pipe->glide.box;
@@ -646,19 +832,42 @@ static void cut_into_tiles(pipe_t *pipe, lv_display_t *display)
         }
     }
     /* ...then join tiles stacked in one column while they still fit a draw buffer whole (a narrow column, the rail,
-     * needs few), and as a last resort any stacked pair, until LVGL can keep them all. */
-    for (int pass = 0; pass < 2; ++pass) {
-        for (int i = 0; i + 1 < out && (pass == 0 || out > LV_INV_BUF_SIZE);) {
-            lv_area_t *a = &tiles[i], *b = &tiles[i + 1];
-            const bool stacked = a->x1 == b->x1 && a->x2 == b->x2 && a->y2 + 1 == b->y1;
-            const int32_t px = lv_area_get_width(a) * (lv_area_get_height(a) + lv_area_get_height(b));
-            if (stacked && (pass == 1 || px <= (int32_t)pipe->buffer_px)) {
-                a->y2 = b->y2;
-                memmove(b, b + 1, sizeof(lv_area_t) * (size_t)(out - i - 2));
+     * needs few), then join side-by-side equal-height tiles (e.g. the header row across key columns), and as a last
+     * resort any stacked pair, until LVGL can keep them all. */
+    for (int i = 0; i + 1 < out;) {
+        lv_area_t *a = &tiles[i], *b = &tiles[i + 1];
+        const bool stacked = a->x1 == b->x1 && a->x2 == b->x2 && a->y2 + 1 == b->y1;
+        const int32_t px = lv_area_get_width(a) * (lv_area_get_height(a) + lv_area_get_height(b));
+        if (stacked && px <= (int32_t)pipe->buffer_px) {
+            a->y2 = b->y2;
+            memmove(b, b + 1, sizeof(lv_area_t) * (size_t)(out - i - 2));
+            --out;
+        } else {
+            ++i;
+        }
+    }
+    for (int i = 0; i < out; ++i) {
+        for (int j = i + 1; j < out;) {
+            lv_area_t *a = &tiles[i], *b = &tiles[j];
+            const bool beside = a->y1 == b->y1 && a->y2 == b->y2 && a->x2 + 1 == b->x1;
+            const int32_t px = (lv_area_get_width(a) + lv_area_get_width(b)) * lv_area_get_height(a);
+            if (beside && px <= (int32_t)pipe->buffer_px) {
+                a->x2 = b->x2;
+                memmove(b, b + 1, sizeof(lv_area_t) * (size_t)(out - j - 1));
                 --out;
             } else {
-                ++i;
+                ++j;
             }
+        }
+    }
+    for (int i = 0; i + 1 < out && out > LV_INV_BUF_SIZE;) {
+        lv_area_t *a = &tiles[i], *b = &tiles[i + 1];
+        if (a->x1 == b->x1 && a->x2 == b->x2 && a->y2 + 1 == b->y1) {
+            a->y2 = b->y2;
+            memmove(b, b + 1, sizeof(lv_area_t) * (size_t)(out - i - 2));
+            --out;
+        } else {
+            ++i;
         }
     }
     if (out > LV_INV_BUF_SIZE) {
@@ -671,10 +880,82 @@ static void cut_into_tiles(pipe_t *pipe, lv_display_t *display)
 
 /* Before LVGL draws anything of a frame: the glide's box taken out, the rest cut into tiles, and the glide's copies
  * begun. A frame with nothing else to draw is the glide alone: LVGL then flushes nothing, so it is shown here. */
+#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32P4)
+/* Lock-free 32-slot slab for transient per-frame LVGL allocations (lv_draw_task_t + draw descriptors + glyph scratch
+ * buffers). Only active between LV_EVENT_RENDER_START and LV_EVENT_RENDER_READY so persistent widgets never occupy it;
+ * eliminates ~300 multi_heap_malloc/free spinlock acquisitions per frame across both cores. */
+#define SLAB_SLOTS 32
+#define SLAB_BYTES 320
+static uint8_t s_slab_mem[SLAB_SLOTS * SLAB_BYTES] __attribute__((aligned(64)));
+static _Atomic uint32_t s_slab_used;
+static _Atomic bool s_slab_on;
+
+extern void *__real_lv_malloc_core(size_t size);
+extern void __real_lv_free_core(void *p);
+extern void *__real_lv_realloc_core(void *p, size_t new_size);
+
+static inline bool slab_owns(const void *p)
+{
+    const uintptr_t addr = (uintptr_t)p, base = (uintptr_t)s_slab_mem;
+    return addr >= base && addr < base + sizeof(s_slab_mem);
+}
+
+IRAM_ATTR void *__wrap_lv_malloc_core(size_t size)
+{
+    if (size <= SLAB_BYTES && atomic_load_explicit(&s_slab_on, memory_order_relaxed)) {
+        uint32_t used = atomic_load_explicit(&s_slab_used, memory_order_relaxed);
+        while (used != 0xFFFFFFFFu) {
+            const uint32_t idx = (uint32_t)__builtin_ctz(~used);
+            const uint32_t next = used | (1u << idx);
+            if (atomic_compare_exchange_weak_explicit(&s_slab_used, &used, next,
+                                                      memory_order_acquire, memory_order_relaxed)) {
+                return s_slab_mem + (size_t)idx * SLAB_BYTES;
+            }
+        }
+    }
+    return __real_lv_malloc_core(size);
+}
+
+IRAM_ATTR void __wrap_lv_free_core(void *p)
+{
+    if (slab_owns(p)) {
+        const uint32_t idx = (uint32_t)(((uintptr_t)p - (uintptr_t)s_slab_mem) / SLAB_BYTES);
+        atomic_fetch_and_explicit(&s_slab_used, ~(1u << idx), memory_order_release);
+        return;
+    }
+    __real_lv_free_core(p);
+}
+
+void *__wrap_lv_realloc_core(void *p, size_t new_size)
+{
+    if (slab_owns(p)) {
+        if (new_size <= SLAB_BYTES) {
+            return p;
+        }
+        void *np = __real_lv_malloc_core(new_size);
+        if (np) {
+            memcpy(np, p, SLAB_BYTES);
+            __wrap_lv_free_core(p);
+        }
+        return np;
+    }
+    return __real_lv_realloc_core(p, new_size);
+}
+
+static void render_ready(lv_event_t *event)
+{
+    (void)event;
+    atomic_store_explicit(&s_slab_on, false, memory_order_relaxed);
+}
+#endif
+
 static void render_start(lv_event_t *event)
 {
     pipe_t *pipe = &s_pipe;
     lv_display_t *display = lv_event_get_target(event);
+#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32P4)
+    atomic_store_explicit(&s_slab_on, true, memory_order_relaxed);
+#endif
     cull_restore_all();
     pipe->glide_due = glide_take(pipe, display);
     if (pipe->glide.once) {  /* a picture for one frame: this one, whether it could be used or not */
@@ -714,7 +995,7 @@ static struct {
 } s_cull_marks[CULL_DEPTH];
 static int s_cull_depth;
 
-static void cull_restore(int from)
+static IRAM_ATTR void cull_restore(int from)
 {
     while (s_culled_n > from) {
         s_culled[--s_culled_n]->hidden = 0;
@@ -727,7 +1008,7 @@ static void cull_restore_all(void)
     s_cull_depth = 0;
 }
 
-static void cull_event(lv_event_t *event)
+static IRAM_ATTR void cull_event(lv_event_t *event)
 {
     lv_obj_t *parent = lv_event_get_current_target(event);
     if (lv_event_get_code(event) == LV_EVENT_DRAW_POST_END) {
@@ -808,20 +1089,16 @@ static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
     const uint32_t in_w = (uint32_t)(turned ? h : w), in_h = (uint32_t)(turned ? w : h);
     pipe->stats.flushed_px += (uint64_t)w * (uint64_t)h;
     ++pipe->stats.stripes;
-    if (turned && pipe->dma2d) {
-        const async_memcpy_dma2d_trans_desc_t copy = {
-            .src_buffer = pixels, .src_stride = in_w, .src_height = in_h,
-            .dst_buffer = pipe->fb[pipe->back], .dst_stride = (uint32_t)pipe->fb_w, .dst_height = (uint32_t)pipe->fb_h,
-            .dst_x = (uint32_t)target.x1, .dst_y = (uint32_t)target.y1,
-            .copy_width = in_w, .copy_height = in_h,
-            .pixel_format = ESP_COLOR_FOURCC_RGB16,
-        };
+    if (turned && pipe_has_dma2d(pipe)) {
         if (pipe->glide_pending >= DMA2D_BACKLOG - 1) {
             glide_wait(pipe, 1);
         }
         bsp_tl_rec("dma2d_flush", 1);
         esp_err_t err;
-        while ((err = esp_async_memcpy_dma2d(pipe->dma2d, &copy, on_stripe_dma2d_done, pipe)) == ESP_ERR_INVALID_STATE &&
+        while ((err = dma2d_copy_2d(pipe, pixels, in_w, in_h, 0, 0,
+                                    pipe->fb[pipe->back], (uint32_t)pipe->fb_w, (uint32_t)pipe->fb_h,
+                                    (uint32_t)target.x1, (uint32_t)target.y1, in_w, in_h,
+                                    true, pipe->stripe_done)) == ESP_ERR_INVALID_STATE &&
                pipe->glide_pending > 0) {
             glide_wait(pipe, 1);
         }
@@ -1068,6 +1345,9 @@ esp_err_t frame_pipe_start(esp_lcd_panel_handle_t panel, int32_t panel_w, int32_
     lv_display_set_flush_cb(display, flush);
     lv_display_set_flush_wait_cb(display, wait);
     lv_display_add_event_cb(display, render_start, LV_EVENT_RENDER_START, NULL);
+#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32P4)
+    lv_display_add_event_cb(display, render_ready, LV_EVENT_RENDER_READY, NULL);
+#endif
     /* Columns as wide as a key until the UI gives its own cuts: LVGL then cuts each into rows that fill a draw buffer. */
     for (int i = 0; i < 8 && i < TILE_CUTS_MAX; ++i) pipe->xcuts[pipe->nx++] = (int16_t)(TILE_DEFAULT_W * (i + 1));
     lv_display_set_rotation(display, rotation);
@@ -1077,13 +1357,52 @@ esp_err_t frame_pipe_start(esp_lcd_panel_handle_t panel, int32_t panel_w, int32_
     pace_start(pipe, display);
     pipe->stats.stripe_lines = stripe_lines;
     pipe->buffer_px = (uint32_t)(buffer_bytes / sizeof(uint16_t));
-    /* The glide: a background tile in PSRAM and the DMA2D. Without either there is no glide (LVGL draws it all). */
+    /* The glide and stripe flushes: a background tile in PSRAM and the DMA2D. Without either, LVGL/PPA draw it all. */
     pipe->glide_done = xSemaphoreCreateCounting(64, 0);
+#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32P4)
+    const dma2d_pool_config_t pool_cfg = {.pool_id = 0};
+    if (pipe->glide_done && dma2d_acquire_pool(&pool_cfg, &pipe->dma2d_pool) == ESP_OK) {
+        size_t align = 0;
+        esp_cache_get_alignment(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA, &align);
+        if (align < DMA2D_LL_DESC_ALIGNMENT) {
+            align = DMA2D_LL_DESC_ALIGNMENT;
+        }
+        pipe->desc_sync_size = align > sizeof(dma2d_descriptor_t) ? align : sizeof(dma2d_descriptor_t);
+        bool ok = true;
+        for (int i = 0; i < DMA2D_SLOTS && ok; ++i) {
+            fast_dma2d_slot_t *slot = &pipe->dma2d_slots[i];
+            slot->tx_desc = heap_caps_aligned_calloc(align, 1, pipe->desc_sync_size, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+            slot->rx_desc = heap_caps_aligned_calloc(align, 1, pipe->desc_sync_size, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+            slot->placeholder = calloc(1, SIZEOF_DMA2D_TRANS_T);
+            slot->cfg = (dma2d_trans_config_t){
+                .tx_channel_num = 1,
+                .rx_channel_num = 1,
+                .channel_flags = DMA2D_CHANNEL_FUNCTION_FLAG_SIBLING,
+                .on_job_picked = fast_dma2d_on_picked,
+                .user_config = slot,
+            };
+            atomic_init(&slot->busy, false);
+            if (!slot->tx_desc || !slot->rx_desc || !slot->placeholder) {
+                ok = false;
+            }
+        }
+        if (ok) {
+            pipe->dma2d_check_align = dma2d_get_buffer_alignment_constraint(pipe->fb[0]) > 1 ||
+                                      dma2d_get_buffer_alignment_constraint(first) > 1;
+            pipe->glide_tile = heap_caps_aligned_calloc(64, (size_t)pipe->fb_w * GLIDE_TILE_ROWS, sizeof(uint16_t),
+                                                        MALLOC_CAP_SPIRAM);
+        } else {
+            dma2d_release_pool(pipe->dma2d_pool);
+            pipe->dma2d_pool = NULL;
+        }
+    }
+#else
     const async_memcpy_dma2d_config_t dma2d_config = {.backlog = DMA2D_BACKLOG, .dma_burst_size = GLIDE_DMA2D_BURST};
     if (pipe->glide_done && esp_async_memcpy_install_dma2d(&dma2d_config, &pipe->dma2d) == ESP_OK) {
         pipe->glide_tile = heap_caps_aligned_calloc(64, (size_t)pipe->fb_w * GLIDE_TILE_ROWS, sizeof(uint16_t),
                                                     MALLOC_CAP_SPIRAM);
     }
+#endif
     pipe->stats.draw_internal = internal;
     ESP_LOGI(TAG, "two frame buffers, %u-line stripes in %s, %s", (unsigned)stripe_lines,
              internal ? "internal RAM" : "PSRAM", turned_draw_on() ? "drawn turned" : "turned by the PPA");
@@ -1205,21 +1524,17 @@ static int64_t copy_psram(pipe_t *pipe, ppa_client_handle_t ppa, int32_t x, int3
 /* One full frame of flushes via DMA2D from internal draw buffer into PSRAM back buffer. */
 static int64_t flush_frame_dma2d(pipe_t *pipe, int32_t w, int32_t h)
 {
-    if (!pipe->dma2d) {
+    if (!pipe_has_dma2d(pipe)) {
         return -1;
     }
     const void *src = pipe->display->buf_1->data;
     const int64_t start = esp_timer_get_time();
     for (int32_t y0 = 0; y0 + h <= pipe->fb_w; y0 += h) {
         for (int32_t x0 = 0; x0 + w <= pipe->fb_h; x0 += w) {
-            const async_memcpy_dma2d_trans_desc_t copy = {
-                .src_buffer = src, .src_stride = (uint32_t)h, .src_height = (uint32_t)w,
-                .dst_buffer = pipe->fb[pipe->back], .dst_stride = (uint32_t)pipe->fb_w, .dst_height = (uint32_t)pipe->fb_h,
-                .dst_x = (uint32_t)y0, .dst_y = (uint32_t)x0,
-                .copy_width = (uint32_t)h, .copy_height = (uint32_t)w,
-                .pixel_format = ESP_COLOR_FOURCC_RGB16,
-            };
-            if (esp_async_memcpy_dma2d(pipe->dma2d, &copy, on_stripe_dma2d_done, pipe) != ESP_OK ||
+            if (dma2d_copy_2d(pipe, src, (uint32_t)h, (uint32_t)w, 0, 0,
+                              pipe->fb[pipe->back], (uint32_t)pipe->fb_w, (uint32_t)pipe->fb_h,
+                              (uint32_t)y0, (uint32_t)x0, (uint32_t)h, (uint32_t)w,
+                              true, pipe->stripe_done) != ESP_OK ||
                 xSemaphoreTake(pipe->stripe_done, pdMS_TO_TICKS(PPA_TIMEOUT_MS)) != pdTRUE) {
                 return -1;
             }

@@ -1,0 +1,19 @@
+[mapping:lvgl_hot_walk]
+archive: liblvgl__lvgl.a
+entries:
+    lv_obj_style: get_selector_style_prop (noflash_text)
+    lv_obj_style: get_prop_core (noflash_text)
+    lv_obj_style: lv_obj_get_style_prop_internal (noflash_text)
+    lv_obj_style: lv_obj_style_get_selector_part (noflash_text)
+    lv_style: lv_style_prop_get_default (noflash_text)
+    lv_style: lv_style_get_prop_internal (noflash_text)
+    lv_event: lv_event_send (noflash_text)
+    lv_event: event_send_core (noflash_text)
+    lv_event: lv_event_get_code (noflash_text)
+    lv_obj_event: lv_obj_event (noflash_text)
+    lv_obj_event: lv_obj_event_base (noflash_text)
+    lv_obj_event: lv_obj_send_event (noflash_text)
+    lv_array: lv_array_at (noflash_text)
+    lv_area: lv_area_intersect (noflash_text)
+    lv_refr: lv_obj_redraw (noflash_text)
+    lv_refr: lv_obj_refr (noflash_text)

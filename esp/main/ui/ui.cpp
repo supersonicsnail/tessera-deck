@@ -124,12 +124,22 @@ struct ImageTile {
     size_t frame=0;
 };
 struct ImageWait {char icon[DECK_ICON_NAME_MAX+1];int cx,cy;};  /* where an image the host has not sent yet goes */
+/* Cached label draw state for a 1-slot key: the child lv_label widgets stay in the widget tree (preserving ui_tree,
+ * tests and live updates), while the tile draws them directly in LV_EVENT_DRAW_MAIN and temporarily hides them for the
+ * children loop (restored in LV_EVENT_DRAW_POST_END), skipping 56 widget walks per 28-key redraw. */
+struct FastKeyDraw {
+    lv_obj_t *glyph_obj=nullptr,*name_obj=nullptr;
+    const lv_font_t *icon_font=nullptr,*title_font=nullptr;
+    lv_color_t icon_color{},text_color{};
+    bool draw_name=false,hid_glyph=false,hid_name=false;
+};
 /* One page of keys and everything known about each slot. The page on the glass is *K; the pages either side of it can be
  * built ahead, off the glass, so a swipe shows them at once (the page cache, see "Swipes" below). */
 struct KeyPage {
     lv_obj_t *area=nullptr;  /* the keys' parent: inside keys_area while shown, else on a screen that never shows */
     lv_obj_t *keys[DECK_MAX_BUTTONS]{},*name_label[DECK_MAX_BUTTONS]{},*glyph_label[DECK_MAX_BUTTONS]{},*value_label[DECK_MAX_BUTTONS]{};
     lv_obj_t *sub_label[DECK_MAX_BUTTONS]{},*bar_fill[DECK_MAX_BUTTONS]{},*ring_arc[DECK_MAX_BUTTONS]{};
+    FastKeyDraw fast[DECK_MAX_BUTTONS]{};
     bool gauge[DECK_MAX_BUTTONS]{};  /* ring_arc shows gauge_percent, not progress */
     int bar_width[DECK_MAX_BUTTONS]{};
     int ids[DECK_MAX_BUTTONS]{};
@@ -200,20 +210,16 @@ lv_obj_t *clear_box(lv_obj_t *parent,int x,int y,int w,int h) {
     auto *item=box(parent,x,y,w,h,0,Bg);lv_obj_set_style_bg_opa(item,LV_OPA_TRANSP,0);
     return item;
 }
-/* A Lucide icon centred on (cx, cy) and drawn `px` high; the font has one size (60), smaller ones are scaled. */
-/* The key icons' font, drawn from glyphs decoded once (a8_font.c): the same pixels, without unpacking 4-bit glyphs on
- * every draw. */
-const lv_font_t *lucide() {static const lv_font_t *font=a8_font(&deck_lucide_60);return font;}
+/* A Lucide icon centred on (cx, cy) and drawn `px` high: decoded and scaled once into an A8 bitmap cache
+ * (a8_font_scaled), avoiding LVGL's per-frame ARGB8888 transform layer on every rail, mixer and T3 icon. */
+const lv_font_t *lucide(int px=60) {return a8_font_scaled(&deck_lucide_60,60,px);}
 lv_obj_t *glyph(lv_obj_t *parent,const char *name,int cx,int cy,int px,uint32_t color) {
     char packed[5]{};
     if(!deck_lucide_glyph(name,packed))return nullptr;
-    const int line=deck_lucide_60.line_height;
-    auto *item=label(parent,packed,cx-30,cy-line/2,60,lucide(),color);
+    const lv_font_t *font=lucide(px);
+    const int line=lv_font_get_line_height(font),w=px+4;
+    auto *item=label(parent,packed,cx-w/2,cy-line/2,w,font,color);
     lv_obj_set_style_text_align(item,LV_TEXT_ALIGN_CENTER,0);lv_obj_set_clickable(item,false);
-    if(px!=60){
-        lv_obj_set_style_transform_pivot_x(item,30,0);lv_obj_set_style_transform_pivot_y(item,line/2,0);
-        lv_obj_set_style_transform_scale(item,px*256/60,0);
-    }
     return item;
 }
 /* A full circle that fills clockwise from the top for 0..100, with no knob and no touch of its own. */
@@ -461,6 +467,60 @@ void gauge_value(lv_obj_t *shown,const char *text) {
     lv_label_set_text(shown,text);lv_obj_set_style_text_font(shown,font,0);
     lv_obj_set_height(shown,line);lv_obj_set_y(shown,mid-line/2);
 }
+void sync_fast_key(int slot) {
+    auto& fk=K->fast[slot];
+    fk.glyph_obj=K->glyph_label[slot];
+    fk.name_obj=K->name_label[slot];
+    fk.draw_name=false;
+    if(fk.glyph_obj){
+        fk.icon_font=lv_obj_get_style_text_font(fk.glyph_obj,LV_PART_MAIN);
+        fk.icon_color=lv_obj_get_style_text_color(fk.glyph_obj,LV_PART_MAIN);
+    }
+    if(fk.name_obj){
+        fk.title_font=lv_obj_get_style_text_font(fk.name_obj,LV_PART_MAIN);
+        fk.text_color=lv_obj_get_style_text_color(fk.name_obj,LV_PART_MAIN);
+        const char *txt=lv_label_get_text(fk.name_obj);
+        if(!lv_obj_is_hidden(fk.name_obj)&&txt&&txt[0]){
+            const int32_t w=lv_obj_get_style_width(fk.name_obj,LV_PART_MAIN);
+            const int32_t h=lv_obj_get_style_height(fk.name_obj,LV_PART_MAIN);
+            lv_point_t sz;lv_text_get_size(&sz,txt,fk.title_font,0,0,w,LV_TEXT_FLAG_NONE);
+            fk.draw_name=sz.x<=w&&sz.y<=h;
+        }
+    }
+}
+void fast_key_draw(lv_event_t *event) {
+    auto *fk=static_cast<FastKeyDraw*>(lv_event_get_user_data(event));
+    if(!fk)return;
+    if(lv_event_get_code(event)==LV_EVENT_DRAW_POST_END){
+        if(fk->hid_glyph&&fk->glyph_obj){fk->glyph_obj->hidden=0;fk->hid_glyph=false;}
+        if(fk->hid_name&&fk->name_obj){fk->name_obj->hidden=0;fk->hid_name=false;}
+        return;
+    }
+    lv_obj_t *tile=lv_event_get_current_target_obj(event);
+    lv_layer_t *layer=lv_event_get_layer(event);
+    lv_area_t clip;
+    if(!layer||layer->opa<=LV_OPA_MIN||lv_obj_has_state(tile,LV_STATE_PRESSED)||
+       !lv_area_intersect(&clip,&layer->_clip_area,&tile->coords))return;
+    const lv_area_t saved_clip=layer->_clip_area;
+    layer->_clip_area=clip;
+    lv_draw_label_dsc_t dsc;lv_draw_label_dsc_init(&dsc);
+    dsc.align=LV_TEXT_ALIGN_CENTER;dsc.text_local=0;
+    if(fk->glyph_obj&&!fk->glyph_obj->hidden){
+        if(lv_area_is_on(&clip,&fk->glyph_obj->coords)){
+            dsc.color=fk->icon_color;dsc.font=fk->icon_font;dsc.text=lv_label_get_text(fk->glyph_obj);
+            lv_draw_label(layer,&dsc,&fk->glyph_obj->coords);
+        }
+        fk->glyph_obj->hidden=1;fk->hid_glyph=true;
+    }
+    if(fk->draw_name&&fk->name_obj&&!fk->name_obj->hidden){
+        if(lv_area_is_on(&clip,&fk->name_obj->coords)){
+            dsc.color=fk->text_color;dsc.font=fk->title_font;dsc.text=lv_label_get_text(fk->name_obj);
+            lv_draw_label(layer,&dsc,&fk->name_obj->coords);
+        }
+        fk->name_obj->hidden=1;fk->hid_name=true;
+    }
+    layer->_clip_area=saved_clip;
+}
 /* One key, built from nothing. */
 void create_key(int slot,const deck_button_t& value,int Cols,int KeyW,int KeyH,int Gap) {
     const int cells=value.span<2?1:(value.span>Cols-slot%Cols?Cols-slot%Cols:value.span);
@@ -521,6 +581,11 @@ void create_key(int slot,const deck_button_t& value,int Cols,int KeyW,int KeyH,i
     /* Text size, position and bold from the editor: bottom (the default), top, middle or hidden. */
     auto *name=K->name_label[slot]=label(tile,value.label,0,0,KeyW,tfont,ink);set_title(name,value,KeyW,KeyH);
     lv_obj_set_style_text_align(name,LV_TEXT_ALIGN_CENTER,0);lv_obj_set_hidden(name,value.title_position==3);
+    if(!K->images[slot].widget&&!K->ring_arc[slot]){
+        sync_fast_key(slot);
+        lv_obj_add_event_cb(tile,fast_key_draw,LV_EVENT_DRAW_MAIN,&K->fast[slot]);
+        lv_obj_add_event_cb(tile,fast_key_draw,LV_EVENT_DRAW_POST_END,&K->fast[slot]);
+    }
     }
     /* Small marks in the corner say what else a key does: a ring for a long press, two dots for a double tap. */
     int right=width-ks(12);
@@ -552,8 +617,10 @@ void restyle_key(int slot,const deck_button_t& value) {
     set_title(K->name_label[slot],value,K->built_key_w,K->built_key_h);
     const lv_font_t *font=lv_obj_get_style_text_font(K->name_label[slot],LV_PART_MAIN);
     const TitleBox at=title_box(value,font,lv_obj_get_style_height(K->name_label[slot],LV_PART_MAIN)>lv_font_get_line_height(font)?2:1,K->built_key_h);
-    lv_obj_set_y(K->glyph_label[slot],at.cy-deck_lucide_60.line_height/2);  /* a title that now takes two lines lifts the icon */
+    const int gline=lv_font_get_line_height(lv_obj_get_style_text_font(K->glyph_label[slot],LV_PART_MAIN));
+    lv_obj_set_y(K->glyph_label[slot],at.cy-gline/2);  /* a title that now takes two lines lifts the icon */
     set_color(K->name_label[slot],LV_STYLE_TEXT_COLOR,(value.style&DECK_STYLE_TEXT)?value.text:Text);
+    sync_fast_key(slot);
 }
 void drop_key(int slot) {
     if(K->keys[slot])lv_obj_delete(K->keys[slot]);  /* its animations and a confirm ring go with it */
@@ -561,6 +628,7 @@ void drop_key(int slot) {
     if(!building_ahead&&confirm_slot==slot){confirm_ring=nullptr;confirm_slot=-1;}
     lv_image_cache_drop(&K->images[slot].descriptor);K->images[slot]=ImageTile{};
     K->keys[slot]=K->blank[slot]=K->name_label[slot]=K->glyph_label[slot]=K->value_label[slot]=K->sub_label[slot]=K->bar_fill[slot]=K->ring_arc[slot]=nullptr;
+    K->fast[slot]=FastKeyDraw{};
     K->gauge[slot]=K->shown_plain[slot]=false;K->ids[slot]=0;K->flash_until[slot]=0;K->bar_width[slot]=0;K->image_wait[slot]=ImageWait{};
 }
 bool key_pressed() {
@@ -636,6 +704,7 @@ void fill_images() {
         if(!image){image_missing=true;continue;}
         wait.icon[0]='\0';
         if(K->glyph_label[slot]){lv_obj_delete(K->glyph_label[slot]);K->glyph_label[slot]=nullptr;}
+        K->fast[slot].glyph_obj=nullptr;K->fast[slot].hid_glyph=false;
         auto& target=K->images[slot];target.image=image;target.widget=lv_image_create(K->keys[slot]);
         lv_obj_move_to_index(target.widget,0);  /* under the title and marks, where build_keys puts it */
         lv_obj_set_pos(target.widget,wait.cx-image->width/2,wait.cy-image->height/2);lv_obj_set_clickable(target.widget,false);
@@ -881,6 +950,7 @@ void update_live() {
         }
         if(K->glyph_label[slot])set_color(K->glyph_label[slot],LV_STYLE_TEXT_COLOR,item.color);
         if(K->name_label[slot]&&strcmp(lv_label_get_text(K->name_label[slot]),item.label))lv_label_set_text(K->name_label[slot],item.label);
+        if(K->fast[slot].glyph_obj||K->fast[slot].name_obj)sync_fast_key(slot);
         if(K->sub_label[slot]&&strcmp(lv_label_get_text(K->sub_label[slot]),item.sub))lv_label_set_text(K->sub_label[slot],item.sub);
         /* Color is not structural (deck_model same_structure), so the gauges recolor here too. */
         if(K->bar_fill[slot]){lv_obj_set_width(K->bar_fill[slot],K->bar_width[slot]*item.progress/100);set_color(K->bar_fill[slot],LV_STYLE_BG_COLOR,item.color);}
@@ -927,6 +997,51 @@ void update_context() {
  * right. The panel sends {"type":"t3","do":"open|close|answer|reply|stop","id":...}; the host does the rest. */
 deck_t3_lane_t t3_shown[DECK_T3_MAX]{};  /* what each lane drew: a tap opens that thread, not whichever sits there now */
 lv_obj_t *t3_name_label[DECK_T3_MAX]{},*t3_text_label[DECK_T3_MAX]{},*t3_at_label[DECK_T3_MAX]{};int t3_count=-1;
+struct FastT3Label {
+    lv_obj_t *obj=nullptr;
+    const lv_font_t *font=nullptr;
+    lv_color_t color{};
+    lv_text_align_t align=LV_TEXT_ALIGN_LEFT;
+    bool draw=false,hid=false;
+};
+struct FastT3Lane {FastT3Label item[4]{};};
+FastT3Lane t3_fast[DECK_T3_MAX]{};
+void sync_fast_t3_item(FastT3Label& fl,lv_obj_t *obj,lv_text_align_t align) {
+    fl.obj=obj;fl.align=align;fl.draw=false;fl.hid=false;
+    if(!obj)return;
+    fl.font=lv_obj_get_style_text_font(obj,LV_PART_MAIN);
+    fl.color=lv_obj_get_style_text_color(obj,LV_PART_MAIN);
+    const char *txt=lv_label_get_text(obj);
+    if(!lv_obj_is_hidden(obj)&&txt&&txt[0]){
+        const int32_t w=lv_obj_get_style_width(obj,LV_PART_MAIN),h=lv_obj_get_style_height(obj,LV_PART_MAIN);
+        lv_point_t sz;lv_text_get_size(&sz,txt,fl.font,0,0,w,LV_TEXT_FLAG_NONE);
+        fl.draw=sz.x<=w&&sz.y<=h;
+    }
+}
+void fast_t3_draw(lv_event_t *event) {
+    auto *lane=static_cast<FastT3Lane*>(lv_event_get_user_data(event));
+    if(!lane)return;
+    if(lv_event_get_code(event)==LV_EVENT_DRAW_POST_END){
+        for(auto& fl:lane->item)if(fl.hid&&fl.obj){fl.obj->hidden=0;fl.hid=false;}
+        return;
+    }
+    lv_obj_t *button=lv_event_get_current_target_obj(event);
+    lv_layer_t *layer=lv_event_get_layer(event);
+    lv_area_t clip;
+    if(!layer||layer->opa<=LV_OPA_MIN||!lv_area_intersect(&clip,&layer->_clip_area,&button->coords))return;
+    const lv_area_t saved_clip=layer->_clip_area;
+    layer->_clip_area=clip;
+    lv_draw_label_dsc_t dsc;lv_draw_label_dsc_init(&dsc);dsc.text_local=0;
+    for(auto& fl:lane->item){
+        if(!fl.draw||!fl.obj||fl.obj->hidden)continue;
+        if(lv_area_is_on(&clip,&fl.obj->coords)){
+            dsc.align=fl.align;dsc.color=fl.color;dsc.font=fl.font;dsc.text=lv_label_get_text(fl.obj);
+            lv_draw_label(layer,&dsc,&fl.obj->coords);
+        }
+        fl.obj->hidden=1;fl.hid=true;
+    }
+    layer->_clip_area=saved_clip;
+}
 char t3_problem_shown[96]="";bool t3_auth_shown=false;
 void set_text(lv_obj_t *shown,const char *text) {if(shown&&strcmp(lv_label_get_text(shown),text))lv_label_set_text(shown,text);}
 uint32_t t3_color(uint8_t state) {
@@ -955,6 +1070,9 @@ bool update_t3(const deck_t3_lane_t *list,int count,const char *problem,bool aut
     for(int i=0;i<count;++i){
         char line[sizeof(list[i].project)+sizeof(list[i].text)+8];t3_lane_line(list[i],line,sizeof(line));
         set_text(t3_name_label[i],list[i].name);set_text(t3_text_label[i],line);set_text(t3_at_label[i],list[i].at);t3_shown[i]=list[i];
+        sync_fast_t3_item(t3_fast[i].item[0],t3_name_label[i],LV_TEXT_ALIGN_LEFT);
+        sync_fast_t3_item(t3_fast[i].item[1],t3_text_label[i],LV_TEXT_ALIGN_LEFT);
+        sync_fast_t3_item(t3_fast[i].item[3],t3_at_label[i],LV_TEXT_ALIGN_RIGHT);
     }
     return true;
 }
@@ -973,10 +1091,12 @@ void build_t3() {
         lv_display_t *display=lv_obj_get_display(t3_area);lv_display_enable_invalidation(display,false);  /* marked once, as a page of keys */
         lv_obj_clean(t3_area);t3_count=count;snprintf(t3_problem_shown,sizeof(t3_problem_shown),"%s",problem);t3_auth_shown=auth;
         memset(t3_name_label,0,sizeof(t3_name_label));memset(t3_text_label,0,sizeof(t3_text_label));memset(t3_at_label,0,sizeof(t3_at_label));
+        for(auto& f:t3_fast)f=FastT3Lane{};
         const int Gap=sc(10),RightW=sc(190),TextX=sc(48),TextW=ContentW-TextX-RightW-sc(20);
         for(int i=0;i<count;++i){
             const auto& lane=t3_shown[i]=list[i];const uint32_t color=t3_color(lane.state);
             auto *button=lv_button_create(t3_area);flat(button,Card);lv_obj_set_pos(button,0,i*(LaneH+Gap));lv_obj_set_size(button,ContentW,LaneH);
+            bsp_display_cull_children(button);
             lv_obj_set_style_radius(button,sc(18),0);lv_obj_set_style_bg_color(button,lv_color_hex(RailOn),LV_STATE_PRESSED);
             if(lane.state==DECK_T3_WAITING){lv_obj_set_style_border_width(button,2,0);lv_obj_set_style_border_color(button,lv_color_hex(Amber),0);}
             lv_obj_add_event_cb(button,t3_lane_pressed,LV_EVENT_CLICKED,slot_data(i));
@@ -991,6 +1111,12 @@ void build_t3() {
             t3_at_label[i]=label(button,lane.at,ContentW-RightW-sc(20),top+name_h+sc(6),RightW,line_font,Dim);
             lv_obj_set_style_text_align(t3_at_label[i],LV_TEXT_ALIGN_RIGHT,0);
             for(auto *child:{t3_name_label[i],t3_text_label[i],word,t3_at_label[i]})lv_obj_set_clickable(child,false);
+            sync_fast_t3_item(t3_fast[i].item[0],t3_name_label[i],LV_TEXT_ALIGN_LEFT);
+            sync_fast_t3_item(t3_fast[i].item[1],t3_text_label[i],LV_TEXT_ALIGN_LEFT);
+            sync_fast_t3_item(t3_fast[i].item[2],word,LV_TEXT_ALIGN_RIGHT);
+            sync_fast_t3_item(t3_fast[i].item[3],t3_at_label[i],LV_TEXT_ALIGN_RIGHT);
+            lv_obj_add_event_cb(button,fast_t3_draw,LV_EVENT_DRAW_MAIN,&t3_fast[i]);
+            lv_obj_add_event_cb(button,fast_t3_draw,LV_EVENT_DRAW_POST_END,&t3_fast[i]);
         }
         if(!count){
             glyph(t3_area,ViewIcons[ViewT3],ContentW/2,sc(150),sc(72),problem[0]?Amber:Line);
@@ -1457,6 +1583,7 @@ void refresh_rail() {
     if(rail_marker){lv_obj_set_hidden(rail_marker,active<0);if(active>=0)lv_obj_set_y(rail_marker,RailTop+active*rail_pitch+(rail_button_h-sc(36))/2);}
     update_rail_dot();
 }
+void update_tile_cuts();
 void set_view(int next) {
     if(next<0||next>=ViewCount)return;
     confirm_stop();  /* a hold on a confirm key does not outlive the screen it was made on */
@@ -1472,6 +1599,8 @@ void set_view(int next) {
         lv_area_t box;lv_obj_get_coords(keys_area,&box);bsp_display_show_picture(K->area,&box,lv_color_hex(Bg),shown_picture,box.x1);}
     if(view==ViewT3&&!t3_open_id[0]&&(t3_dirty||t3_version!=deck_model_t3_version()))build_t3();
     refresh_rail();
+    lv_obj_update_layout(views[view]);
+    update_tile_cuts();
 }
 /* A short light on a rail button that ran something, so the tap is seen. */
 void flash_rail(int index) {
@@ -1748,11 +1877,8 @@ void build_ambient() {
     auto *row=clear_box(ambient,0,ambient_clock_y+clock_h+40+date_h+24,W,LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(row,LV_FLEX_FLOW_ROW);lv_obj_set_flex_align(row,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(row,sc(16),0);
-    ambient_icon=label(row,"",0,0,60,lucide(),Soft);lv_obj_set_style_text_align(ambient_icon,LV_TEXT_ALIGN_CENTER,0);lv_obj_set_hidden(ambient_icon,true);
-    {  /* the icon font has one size: drawn larger, with room kept beside it */
-        const int grown=sc(60);lv_obj_set_style_transform_pivot_x(ambient_icon,30,0);lv_obj_set_style_transform_pivot_y(ambient_icon,deck_lucide_60.line_height/2,0);
-        lv_obj_set_style_transform_scale(ambient_icon,grown*256/60,0);lv_obj_set_style_margin_left(ambient_icon,(grown-60)/2,0);lv_obj_set_style_margin_right(ambient_icon,(grown-60)/2,0);
-    }
+    const int grown=sc(60);
+    ambient_icon=label(row,"",0,0,grown+4,lucide(grown),Soft);lv_obj_set_style_text_align(ambient_icon,LV_TEXT_ALIGN_CENTER,0);lv_obj_set_hidden(ambient_icon,true);
     ambient_line=label(row,"",0,0,LV_SIZE_CONTENT,fit(&fq_font_dejavu_28),Soft);lv_obj_set_style_max_width(ambient_line,W-sc(200),0);
     lv_label_set_long_mode(ambient_line,LV_LABEL_LONG_WRAP);  /* a long weather line wraps */
     lv_obj_add_event_cb(ambient,ambient_touched,LV_EVENT_PRESSED,nullptr);
@@ -1876,8 +2002,13 @@ void update_tile_cuts() {
         memmove(list+at+1,list+at,sizeof(int16_t)*(n-at));list[at]=static_cast<int16_t>(v);++n;
     };
     lv_obj_t *cards=nullptr;
+    bool t3_lanes_mode=false;
     if(lv_screen_active()==screen){
-        cards=view==ViewKeys?(drag.on?nullptr:K->area):view==ViewMixer?mixer_area:view==ViewStatus?stats_area:nullptr;
+        if(view==ViewT3&&!t3_open_id[0]&&t3_area&&!lv_obj_is_hidden(t3_list)&&lv_obj_get_child_count(t3_area)>0){
+            cards=t3_area;t3_lanes_mode=true;
+        } else {
+            cards=view==ViewKeys?(drag.on?nullptr:K->area):view==ViewMixer?mixer_area:view==ViewStatus?stats_area:nullptr;
+        }
         add(xs,nx,Rail);
     }
     if(cards&&!lv_obj_is_hidden(cards)){
@@ -1886,7 +2017,13 @@ void update_tile_cuts() {
             lv_obj_t *card=lv_obj_get_child(cards,i);
             if(lv_obj_is_hidden(card))continue;
             lv_area_t at;lv_obj_get_coords(card,&at);
-            add(xs,nx,at.x1);add(ys,ny,at.y1);
+            if(!t3_lanes_mode)add(xs,nx,at.x1);
+            add(ys,ny,at.y1);
+        }
+        if(t3_lanes_mode){
+            /* Full-width T3 lanes (~1120 x 118 px): 4 equal columns (~290 x 118 = 34K px <= 40K draw buf) avoid
+             * chopping every lane into 8 narrow slices. */
+            for(int k=1;k<4;++k)add(xs,nx,Rail+k*(W-Rail)/4);
         }
     } else for(int32_t x=160;x<W;x+=160)add(xs,nx,x);  /* no cards: columns about a key wide */
     if(nx==last_nx&&ny==last_ny&&!memcmp(xs,last_x,sizeof(int16_t)*nx)&&!memcmp(ys,last_y,sizeof(int16_t)*ny))return;
@@ -2081,8 +2218,7 @@ extern "C" void ui_init(void) {
         lv_obj_set_flex_flow(lock_pill,LV_FLEX_FLOW_ROW);lv_obj_set_flex_align(lock_pill,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
         lv_obj_set_style_pad_column(lock_pill,sc(12),0);
         char packed[5]{};
-        if(deck_lucide_glyph("lc:e10b",packed)){auto *icon=label(lock_pill,packed,0,0,60,lucide(),Amber);lv_obj_set_style_transform_scale(icon,256*30/60,0);
-            lv_obj_set_style_transform_pivot_x(icon,30,0);lv_obj_set_style_transform_pivot_y(icon,deck_lucide_60.line_height/2,0);lv_obj_set_style_margin_hor(icon,-15,0);}
+        if(deck_lucide_glyph("lc:e10b",packed)){auto *icon=label(lock_pill,packed,0,0,34,lucide(30),Amber);lv_obj_set_style_text_align(icon,LV_TEXT_ALIGN_CENTER,0);}
         label(lock_pill,"Locked: hold the lock to unlock",0,0,LV_SIZE_CONTENT,fit(&fq_font_dejavu_20),Text);
         lv_obj_set_hidden(lock_pill,true);
         lv_obj_bind_int(lock_pill,lock_subject,[](lv_obj_t *,int32_t){dim_keys();});
