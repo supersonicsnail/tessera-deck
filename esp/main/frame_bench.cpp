@@ -33,12 +33,12 @@ struct Timing {
 };
 
 // Whole-screen refreshes, timed one by one. Call with the display lock held.
-Timing time_refreshes(bool dry)
+Timing time_refreshes(bool dry, int runs = kRuns)
 {
     std::vector<int64_t> times;
     uint64_t waited = 0;
     bsp_display_set_dry_run(dry);
-    for (int i = 0; i < kRuns; ++i) {
+    for (int i = 0; i < runs; ++i) {
         lv_obj_invalidate(lv_screen_active());
         const uint64_t wait_before = bsp_display_scan_wait_us();
         const int64_t start = esp_timer_get_time();
@@ -62,7 +62,7 @@ Timing time_refreshes(bool dry)
     timing.median_ms = times[times.size() / 2] / 1000.0;
     timing.best_ms = times.front() / 1000.0;
     timing.worst_ms = times.back() / 1000.0;
-    timing.scan_wait_ms = waited / 1000.0 / kRuns;
+    timing.scan_wait_ms = waited / 1000.0 / runs;
     return timing;
 }
 
@@ -164,5 +164,19 @@ std::string frame_bench_run()
     std::string out = text ? text : "{}";
     cJSON_free(text);
     cJSON_Delete(report);
+    return out;
+}
+
+std::string frame_bench_redraw(int runs, bool dry)
+{
+    if (runs < 1 || runs > 200) runs = 10;
+    if (!bsp_display_lock(2000)) return "{\"error\":\"UI busy\"}";
+    const Timing timing = time_refreshes(dry, runs);
+    bsp_display_unlock();
+    cJSON *item = timing_json(timing);
+    char *text = cJSON_PrintUnformatted(item);
+    std::string out = text ? text : "{}";
+    cJSON_free(text);
+    cJSON_Delete(item);
     return out;
 }

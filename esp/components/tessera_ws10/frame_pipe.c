@@ -56,6 +56,11 @@ static const char *TAG = "frame";
  * application makes later). Taller stripes are tried first and given up for shorter ones if they would leave less. */
 #define INTERNAL_RESERVE  (128 * 1024)
 #define MIN_STRIPE_LINES  32
+/* Tile columns when the UI gives no cuts: this wide (landscape). */
+#define TILE_DEFAULT_W  160
+#define TILE_CUTS_MAX   24
+/* Frames the trace keeps between two reads (FQ_TRACE): over four seconds at 60 Hz. */
+#define TRACE_LEN         256
 
 typedef struct {
     lv_display_t *display;
@@ -86,9 +91,33 @@ typedef struct {
     bool frame_clock;                /* LVGL's clock reads frame_ms while the animations move */
     uint32_t frame_ms;
     uint32_t last_tick;              /* LVGL's clock never runs backwards */
+
+    /* The trace (frame_pipe_trace_take; its entries are in PSRAM, s_trace, which the interrupt does not touch). */
+    volatile uint32_t trace_head;    /* frames recorded so far; entry head % TRACE_LEN is the next */
+    uint32_t trace_read;
+    uint32_t frame_start_us;         /* when the frame being drawn started, 0: not started by the pacer */
+    uint32_t frame_scan;
+    uint64_t frame_px0;
+    volatile int32_t showing;        /* trace entry of the frame waiting for its swap, -1: none */
+    volatile int32_t shown_slot;     /* ... set by the interrupt once it is on the glass, with shown_scan */
+    int16_t xcuts[TILE_CUTS_MAX], ycuts[TILE_CUTS_MAX];
+    int nx, ny;
+    uint32_t buffer_px;              /* pixels a draw buffer holds */
+    volatile uint32_t shown_scan;
 } pipe_t;
 
 static pipe_t s_pipe;
+EXT_RAM_BSS_ATTR static frame_pipe_trace_t s_trace[TRACE_LEN];
+
+/* The end of scan that put the last swapped frame on the glass, into its trace entry. */
+static void trace_note_shown(pipe_t *pipe)
+{
+    const int32_t slot = pipe->shown_slot;
+    if (slot >= 0) {
+        s_trace[slot].shown_scan = pipe->shown_scan;
+        pipe->shown_slot = -1;
+    }
+}
 
 /* ------------------------------------------------------------------------------------------------- interrupts */
 
@@ -117,17 +146,17 @@ static IRAM_ATTR bool on_scan_done(esp_lcd_panel_handle_t panel, esp_lcd_dpi_pan
         return false;
     }
     pipe->swap_pending = false;
+    if (pipe->showing >= 0) {
+        pipe->shown_scan = pipe->scans;
+        pipe->shown_slot = pipe->showing;
+        pipe->showing = -1;
+    }
     BaseType_t woken = pdFALSE;
     xSemaphoreGiveFromISR(pipe->scan_done, &woken);
     return woken == pdTRUE;
 }
 
 /* --------------------------------------------------------------------------------------------------- helpers */
-
-static bool covers(const lv_area_t *outer, const lv_area_t *inner)
-{
-    return inner->x1 >= outer->x1 && inner->y1 >= outer->y1 && inner->x2 <= outer->x2 && inner->y2 <= outer->y2;
-}
 
 /* Copy one panel area from the front buffer into the back buffer with the PPA (no turn). */
 static void copy_from_front(pipe_t *pipe, const lv_area_t *area)
@@ -193,6 +222,11 @@ static void sync_ahead(pipe_t *pipe)
 /* The first stripe of a frame: wait until the back buffer is off the glass, then bring it up to date. */
 static void begin_frame(pipe_t *pipe, lv_display_t *display)
 {
+    if (!pipe->frame_start_us) {  /* drawn outside the pacer (lv_refr_now) */
+        pipe->frame_start_us = (uint32_t)esp_timer_get_time();
+        pipe->frame_scan = pipe->scans;
+    }
+    pipe->frame_px0 = pipe->stats.flushed_px;
     if (!pipe->swap_pending) {
         xSemaphoreTake(pipe->scan_done, 0);  /* the end of scan came before this check: nothing to wait for */
     } else {
@@ -220,13 +254,37 @@ static void begin_frame(pipe_t *pipe, lv_display_t *display)
         pipe->changed[0] = whole;
         pipe->changed_n = 1;
     }
+    /* What the last frame changed and this one does not draw again: each changed area less every area drawn now
+     * (a whole screen drawn in tiles covers it all, though no one tile does). */
     for (int i = 0; i < pipe->changed_n; ++i) {
-        bool redrawn = false;
-        for (int j = 0; j < pipe->drawing_n && !redrawn; ++j) {
-            redrawn = covers(&pipe->drawing[j], &pipe->changed[i]);
+        lv_area_t todo[16];
+        int n = 0;
+        todo[n++] = pipe->changed[i];
+        for (int j = 0; j < pipe->drawing_n && n > 0; ++j) {
+            lv_area_t next[16];
+            int m = 0;
+            bool spill = false;
+            for (int k = 0; k < n; ++k) {
+                lv_area_t parts[4];
+                const int8_t c = lv_area_diff(parts, &todo[k], &pipe->drawing[j]);
+                if (c < 0) {  /* no overlap */
+                    if (m < 16) next[m++] = todo[k]; else spill = true;
+                    continue;
+                }
+                for (int p = 0; p < c; ++p) {
+                    if (m < 16) next[m++] = parts[p]; else spill = true;
+                }
+            }
+            if (spill) {  /* too many pieces to follow: copy the changed area whole */
+                n = 1;
+                todo[0] = pipe->changed[i];
+                break;
+            }
+            memcpy(todo, next, sizeof(lv_area_t) * (size_t)m);
+            n = m;
         }
-        if (!redrawn) {
-            copy_from_front(pipe, &pipe->changed[i]);
+        for (int k = 0; k < n; ++k) {
+            copy_from_front(pipe, &todo[k]);
         }
     }
     pipe->changed_n = 0;
@@ -245,18 +303,107 @@ static void end_frame(pipe_t *pipe)
         top = 0;
         bottom = pipe->fb_h;
     }
+    trace_note_shown(pipe);
+    const uint32_t slot = pipe->trace_head % TRACE_LEN;
+    frame_pipe_trace_t *entry = &s_trace[slot];
+    entry->start_us = pipe->frame_start_us;
+    entry->took_us = (uint32_t)esp_timer_get_time() - pipe->frame_start_us;
+    entry->paced_scan = pipe->frame_scan;
+    entry->shown_scan = 0;
+    entry->px = (uint32_t)(pipe->stats.flushed_px - pipe->frame_px0);
+    pipe->frame_start_us = 0;
+    pipe->showing = -1;
     esp_lcd_panel_draw_bitmap(pipe->panel, 0, top, pipe->fb_w, bottom, pipe->fb[pipe->back]);
     /* No swap is pending here, so a signal still in the semaphore is stale: an end of scan that raced a timed-out wait in
      * begin_frame. Left in, it would let the next begin_frame draw into the buffer still on the glass (a torn frame). */
     xSemaphoreTake(pipe->scan_done, 0);
     /* Set after the call: an end of scan between the two then costs one extra refresh of waiting, never a torn frame. */
+    pipe->showing = (int32_t)slot;
     pipe->swap_pending = true;
+    pipe->trace_head = pipe->trace_head + 1;
 
     memcpy(pipe->changed, pipe->drawing, sizeof(lv_area_t) * (size_t)pipe->drawing_n);
-    pipe->changed_n = pipe->drawing_n < MAX_AREAS ? pipe->drawing_n : -1;
+    pipe->changed_n = pipe->drawing_n;  /* at most MAX_AREAS, LVGL's own limit */
     pipe->back = !pipe->back;
     pipe->in_frame = false;
     ++pipe->stats.frames;
+}
+
+/* ------------------------------------------------------------------------------------------------------ tiles */
+
+/* Each invalidated area cut at the tile cuts (sorted landscape x and y where a tile may start), so a refresh walks
+ * the widgets once per tile and each tile holds whole widgets. LVGL then draws them one after the other. */
+static void cut_into_tiles(pipe_t *pipe, lv_display_t *display)
+{
+    if (pipe->nx == 0 && pipe->ny == 0) {
+        return;
+    }
+    lv_area_t in[LV_INV_BUF_SIZE];
+    int n = 0;
+    for (uint32_t i = 0; i < display->inv_p; ++i) {
+        if (!display->inv_area_joined[i]) {
+            in[n++] = display->inv_areas[i];
+        }
+    }
+    /* Cut at every line that crosses an area... */
+    enum { MAX_TILES = 128 };
+    EXT_RAM_BSS_ATTR static lv_area_t tiles[MAX_TILES];
+    int out = 0;
+    for (int i = 0; i < n; ++i) {
+        const lv_area_t *a = &in[i];
+        for (int32_t x1 = a->x1; x1 <= a->x2;) {
+            int32_t x2 = a->x2;
+            for (int k = 0; k < pipe->nx; ++k) {
+                if (pipe->xcuts[k] > x1 && pipe->xcuts[k] <= x2) {
+                    x2 = pipe->xcuts[k] - 1;
+                    break;
+                }
+            }
+            for (int32_t y1 = a->y1; y1 <= a->y2;) {
+                int32_t y2 = a->y2;
+                for (int k = 0; k < pipe->ny; ++k) {
+                    if (pipe->ycuts[k] > y1 && pipe->ycuts[k] <= y2) {
+                        y2 = pipe->ycuts[k] - 1;
+                        break;
+                    }
+                }
+                if (out == MAX_TILES) {
+                    return;  /* drawn as LVGL had them */
+                }
+                tiles[out++] = (lv_area_t){x1, y1, x2, y2};
+                y1 = y2 + 1;
+            }
+            x1 = x2 + 1;
+        }
+    }
+    /* ...then join tiles stacked in one column while they still fit a draw buffer whole (a narrow column, the rail,
+     * needs few), and as a last resort any stacked pair, until LVGL can keep them all. */
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int i = 0; i + 1 < out && (pass == 0 || out > LV_INV_BUF_SIZE);) {
+            lv_area_t *a = &tiles[i], *b = &tiles[i + 1];
+            const bool stacked = a->x1 == b->x1 && a->x2 == b->x2 && a->y2 + 1 == b->y1;
+            const int32_t px = lv_area_get_width(a) * (lv_area_get_height(a) + lv_area_get_height(b));
+            if (stacked && (pass == 1 || px <= (int32_t)pipe->buffer_px)) {
+                a->y2 = b->y2;
+                memmove(b, b + 1, sizeof(lv_area_t) * (size_t)(out - i - 2));
+                --out;
+            } else {
+                ++i;
+            }
+        }
+    }
+    if (out > LV_INV_BUF_SIZE) {
+        return;
+    }
+    memcpy(display->inv_areas, tiles, sizeof(lv_area_t) * (size_t)out);
+    memset(display->inv_area_joined, 0, sizeof(display->inv_area_joined));
+    display->inv_p = (uint16_t)out;
+}
+
+/* Before LVGL draws anything of a frame: its areas cut into tiles. */
+static void render_start(lv_event_t *event)
+{
+    cut_into_tiles(&s_pipe, lv_event_get_target(event));
 }
 
 /* ------------------------------------------------------------------------------------------------- LVGL hooks */
@@ -391,7 +538,10 @@ static void pace(lv_timer_t *timer)
     /* 3. Draw what changed, or else use the idle time to bring the back buffer up to date. */
     if (refresh) {
         if (!refresh->paused) {
+            pipe->frame_start_us = (uint32_t)now;
+            pipe->frame_scan = new_scan ? scans : 0;
             lv_display_refr_timer(refresh);
+            pipe->frame_start_us = 0;  /* nothing was flushed: no frame */
         } else {
             sync_ahead(pipe);
         }
@@ -423,6 +573,8 @@ esp_err_t frame_pipe_start(esp_lcd_panel_handle_t panel, int32_t panel_w, int32_
     pipe->fb_bytes = (size_t)panel_w * (size_t)panel_h * sizeof(uint16_t);
     pipe->changed_n = -1;  /* the back buffer starts out blank: the first frame brings all of it up to date */
     pipe->back = 1;        /* the DPI driver shows the first frame buffer from the start */
+    pipe->showing = -1;
+    pipe->shown_slot = -1;
 
     void *fb0 = NULL, *fb1 = NULL;
     ESP_RETURN_ON_ERROR(esp_lcd_dpi_panel_get_frame_buffer(panel, 2, &fb0, &fb1), TAG, "no frame buffers");
@@ -490,11 +642,16 @@ esp_err_t frame_pipe_start(esp_lcd_panel_handle_t panel, int32_t panel_w, int32_
     lv_display_set_buffers(display, first, second, (uint32_t)buffer_bytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(display, flush);
     lv_display_set_flush_wait_cb(display, wait);
+    lv_display_add_event_cb(display, render_start, LV_EVENT_RENDER_START, NULL);
+    /* Columns as wide as a key until the UI gives its own cuts: LVGL then cuts each into rows that fill a draw buffer. */
+    for (int i = 0; i < 8 && i < TILE_CUTS_MAX; ++i) pipe->xcuts[pipe->nx++] = (int16_t)(TILE_DEFAULT_W * (i + 1));
     lv_display_set_rotation(display, rotation);
+    lv_display_set_tile_cnt(display, 1);
     turned_draw_start(display);
     pipe->display = display;
     pace_start(pipe, display);
     pipe->stats.stripe_lines = stripe_lines;
+    pipe->buffer_px = (uint32_t)(buffer_bytes / sizeof(uint16_t));
     pipe->stats.draw_internal = internal;
     ESP_LOGI(TAG, "two frame buffers, %u-line stripes in %s, %s", (unsigned)stripe_lines,
              internal ? "internal RAM" : "PSRAM", turned_draw_on() ? "drawn turned" : "turned by the PPA");
@@ -510,4 +667,106 @@ frame_pipe_stats_t frame_pipe_stats(void)
 void frame_pipe_set_dry_run(bool on)
 {
     s_pipe.dry_run = on;
+}
+
+int frame_pipe_trace_take(frame_pipe_trace_t *out, int max)
+{
+    pipe_t *pipe = &s_pipe;
+    trace_note_shown(pipe);
+    const uint32_t head = pipe->trace_head;
+    uint32_t from = pipe->trace_read;
+    if (head - from > TRACE_LEN) {
+        from = head - TRACE_LEN;
+    }
+    if (head - from > (uint32_t)max) {
+        from = head - (uint32_t)max;
+    }
+    int n = 0;
+    for (uint32_t i = from; i != head; ++i) {
+        out[n++] = s_trace[i % TRACE_LEN];
+    }
+    pipe->trace_read = head;
+    return n;
+}
+
+void frame_pipe_set_tile_cuts(const int16_t *xs, int nx, const int16_t *ys, int ny)
+{
+    pipe_t *pipe = &s_pipe;
+    pipe->nx = LV_MIN(nx, TILE_CUTS_MAX);
+    pipe->ny = LV_MIN(ny, TILE_CUTS_MAX);
+    if (pipe->nx) {
+        memcpy(pipe->xcuts, xs, sizeof(int16_t) * (size_t)pipe->nx);
+    }
+    if (pipe->ny) {
+        memcpy(pipe->ycuts, ys, sizeof(int16_t) * (size_t)pipe->ny);
+    }
+}
+
+/* ------------------------------------------------------------------------------------------- flush bench (FQ_FLUSH) */
+
+/* One full frame of flushes from a draw buffer into the back frame buffer: tiles of `h` landscape lines (turned row
+ * length) by `w` columns, `burst` bytes a PPA burst. Microseconds, or -1. The back buffer is garbage afterwards. */
+static int64_t flush_frame(pipe_t *pipe, ppa_client_handle_t ppa, int32_t w, int32_t h)
+{
+    const void *src = pipe->display->buf_1->data;
+    const int64_t start = esp_timer_get_time();
+    for (int32_t y0 = 0; y0 + h <= pipe->fb_w; y0 += h) {           /* landscape rows = panel x */
+        for (int32_t x0 = 0; x0 + w <= pipe->fb_h; x0 += w) {       /* landscape columns = panel rows */
+            const ppa_srm_oper_config_t op = {
+                .in = {.buffer = src, .pic_w = (uint32_t)h, .pic_h = (uint32_t)w, .block_w = (uint32_t)h,
+                       .block_h = (uint32_t)w, .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
+                .out = {.buffer = pipe->fb[pipe->back], .buffer_size = (uint32_t)pipe->fb_bytes,
+                        .pic_w = (uint32_t)pipe->fb_w, .pic_h = (uint32_t)pipe->fb_h,
+                        .block_offset_x = (uint32_t)y0, .block_offset_y = (uint32_t)x0,
+                        .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
+                .rotation_angle = PPA_SRM_ROTATION_ANGLE_0,
+                .scale_x = 1.0f, .scale_y = 1.0f,
+                .mode = PPA_TRANS_MODE_BLOCKING,
+            };
+            if (ppa_do_scale_rotate_mirror(ppa, &op) != ESP_OK) {
+                return -1;
+            }
+        }
+    }
+    return esp_timer_get_time() - start;
+}
+
+int frame_pipe_bench_flush(char *json, size_t size)
+{
+    pipe_t *pipe = &s_pipe;
+    if (!pipe->display) {
+        return snprintf(json, size, "{}");
+    }
+    static const struct { int32_t w, h; } shapes[] = {
+        {1280, 32}, {640, 64}, {160, 256}, {157, 177}, {128, 320}, {80, 512}, {51, 800},
+    };
+    int used = snprintf(json, size, "{");
+    for (int b = 0; b < 2; ++b) {
+        const ppa_client_config_t config = {
+            .oper_type = PPA_OPERATION_SRM,
+            .max_pending_trans_num = 1,
+            .data_burst_length = b ? PPA_DATA_BURST_LENGTH_128 : PPA_DATA_BURST_LENGTH_64,
+        };
+        ppa_client_handle_t ppa = NULL;
+        if (ppa_register_client(&config, &ppa) != ESP_OK) {
+            continue;
+        }
+        for (size_t i = 0; i < sizeof(shapes) / sizeof(shapes[0]); ++i) {
+            if ((uint32_t)(shapes[i].w * shapes[i].h) > pipe->buffer_px) {
+                continue;
+            }
+            int64_t best = INT64_MAX;
+            for (int run = 0; run < 3; ++run) {
+                const int64_t us = flush_frame(pipe, ppa, shapes[i].w, shapes[i].h);
+                best = us >= 0 && us < best ? us : best;
+            }
+            const int32_t full = (pipe->fb_w / shapes[i].h) * shapes[i].h * (pipe->fb_h / shapes[i].w) * shapes[i].w;
+            used += snprintf(json + used, size - (size_t)used, "%s\"b%d_%dx%d\":%.2f", used > 1 ? "," : "",
+                             b ? 128 : 64, (int)shapes[i].w, (int)shapes[i].h,
+                             best == INT64_MAX ? -1.0 : best / 1000.0 * (pipe->fb_w * pipe->fb_h) / (double)full);
+        }
+        ppa_unregister_client(ppa);
+    }
+    used += snprintf(json + used, size - (size_t)used, "}");
+    return used;
 }

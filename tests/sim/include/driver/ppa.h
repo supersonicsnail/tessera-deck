@@ -49,6 +49,7 @@ typedef struct {
 extern "C" {
 #endif
 esp_err_t ppa_register_client(const ppa_client_config_t *config, ppa_client_handle_t *ret_client);
+esp_err_t ppa_unregister_client(ppa_client_handle_t ppa_client);
 esp_err_t ppa_client_register_event_callbacks(ppa_client_handle_t ppa_client, const ppa_event_callbacks_t *cbs);
 esp_err_t ppa_do_scale_rotate_mirror(ppa_client_handle_t ppa_client, const ppa_srm_oper_config_t *config);
 #ifdef __cplusplus

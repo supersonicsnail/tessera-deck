@@ -47,6 +47,9 @@ lv_indev_t *bsp_display_get_input_dev(void);
 int bsp_touch_peak_fingers(void);
 /* The fingers in the latest read that found any (a gap with none is not reported by the driver). */
 int bsp_touch_fingers_now(void);
+/* Speed tests (FQ_SWIPE): one finger down at x0,y0 (landscape), moved evenly to x1,y1 over move_ms, held there hold_ms,
+ * then lifted, in place of the touch chip. False without touch or with a point off the screen. */
+bool bsp_touch_inject(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint32_t move_ms, uint32_t hold_ms);
 
 /* Backlight, 0 to 100 %. */
 esp_err_t bsp_display_brightness_set(int brightness_percent);
@@ -78,6 +81,19 @@ float bsp_display_refresh_hz(void);         /* the panel's scan rate from its ti
 /* Times the PPA, DMA and CPU copies a frame needs, on the board only, and writes one JSON object to `json`.
  * Call it with the display lock held: it uses the PPA and the memory bus, and LVGL must not draw meanwhile. */
 esp_err_t bsp_display_bench_memory(char *json, size_t size);
+/* The frames put on the glass since the last call, as a JSON array (FQ_TRACE): [start ms, draw ms, scans late, px]
+ * each, where "scans late" 1 is in time for the next scan (a locked frame rate) and 2 or more are refreshes missed. */
+int bsp_display_trace_json(char *json, size_t size);
+/* Where the screen may be cut into tiles for drawing: sorted landscape x and y lines between the cards on show (key
+ * columns and rows). Each tile is drawn whole, so a widget inside one is drawn once a frame. Speed only; none: columns. */
+void bsp_display_set_tile_cuts(const int16_t *xs, int nx, const int16_t *ys, int ny);
+/* FQ_FLUSH: frame_pipe_bench_flush (hold the lock; redraw the whole screen afterwards). */
+int bsp_display_bench_flush(char *json, size_t size);
+/* Sampling profiler (FQ_PROF, prof_sampler.c): start clears and samples both cores' program counters at ~10 kHz into
+ * PSRAM until stop; samples() gives one core's. Board only (the virtual panel answers false / none). */
+bool bsp_prof_start(void);
+void bsp_prof_stop(void);
+int bsp_prof_samples(int core, const uint32_t **pcs);
 
 #ifdef __cplusplus
 }
