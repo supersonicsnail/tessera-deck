@@ -2,7 +2,7 @@
 
 The virtual panel is the firmware itself running on a Linux PC. `tests/sim` compiles the unchanged `esp/main` sources
 (`app_main`, the console loop, the model, the image cache, the UI) and `esp/components/tessera_ws10` together with
-stand-ins for the ESP-IDF pieces they call: FreeRTOS tasks become threads, the UART becomes a pseudo-terminal, SPIFFS
+stand-ins for the ESP-IDF pieces they call: FreeRTOS tasks become threads, the UART becomes a pseudo-terminal, LittleFS
 and NVS become files, and the I2C bus, the DSI panel, the GT9271 touch controller and the screen's backlight MCU are
 small models that check how the firmware drives them. LVGL is configured from the firmware's own `sdkconfig.h`, so the
 pixels are the ones the board draws.
@@ -61,10 +61,10 @@ python tests/virtual_panel.py host-script tests/hardware_smoke.py --port /dev/pt
 - **Restarts.** `restart()` (esp_restart), `panic()` (a crash), `power_cut()`: the process exits and starts again with
   the same flash and the matching reset reason, which `get_info` reports. The task watchdog is real: a task that stops
   feeding it restarts the panel.
-- **Flash.** `/store` (SPIFFS) and NVS are files in the panel's directory and survive restarts; a fresh panel has
+- **Flash.** `/store` (LittleFS) and NVS are files in the panel's directory and survive restarts; a fresh panel has
   empty flash and formats it as the board does on first boot. OTA writes the image into a slot file, checks it like
   the bootloader (magic, chip id, chip revision, checksum, SHA-256) and rolls back an image that is not confirmed.
-- **Faults.** `fault(name, count)`: `nvs_no_free_pages`, `spiffs_mount_fail`, `store_full`, `power_cut_in_write`
+- **Faults.** `fault(name, count)`: `nvs_no_free_pages`, `store_mount_fail`, `store_full`, `power_cut_in_write`
   (half a file reaches flash, then the power goes), `ota_begin_fail`, `ota_write_fail`, `i2c_nack_45` (the backlight
   MCU stops answering), `touch_absent`. `touch_addr=0x14` or `'none'` changes the touch controller at boot.
 - **Hardware checks.** `trace()` lists what the firmware did to the hardware in order: the I2C bus, the LDO for the

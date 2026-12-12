@@ -1,5 +1,14 @@
 // Tessera cockpit UI: a rail of four screens (keys, T3 Code, mixer, status) beside the content.
 #include "ui.h"
+/* Big tables that are not on any hot path go to PSRAM (EXT_RAM_BSS_ATTR, zero-initialised only): internal RAM is
+ * where the draw stripes and the console task's stack must fit. When it ran out (the page cache added 36 KB here),
+ * that stack landed in the slow RTC RAM and the console, so the host link, ran about 25 times slower. */
+#if __has_include("esp_attr.h")
+#include "esp_attr.h"
+#endif
+#ifndef EXT_RAM_BSS_ATTR
+#define EXT_RAM_BSS_ATTR
+#endif
 #include "icon_pack.h"
 #include "a8_font.h"
 #include "lvgl_private.h"  /* lv_cover_check_info_t, for the swipe's slide */
@@ -133,7 +142,7 @@ struct KeyPage {
     lv_obj_t *blank[DECK_MAX_BUTTONS]{};  /* the faint tile of an empty slot */
     int built_cols=0,built_rows=0,built_key_w=0,built_key_h=0;
 };
-KeyPage key_pages[3];
+EXT_RAM_BSS_ATTR KeyPage key_pages[3];
 KeyPage *K=&key_pages[0];
 lv_obj_t *shelf=nullptr;  /* the screen the pages built ahead wait on */
 bool building_ahead=false;  /* K points at a page kept ahead while it is built (build_ahead) */
@@ -248,16 +257,21 @@ void image_frame(ImageTile& value) {
     lv_image_set_src(value.widget,&value.descriptor);lv_obj_invalidate(value.widget);
     value.due=millis()+value.image->durations[value.frame];
 }
-void pulse_opa(void *object,int32_t value) {lv_obj_set_style_bg_opa(static_cast<lv_obj_t*>(object),static_cast<lv_opa_t>(value),0);}
+/* The "done" answer: green at once, then back to the key's own colour over DoneFadeMs, so the key feels released the
+ * moment the PC confirms (a solid half-second flash read as a slow release on the board). The key's colour rides in
+ * the animation's user data. */
+constexpr uint32_t DoneFadeMs=200;
+void done_fade(lv_anim_t *anim,int32_t mix) {
+    const auto base=static_cast<uint32_t>(reinterpret_cast<uintptr_t>(lv_anim_get_user_data(anim)));
+    lv_obj_set_style_bg_color(static_cast<lv_obj_t*>(anim->var),lv_color_mix(lv_color_hex(ui_palette::OkBg),lv_color_hex(base),static_cast<uint8_t>(mix)),0);
+}
+void stop_key_anims(lv_obj_t *tile) {lv_anim_delete(tile,nullptr);}
 void shown_changed_now();
 void flash(int slot,uint32_t color,uint32_t ms) {
-    auto *tile=K->keys[slot];lv_anim_delete(tile,pulse_opa);lv_obj_set_style_bg_opa(tile,LV_OPA_COVER,0);
+    auto *tile=K->keys[slot];stop_key_anims(tile);lv_obj_set_style_bg_opa(tile,LV_OPA_COVER,0);
     lv_obj_set_style_bg_color(tile,lv_color_hex(color),0);K->flash_until[slot]=millis()+ms;shown_changed_now();
-    if(color!=PressedBg)return;
-    /* Waiting for the PC: a slow pulse says the press arrived and the action is running. */
-    lv_anim_t pulse;lv_anim_init(&pulse);lv_anim_set_var(&pulse,tile);lv_anim_set_exec_cb(&pulse,pulse_opa);
-    lv_anim_set_values(&pulse,LV_OPA_COVER,LV_OPA_50);lv_anim_set_duration(&pulse,450);lv_anim_set_reverse_duration(&pulse,450);
-    lv_anim_set_repeat_count(&pulse,LV_ANIM_REPEAT_INFINITE);lv_anim_start(&pulse);
+    /* Waiting for the PC the key just stays in its pressed colour: no pulse (it read as a second, pointless blink after
+     * every tap). The answer ends it with one green flash, or red for a failure. */
 }
 void send_press(int slot,bool hold) {
     /* Without a host nothing runs the action: say so at once, and keep nothing back, or a PC that wakes from sleep
@@ -529,7 +543,7 @@ bool same_shape(const deck_button_t& a,const deck_button_t& b) {
 }
 void restyle_key(int slot,const deck_button_t& value) {
     auto *tile=K->keys[slot];K->ids[slot]=value.id;
-    lv_anim_delete(tile,pulse_opa);K->flash_until[slot]=0;lv_obj_set_style_bg_opa(tile,LV_OPA_COVER,0);  /* a press still pulsing */
+    stop_key_anims(tile);K->flash_until[slot]=0;lv_obj_set_style_bg_opa(tile,LV_OPA_COVER,0);  /* a press still pulsing or fading */
     K->base_bg[slot]=(value.style&DECK_STYLE_BG)?value.bg:Card;set_color(tile,LV_STYLE_BG_COLOR,K->base_bg[slot]);
     if(value.style&DECK_STYLE_BORDER)set_color(tile,LV_STYLE_BORDER_COLOR,value.border);
     char packed[5]{};deck_lucide_glyph(value.icon,packed);
@@ -597,7 +611,7 @@ void build_keys_now() {
     if(button_version!=buttons_now)for(int id=0;id<=DECK_MAX_BUTTONS;++id)if(awaiting[id]){stale[id]=true;awaiting[id]=false;}
     image_missing=false;image_generation=deck_image_generation();
     confirm_stop();  /* a new page ends a confirm hold */
-    static deck_button_t list[DECK_MAX_BUTTONS];int count=0;  /* static: 28 keys are too big for the LVGL task's stack */
+    EXT_RAM_BSS_ATTR static deck_button_t list[DECK_MAX_BUTTONS];int count=0;  /* static: 28 keys are too big for the LVGL task's stack */
     for(int n=0;n<deck_model_button_count()&&count<DECK_MAX_BUTTONS;++n)if(deck_model_get_button(n,&list[count]))++count;
     build_page(list,count);
     button_version=buttons_now;live_version=live_now;
@@ -692,7 +706,7 @@ void keep_ahead(bool keys_seen) {
         auto& side=ahead[i];const int step=i?1:-1;
         const uint32_t version=deck_model_neighbour_version(step);  /* before the copy, as in build_keys */
         if(side.version==version&&side.cols==grid.cols&&side.rows==grid.rows)continue;
-        static deck_button_t list[DECK_MAX_BUTTONS];
+        EXT_RAM_BSS_ATTR static deck_button_t list[DECK_MAX_BUTTONS];
         const int count=deck_model_neighbour(step,list,DECK_MAX_BUTTONS,nullptr,0);
         side.version=version;side.cols=grid.cols;side.rows=grid.rows;drop_picture(side.picture);
         if(count<0)continue;  /* none that way, or not sent yet */
@@ -1840,9 +1854,18 @@ void update(lv_timer_t*) {
     while(deck_model_take_feedback(&id,&result)){
         if(id<1||id>DECK_MAX_BUTTONS)continue;
         awaiting[id]=false;if(stale[id]){stale[id]=false;continue;}
-        for(int i=0;i<DECK_MAX_BUTTONS;++i)if(K->ids[i]==id&&K->keys[i])flash(i,result==DECK_FEEDBACK_ALERT?AlertBg:OkBg,500);
+        for(int i=0;i<DECK_MAX_BUTTONS;++i)if(K->ids[i]==id&&K->keys[i]){
+            if(result==DECK_FEEDBACK_ALERT){flash(i,AlertBg,500);continue;}
+            flash(i,OkBg,DoneFadeMs+50);K->flash_until[i]=0;  /* the fade puts the colour back, not the flash timer */
+            lv_anim_t fade;lv_anim_init(&fade);lv_anim_set_var(&fade,K->keys[i]);lv_anim_set_custom_exec_cb(&fade,done_fade);
+            lv_anim_set_user_data(&fade,reinterpret_cast<void*>(static_cast<uintptr_t>(K->base_bg[i])));
+            lv_anim_set_values(&fade,LV_OPA_COVER,LV_OPA_TRANSP);lv_anim_set_duration(&fade,DoneFadeMs);
+            lv_anim_set_path_cb(&fade,lv_anim_path_ease_out);lv_anim_set_early_apply(&fade,false);
+            lv_anim_set_completed_cb(&fade,[](lv_anim_t *anim){shown_changed_now();(void)anim;});
+            lv_anim_start(&fade);
+        }
     }
-    for(int i=0;i<DECK_MAX_BUTTONS;++i)if(K->flash_until[i]&&K->keys[i]&&static_cast<int32_t>(millis()-K->flash_until[i])>=0){lv_anim_delete(K->keys[i],pulse_opa);lv_obj_set_style_bg_opa(K->keys[i],LV_OPA_COVER,0);lv_obj_set_style_bg_color(K->keys[i],lv_color_hex(K->base_bg[i]),0);K->flash_until[i]=0;}
+    for(int i=0;i<DECK_MAX_BUTTONS;++i)if(K->flash_until[i]&&K->keys[i]&&static_cast<int32_t>(millis()-K->flash_until[i])>=0){stop_key_anims(K->keys[i]);lv_obj_set_style_bg_opa(K->keys[i],LV_OPA_COVER,0);lv_obj_set_style_bg_color(K->keys[i],lv_color_hex(K->base_bg[i]),0);K->flash_until[i]=0;}
     confirm_tick();
     update_link();
     update_lock();

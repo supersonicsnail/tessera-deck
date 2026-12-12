@@ -9,3 +9,5 @@ dependencies:
   espressif/esp_wifi_remote: "^1.6.5"
   espressif/esp_hosted: ">=3.0.10"
   espressif/mdns: "^1.8.2"
+  # The offline layout on the storage partition: power-safe, and a save takes milliseconds (SPIFFS took 5 s).
+  joltwallet/littlefs: "^1.20.0"
