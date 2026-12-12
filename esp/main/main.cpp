@@ -792,6 +792,7 @@ static void usb_console_task(void *)
                 cJSON_AddNumberToObject(reply,"layoutSaved",static_cast<double>(s_layout_saved_unix));
                 cJSON_AddNumberToObject(reply,"draws",s_draws.exchange(0));
                 cJSON_AddNumberToObject(reply,"drawMaxMs",s_draw_max_us.exchange(0)/1000.0);
+                if(bsp_display_headless())cJSON_AddNumberToObject(reply,"screen",0);  /* no screen answered at start */
                 app_confirm();  /* the host can talk to this firmware: keep it */
                 char *text=cJSON_PrintUnformatted(reply);
                 if(text){link_printf("%s\n",text);cJSON_free(text);}cJSON_Delete(reply);host_link_flush();
@@ -1148,9 +1149,14 @@ extern "C" void app_main(void)
     cfg.lvgl_port_cfg.task_stack_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
 
     lv_display_t *display = bsp_display_start_with_config(&cfg);
-    if (!display) {
-        /* Returning would leave the panel silent on USB until a power cycle, with no console for an OTA fix.
-         * A restart lets the bootloader roll back an unconfirmed image, and gives a flaky panel another try. */
+    /* No screen: a fresh update that has not been confirmed restarts, so the bootloader can roll it back in case the
+     * update broke the screen. Otherwise the panel runs headless (the ribbon is out or loose), and the host link
+     * stays up for tests and for new firmware instead of restarting in a loop. */
+    esp_ota_img_states_t image_state = ESP_OTA_IMG_UNDEFINED;
+    const bool on_probation = esp_ota_get_state_partition(esp_ota_get_running_partition(), &image_state) == ESP_OK &&
+                              image_state == ESP_OTA_IMG_PENDING_VERIFY;
+    if (!display || (bsp_display_headless() && on_probation)) {
+        /* Returning would leave the panel silent on USB until a power cycle, with no console for an OTA fix. */
         ESP_LOGE(TAG, "Display init failed; restarting");
         vTaskDelay(pdMS_TO_TICKS(2000));
         esp_restart();

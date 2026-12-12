@@ -128,6 +128,7 @@ A color is a hex string. A wrong color, an unknown `k` or a missing name makes t
 | `t3Max` | How many threads the T3 screen shows (6). Only a panel that sends it gets `AD_T3`. |
 | `wifi`, `link`, `devices`, `linkPort` | Protocol 6 only: `{"state","ssid","ip","rssi"}` (`off`, `connecting`, `connected` or `failed`; never the password), which link asked (`usb` or `wifi`), how many devices are paired, and the TCP port of the link (5747). See [Wi-Fi link](WIFI.md). |
 | `draws`, `drawMaxMs` | Screen updates since the previous `get_info`, and how long the slowest took to draw and send to the panel, in ms. Reading them starts a new count. Missing on older firmware. |
+| `screen` | `0` when no screen answered at start (ribbon out or loose): the panel runs without one, so the link, flash and updates still work, but the backlight commands answer `FAILED`. Missing when the screen is there, and on older firmware. |
 
 A pressed key stays highlighted until the host answers with `AD_FEEDBACK`. Without a host it flashes red at once.
 

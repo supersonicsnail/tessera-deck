@@ -15,11 +15,27 @@ from host_runtime import port_baud  # noqa: E402 - the speed the host itself use
 class Panel:
     def __init__(self, port, baud=None):
         # 921600 behind the board's CH343 USB-UART bridge, as the firmware's console runs; the P4's own USB ignores it.
-        self.ser = serial.Serial(port=port, baudrate=baud or port_baud(port), timeout=.05, write_timeout=2,
+        # Opened like the host (panel_serial.py): DTR and RTS drive EN and IO0 behind the bridge, so they are set low
+        # before the port opens. Linux still pulses them on open, which restarts the board (see wait_for_info).
+        self.ser = serial.Serial(port=None, baudrate=baud or port_baud(port), timeout=.05, write_timeout=2,
                                  dsrdtr=False, rtscts=False)
         self.ser.dtr = self.ser.rts = False
+        self.ser.port = port
+        self.ser.open()
         self.buffer = bytearray()
         self.events, self.lines = [], []
+
+    def wait_for_info(self, seconds=15):
+        '''The first get_info. A board that restarted as the port opened answers once it has booted (about 4 s),
+        and the first line it reads can be cut by the restart, so this asks again until it answers.'''
+        end = time.monotonic() + seconds
+        while True:
+            self.send_line('{"cmd":"get_info","heartbeat":true}')
+            try:
+                return self.wait_for('info', seconds=1)
+            except TimeoutError:
+                if time.monotonic() > end:
+                    raise
 
     def send_line(self, line):
         self.ser.write(line.encode() + b'\n')
@@ -94,8 +110,7 @@ def main():
                   for k in ('id', 'label', 'icon', 'color', 'title')}
                  for button in next(iter(profile['pages'].values()))]
     try:
-        panel.send_line('{"cmd":"get_info","heartbeat":true}')
-        first = panel.wait_for('info')
+        first = panel.wait_for_info()
         assert first['boardId'] == 'tessera-p4-ws10'
         grid = [first['cols'], first['rows']]
         panel.config([
@@ -106,9 +121,12 @@ def main():
         panel.send_line('AD_CONTEXT ' + json.dumps(
             {'profile': 'hardware test', 'page': 'main', 'canBack': True}))
         panel.wait_for('context')
-        assert panel.request('AD_BRIGHTNESS 50', 'AD_BRIGHTNESS ') == 'AD_BRIGHTNESS OK 50'
-        assert panel.request('AD_DISPLAY_DIM 5', 'AD_DISPLAY_DIM ') == 'AD_DISPLAY_DIM OK 5'
-        assert panel.request('AD_DISPLAY_WAKE', 'AD_DISPLAY_WAKE ').startswith('AD_DISPLAY_WAKE ESP_OK')
+        # Without a screen (get_info "screen":0) the backlight, which is on the screen board, cannot answer.
+        screen = first.get('screen', 1) != 0
+        lit = ('OK', 'ESP_OK') if screen else ('FAILED', 'ESP_ERR')
+        assert panel.request('AD_BRIGHTNESS 50', 'AD_BRIGHTNESS ') == f'AD_BRIGHTNESS {lit[0]} 50'
+        assert panel.request('AD_DISPLAY_DIM 5', 'AD_DISPLAY_DIM ') == f'AD_DISPLAY_DIM {lit[0]} 5'
+        assert panel.request('AD_DISPLAY_WAKE', 'AD_DISPLAY_WAKE ').startswith('AD_DISPLAY_WAKE ' + lit[1])
         assert panel.request('AD_BRIGHTNESS 0', 'AD_BRIGHTNESS ') == 'AD_BRIGHTNESS INVALID'
         assert panel.request('AD_BRIGHTNESS abc', 'AD_BRIGHTNESS ') == 'AD_BRIGHTNESS INVALID'
         assert panel.request('AD_DISPLAY_DIM 101', 'AD_DISPLAY_DIM ') == 'AD_DISPLAY_DIM INVALID'

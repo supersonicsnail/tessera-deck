@@ -241,6 +241,48 @@ static lv_indev_t *touch_start(lv_display_t *display)
     return lvgl_port_add_touch(&touch_config);
 }
 
+/* No screen answered (ribbon not connected, or loose). The panel still runs, so the host link, flash and updates
+ * work: LVGL lays out and draws the same 1280 x 800 UI into a buffer that nothing scans out. */
+static bool s_headless;
+
+static void headless_flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
+{
+    (void)area;
+    (void)pixels;
+    lv_display_flush_ready(display);
+}
+
+static lv_display_t *headless_start(const bsp_display_cfg_t *cfg)
+{
+    const uint32_t lines = cfg->buffer_size / BSP_SCREEN_W ? cfg->buffer_size / BSP_SCREEN_W : 40;
+    const size_t bytes = (size_t)BSP_SCREEN_W * lines * 2;
+    void *buffer = heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buffer) {
+        ESP_LOGE(TAG, "No memory for the headless display");
+        return NULL;
+    }
+    lvgl_port_lock(0);
+    lv_display_t *display = lv_display_create(BSP_SCREEN_W, BSP_SCREEN_H);
+    if (display) {
+        lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
+        lv_display_set_buffers(display, buffer, NULL, bytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
+        lv_display_set_flush_cb(display, headless_flush);
+    }
+    lvgl_port_unlock();
+    if (!display) {
+        heap_caps_free(buffer);
+        return NULL;
+    }
+    s_headless = true;
+    ESP_LOGW(TAG, "No screen answered: running without one (USB link, flash and updates still work)");
+    return display;
+}
+
+bool bsp_display_headless(void)
+{
+    return s_headless;
+}
+
 lv_display_t *bsp_display_start_with_config(const bsp_display_cfg_t *cfg)
 {
     if (lvgl_port_init(&cfg->lvgl_port_cfg) != ESP_OK) {
@@ -254,7 +296,7 @@ lv_display_t *bsp_display_start_with_config(const bsp_display_cfg_t *cfg)
     esp_lcd_panel_io_handle_t io = NULL;
     esp_lcd_panel_handle_t panel = NULL;
     if (screen_new(&io, &panel) != ESP_OK) {
-        return NULL;
+        return headless_start(cfg);
     }
 
     /* Landscape before anything is laid out: the UI reads 1280 x 800 from LVGL, and LVGL turns the touch points back.
