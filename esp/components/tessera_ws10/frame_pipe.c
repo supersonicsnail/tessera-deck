@@ -38,6 +38,7 @@
 #include "freertos/semphr.h"
 #include "lvgl_private.h"  /* the display's list of invalidated areas, read at the start of each frame */
 #include "turned_draw.h"
+#include "bsp/esp-bsp.h"  /* bsp_tl_rec: the timeline (FQ_TL) */
 
 static const char *TAG = "frame";
 
@@ -46,9 +47,9 @@ static const char *TAG = "frame";
  * freezing the UI for good. */
 #define PPA_TIMEOUT_MS   100
 #define SCAN_TIMEOUT_MS  100
-/* The pacer looks for a new end of scan this often (the LVGL task's own loop adds a tick), and draws anyway after
- * PACE_FALLBACK_MS without one. */
-#define PACE_POLL_MS      1
+/* The pacer looks for a new end of scan on every pass of the LVGL task's loop (which the end of scan wakes, see
+ * frame_pipe_set_scan_wake), and draws anyway after PACE_FALLBACK_MS without one. */
+#define PACE_POLL_MS      0
 #define PACE_FALLBACK_MS  50
 /* Rows of the panel copied ahead per step: 64 x 800 pixels, about 4 ms of PPA time from PSRAM (86 ns a pixel,
  * lvgl/lvgl#9590), so a frame that becomes due waits at most that long. */
@@ -66,6 +67,9 @@ static const char *TAG = "frame";
 #ifndef GLIDE_DMA2D_BURST
 #define GLIDE_DMA2D_BURST 128
 #endif
+/* Copies the DMA2D queues (its backlog): one more is only issued once one is done, so the driver never refuses one
+ * (it logs an error each time it does). */
+#define DMA2D_BACKLOG 8
 /* Frames the trace keeps between two reads (FQ_TRACE): over four seconds at 60 Hz. */
 #define TRACE_LEN         256
 
@@ -79,6 +83,7 @@ typedef struct {
     int back;                   /* index of the frame buffer being drawn */
     SemaphoreHandle_t stripe_done;   /* given by the PPA when a stripe is in the back buffer */
     SemaphoreHandle_t scan_done;     /* given at the end of the scan that follows a swap */
+    SemaphoreHandle_t scan_wake;     /* given at every end of scan, if set (frame_pipe_set_scan_wake) */
     volatile bool swap_pending;      /* a swap was requested and the old front buffer may still be on the glass */
     bool in_frame;                   /* a stripe of the current frame has already been flushed */
     lv_area_t changed[MAX_AREAS];    /* panel areas the frame on the glass changed; the back buffer lacks them */
@@ -162,8 +167,12 @@ static IRAM_ATTR bool on_scan_done(esp_lcd_panel_handle_t panel, esp_lcd_dpi_pan
     pipe_t *pipe = (pipe_t *)user;
     pipe->scan_at_us = (uint32_t)esp_timer_get_time();
     pipe->scans = pipe->scans + 1;
+    BaseType_t woken = pdFALSE;
+    if (pipe->scan_wake) {
+        xSemaphoreGiveFromISR(pipe->scan_wake, &woken);
+    }
     if (!pipe->swap_pending) {
-        return false;
+        return woken == pdTRUE;
     }
     pipe->swap_pending = false;
     if (pipe->showing >= 0) {
@@ -171,7 +180,6 @@ static IRAM_ATTR bool on_scan_done(esp_lcd_panel_handle_t panel, esp_lcd_dpi_pan
         pipe->shown_slot = pipe->showing;
         pipe->showing = -1;
     }
-    BaseType_t woken = pdFALSE;
     xSemaphoreGiveFromISR(pipe->scan_done, &woken);
     return woken == pdTRUE;
 }
@@ -179,6 +187,7 @@ static IRAM_ATTR bool on_scan_done(esp_lcd_panel_handle_t panel, esp_lcd_dpi_pan
 /* --------------------------------------------------------------------------------------------------- helpers */
 
 static void glide_wait(pipe_t *pipe, int n);
+static void cull_restore_all(void);
 static bool on_glide_copied(async_memcpy_dma2d_handle_t mcp, async_memcpy_dma2d_event_data_t *event, void *arg);
 
 /* Copy one panel area from the front buffer into the back buffer: by the DMA2D (about twice the PPA's speed, FQ_COPY),
@@ -195,6 +204,9 @@ static void copy_from_front(pipe_t *pipe, const lv_area_t *area)
             .pixel_format = ESP_COLOR_FOURCC_RGB16,
         };
         esp_err_t err;
+        if (pipe->glide_pending >= DMA2D_BACKLOG) {
+            glide_wait(pipe, 1);
+        }
         while ((err = esp_async_memcpy_dma2d(pipe->dma2d, &copy, on_glide_copied, pipe)) == ESP_ERR_INVALID_STATE) {
             glide_wait(pipe, 1);
         }
@@ -301,8 +313,11 @@ static void glide_copy(pipe_t *pipe, const void *src, int32_t stride, int32_t he
         .pixel_format = ESP_COLOR_FOURCC_RGB16,
     };
     esp_err_t err;
-    while ((err = esp_async_memcpy_dma2d(pipe->dma2d, &copy, on_glide_copied, pipe)) == ESP_ERR_INVALID_STATE) {
+    if (pipe->glide_pending >= DMA2D_BACKLOG) {
         glide_wait(pipe, 1);  /* the queue is full: one done makes room */
+    }
+    while ((err = esp_async_memcpy_dma2d(pipe->dma2d, &copy, on_glide_copied, pipe)) == ESP_ERR_INVALID_STATE) {
+        glide_wait(pipe, 1);
     }
     if (err != ESP_OK) {
         ++pipe->stats.ppa_errors;
@@ -444,6 +459,7 @@ static bool glide_take(pipe_t *pipe, lv_display_t *display)
 /* The first stripe of a frame: wait until the back buffer is off the glass, then bring it up to date. */
 static void begin_frame(pipe_t *pipe, lv_display_t *display)
 {
+    bsp_tl_rec("begin_frame", 1);
     if (!pipe->frame_start_us) {  /* drawn outside the pacer (lv_refr_now) */
         pipe->frame_start_us = (uint32_t)esp_timer_get_time();
         pipe->frame_scan = pipe->scans;
@@ -517,11 +533,13 @@ static void begin_frame(pipe_t *pipe, lv_display_t *display)
     if (pipe->glide_due) {
         glide_compose(pipe);
     }
+    bsp_tl_rec("begin_frame", 0);
 }
 
 /* After the last stripe: show the back buffer from the next scan on. */
 static void end_frame(pipe_t *pipe)
 {
+    bsp_tl_rec("end_frame", 1);
     glide_wait(pipe, -1);  /* the glide's copies are in place */
     /* Only the rows this frame touched need a cache write-back (the PPA wrote them by DMA, so it is cheap). */
     int32_t top = pipe->fb_h, bottom = 0;
@@ -546,7 +564,9 @@ static void end_frame(pipe_t *pipe)
     pipe->frame_lag_us = pipe->frame_wait_us = 0;
     pipe->frame_start_us = 0;
     pipe->showing = -1;
+    bsp_tl_rec("draw_bitmap", 1);
     esp_lcd_panel_draw_bitmap(pipe->panel, 0, top, pipe->fb_w, bottom, pipe->fb[pipe->back]);
+    bsp_tl_rec("draw_bitmap", 0);
     /* No swap is pending here, so a signal still in the semaphore is stale: an end of scan that raced a timed-out wait in
      * begin_frame. Left in, it would let the next begin_frame draw into the buffer still on the glass (a torn frame). */
     xSemaphoreTake(pipe->scan_done, 0);
@@ -565,6 +585,8 @@ static void end_frame(pipe_t *pipe)
     pipe->back = !pipe->back;
     pipe->in_frame = false;
     ++pipe->stats.frames;
+    cull_restore_all();  /* in case a parent's children were never walked to the end */
+    bsp_tl_rec("end_frame", 0);
 }
 
 /* ------------------------------------------------------------------------------------------------------ tiles */
@@ -638,18 +660,114 @@ static void cut_into_tiles(pipe_t *pipe, lv_display_t *display)
     display->inv_p = (uint16_t)out;
 }
 
-/* Before LVGL draws anything of a frame: the glide's box taken out, the rest cut into tiles. A frame with nothing
- * else to draw is the glide alone: LVGL then flushes nothing, so it is put together and shown here. */
+/* Before LVGL draws anything of a frame: the glide's box taken out, the rest cut into tiles, and the glide's copies
+ * begun. A frame with nothing else to draw is the glide alone: LVGL then flushes nothing, so it is shown here. */
 static void render_start(lv_event_t *event)
 {
     pipe_t *pipe = &s_pipe;
     lv_display_t *display = lv_event_get_target(event);
+    cull_restore_all();
     pipe->glide_due = glide_take(pipe, display);
+    if (pipe->glide.once) {  /* a picture for one frame: this one, whether it could be used or not */
+        pipe->glide_on = false;
+        pipe->glide.once = false;
+    }
     cut_into_tiles(pipe, display);
-    if (pipe->glide_due && display->inv_p == 0) {
+    /* The glide's copies start now, so the DMA2D works while LVGL draws the rest (begun at the first stripe, they
+     * started only after LVGL had drawn a whole tile). */
+    if (pipe->glide_due) {
         pipe->in_frame = true;
         begin_frame(pipe, display);
-        end_frame(pipe);
+        if (display->inv_p == 0) {
+            end_frame(pipe);
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------------------------------ culling */
+
+/* LVGL walks the widget tree once per tile, and visits every child of a widget the tile touches: each visit looks up
+ * about five styles (opacity, scale, recolour) before it finds the child outside the tile. With ~38 tiles and ~30 keys
+ * a full redraw of the keys spent most of its walk on keys that were nowhere near the tile. For the widgets the UI
+ * names (frame_pipe_cull_children), the children a tile cannot touch are hidden, by the flag alone (no invalidation,
+ * no event), from the moment LVGL is about to draw the parent until its children are done: LVGL then skips them
+ * with one test. The test is LVGL's own (lv_obj_redraw): the child's box grown by its extra draw size against the
+ * area the parent's children are drawn in. Children on a layer of their own (transforms, layered opacity) are left
+ * to LVGL. Nothing else runs between the two events (the LVGL lock is held), so no one else sees the flags. */
+#define CULL_MAX   256
+#define CULL_DEPTH 16
+
+static lv_obj_t *s_culled[CULL_MAX];
+static int s_culled_n;
+static struct {
+    lv_obj_t *parent;
+    int from;
+} s_cull_marks[CULL_DEPTH];
+static int s_cull_depth;
+
+static void cull_restore(int from)
+{
+    while (s_culled_n > from) {
+        s_culled[--s_culled_n]->hidden = 0;
+    }
+}
+
+static void cull_restore_all(void)
+{
+    cull_restore(0);
+    s_cull_depth = 0;
+}
+
+static void cull_event(lv_event_t *event)
+{
+    lv_obj_t *parent = lv_event_get_current_target(event);
+    if (lv_event_get_code(event) == LV_EVENT_DRAW_POST_END) {
+        if (s_cull_depth > 0 && s_cull_marks[s_cull_depth - 1].parent == parent) {
+            --s_cull_depth;
+            cull_restore(s_cull_marks[s_cull_depth].from);
+        }
+        return;
+    }
+    lv_layer_t *layer = lv_event_get_layer(event);
+    /* The cases where LVGL does not walk the children, or walks them more than once (rounded clipping): left alone. */
+    if (!layer || layer->opa <= LV_OPA_MIN || s_cull_depth >= CULL_DEPTH ||
+        lv_obj_get_style_clip_corner(parent, LV_PART_MAIN)) {
+        return;
+    }
+    lv_area_t box = parent->coords;
+    if (lv_obj_is_overflow_visible(parent)) {
+        const int32_t ext = lv_obj_get_ext_draw_size(parent);
+        lv_area_increase(&box, ext, ext);
+    }
+    lv_area_t clip;
+    if (!lv_area_intersect(&clip, &layer->_clip_area, &box)) {
+        return;
+    }
+    s_cull_marks[s_cull_depth].parent = parent;
+    s_cull_marks[s_cull_depth].from = s_culled_n;
+    ++s_cull_depth;
+    const uint32_t n = lv_obj_get_child_count(parent);
+    for (uint32_t i = 0; i < n && s_culled_n < CULL_MAX; ++i) {
+        lv_obj_t *child = parent->spec_attr->children[i];
+        if (child->hidden || lv_obj_get_layer_type(child) != LV_LAYER_TYPE_NONE) {
+            continue;
+        }
+        lv_area_t area = child->coords, unused;
+        const int32_t ext = lv_obj_get_ext_draw_size(child);
+        lv_area_increase(&area, ext, ext);
+        if (!lv_area_intersect(&unused, &clip, &area)) {
+            child->hidden = 1;
+            s_culled[s_culled_n++] = child;
+            ++s_pipe.stats.culled;
+        }
+    }
+}
+
+void frame_pipe_cull_children(lv_obj_t *parent)
+{
+    if (parent) {
+        lv_obj_add_event_cb(parent, cull_event, LV_EVENT_DRAW_MAIN_BEGIN, NULL);
+        lv_obj_add_event_cb(parent, cull_event, LV_EVENT_DRAW_POST_END, NULL);
     }
 }
 
@@ -658,8 +776,10 @@ static void render_start(lv_event_t *event)
 static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
 {
     pipe_t *pipe = &s_pipe;
+    bsp_tl_rec("pipe_flush", 1);
     if (pipe->dry_run) {
         lv_display_flush_ready(display);
+        bsp_tl_rec("pipe_flush", 0);
         return;
     }
     if (!pipe->in_frame) {
@@ -668,6 +788,8 @@ static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
     }
 
     const int32_t w = lv_area_get_width(area), h = lv_area_get_height(area);
+    bsp_tl_val("tile_at", (uint32_t)area->x1 << 16 | (uint32_t)area->y1);
+    bsp_tl_val("tile_size", (uint32_t)w << 16 | (uint32_t)h);
     lv_area_t target = *area;
     lv_display_rotate_area(display, &target);
     const bool last = lv_display_flush_is_last(display);
@@ -702,7 +824,9 @@ static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
     };
     pipe->stats.flushed_px += (uint64_t)w * (uint64_t)h;
     ++pipe->stats.stripes;
+    bsp_tl_rec("ppa_srm", 1);
     const esp_err_t err = ppa_do_scale_rotate_mirror(pipe->ppa, &op);
+    bsp_tl_rec("ppa_srm", 0);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "stripe %dx%d at %d,%d not turned: %s", (int)w, (int)h, (int)area->x1, (int)area->y1,
                  esp_err_to_name(err));
@@ -714,15 +838,18 @@ static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
         }
         lv_display_flush_ready(display);  /* LVGL then does not call wait() for this one */
     }
+    bsp_tl_rec("pipe_flush", 0);
 }
 
 /* LVGL needs a draw buffer back: sleep until the PPA is done with it instead of spinning on core 0. */
 static void wait(lv_display_t *display)
 {
     (void)display;
+    bsp_tl_rec("pipe_wait", 1);
     if (xSemaphoreTake(s_pipe.stripe_done, pdMS_TO_TICKS(PPA_TIMEOUT_MS)) != pdTRUE) {
         ++s_pipe.stats.ppa_timeouts;
     }
+    bsp_tl_rec("pipe_wait", 0);
 }
 
 /* ---------------------------------------------------------------------------------------------------- pacing */
@@ -909,7 +1036,7 @@ esp_err_t frame_pipe_start(esp_lcd_panel_handle_t panel, int32_t panel_w, int32_
     pipe->buffer_px = (uint32_t)(buffer_bytes / sizeof(uint16_t));
     /* The glide: a background tile in PSRAM and the DMA2D. Without either there is no glide (LVGL draws it all). */
     pipe->glide_done = xSemaphoreCreateCounting(64, 0);
-    const async_memcpy_dma2d_config_t dma2d_config = {.backlog = 8, .dma_burst_size = GLIDE_DMA2D_BURST};
+    const async_memcpy_dma2d_config_t dma2d_config = {.backlog = DMA2D_BACKLOG, .dma_burst_size = GLIDE_DMA2D_BURST};
     if (pipe->glide_done && esp_async_memcpy_install_dma2d(&dma2d_config, &pipe->dma2d) == ESP_OK) {
         pipe->glide_tile = heap_caps_aligned_calloc(64, (size_t)pipe->fb_w * GLIDE_TILE_ROWS, sizeof(uint16_t),
                                                     MALLOC_CAP_SPIRAM);
@@ -962,6 +1089,11 @@ void frame_pipe_set_glide(const frame_pipe_glide_t *glide)
     if (pipe->glide_on) {
         pipe->glide = *glide;
     }
+}
+
+void frame_pipe_set_scan_wake(SemaphoreHandle_t wake)
+{
+    s_pipe.scan_wake = wake;
 }
 
 void frame_pipe_set_tile_cuts(const int16_t *xs, int nx, const int16_t *ys, int ny)

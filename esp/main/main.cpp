@@ -915,6 +915,55 @@ static void usb_console_task(void *)
             }
             host_link_flush();
         }
+        if (!overflow && strncmp(line, "FQ_TL ", 6) == 0) {  /* speed tests: FQ_TL start | stop | dump (LVGL timeline) */
+            const char *what = line + 6;
+            if (!strcmp(what, "start")) {
+                link_printf("FQ_TL %s\n", bsp_tl_start() ? "OK" : "NONE");
+            } else if (!strcmp(what, "stop")) {
+                bsp_tl_stop();
+                link_printf("FQ_TL OK\n");
+            } else if (!strncmp(what, "dump", 4)) {  /* FQ_TL dump <from>: 256 events from there, then their names */
+                const uint32_t *words = nullptr;
+                const int n = bsp_tl_events(&words);
+                int from = 0;
+                sscanf(what + 4, "%d", &from);
+                EXT_RAM_BSS_ATTR static uint32_t names[512];
+                int named = 0;
+                const int upto = std::min(n, from + 256);
+                for (int at = std::max(from, 0); at < upto; at += 32) {
+                    char chunk[32 * 36 + 32];
+                    int len = snprintf(chunk, sizeof(chunk), "FQ_TL e");
+                    for (int i = at; i < upto && i < at + 32; ++i) {
+                        const uint32_t *e = words + 4 * i;
+                        len += snprintf(chunk + len, sizeof(chunk) - len, " %08x %08x %08x %x", (unsigned)e[0], (unsigned)e[1],
+                                        (unsigned)e[2], (unsigned)e[3]);
+                        for (int k = 1; k <= ((e[3] & 0x100u) ? 1 : 2); ++k) {  /* a value event's task word is the value */
+                            bool known = false;
+                            for (int j = 0; j < named && !known; ++j) known = names[j] == e[k];
+                            if (!known && named < 512) names[named++] = e[k];
+                        }
+                    }
+                    link_printf("%s\n", chunk);
+                    host_link_flush();
+                }
+#ifndef SIM_SDKCONFIG
+                for (int j = 0; j < named; ++j) {  /* tags are strings in flash; tasks (in RAM) have names */
+                    const uint32_t a = names[j];
+                    const char *text = "?";
+                    if (a >= 0x4FF00000u && a < 0x4FFC0000u) {  /* internal RAM: a task (TCBs live there) */
+                        text = pcTaskGetName((TaskHandle_t)(uintptr_t)a);
+                    } else if (a >= 0x40000000u && a < 0x4C000000u) {  /* flash, or rodata copied to PSRAM */
+                        text = (const char *)(uintptr_t)a;
+                    }
+                    link_printf("FQ_TL s %08x %.48s\n", (unsigned)a, text ? text : "?");
+                }
+#endif
+                link_printf("FQ_TL END %d %d\n", upto, n);
+            } else {
+                link_printf("FQ_TL INVALID\n");
+            }
+            host_link_flush();
+        }
         if (!overflow && strcmp(line, "FQ_FLUSH") == 0) {  /* speed tests: PPA flush shapes */
             EXT_RAM_BSS_ATTR static char out[1024];
             out[0] = '\0';

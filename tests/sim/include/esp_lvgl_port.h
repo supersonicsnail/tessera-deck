@@ -40,6 +40,7 @@ typedef struct {
 } lvgl_port_display_cfg_t;
 typedef struct { struct { unsigned int avoid_tearing: 1; } flags; } lvgl_port_display_dsi_cfg_t;
 typedef struct { lv_display_t *disp; esp_lcd_touch_handle_t handle; struct { float x, y; } scale; } lvgl_port_touch_cfg_t;
+typedef enum { LVGL_PORT_EVENT_DISPLAY = 0x01, LVGL_PORT_EVENT_TOUCH = 0x02, LVGL_PORT_EVENT_ENCODER = 0x04, LVGL_PORT_EVENT_USER = 0x80 } lvgl_port_event_type_t;
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -48,6 +49,8 @@ lv_display_t *lvgl_port_add_disp_dsi(const lvgl_port_display_cfg_t *disp_cfg, co
 lv_indev_t *lvgl_port_add_touch(const lvgl_port_touch_cfg_t *touch_cfg);
 bool lvgl_port_lock(uint32_t timeout_ms);
 void lvgl_port_unlock(void);
+/* The LVGL task here looks every millisecond anyway: nothing to wake. */
+static inline esp_err_t lvgl_port_task_wake(lvgl_port_event_type_t event, void *param) { (void)event; (void)param; return ESP_OK; }
 #ifdef __cplusplus
 }
 #endif

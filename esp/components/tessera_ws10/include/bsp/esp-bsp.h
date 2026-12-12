@@ -66,12 +66,17 @@ bool bsp_display_draws_in_internal_ram(void);
 /* Stripes drawn already turned to the panel (the default; flat copies to the frame buffer) or drawn upright and turned
  * by the PPA. Hold the display lock; the whole screen is redrawn with the new path. For speed and pixel comparisons. */
 void bsp_display_set_turned(bool on);
-/* A swipe's frames put together by the PPA from turned pictures, in place of LVGL drawing `under` (ui.cpp, "Swipes"):
+/* A swipe's frames put together by the DMA2D from turned pictures, in place of LVGL drawing `under` (ui.cpp, "Swipes"):
  * the pictures at landscape x on `bg`, inside `box`. False, and LVGL draws it, when it cannot (NULL `under`: off). */
 bool bsp_display_glide(lv_obj_t *under, const lv_area_t *box, lv_color_t bg, lv_draw_buf_t *const *pictures,
                        const int32_t *x);
-/* Tests: false makes LVGL draw every swipe frame, to compare the two. */
+/* The next frame shows `picture` (turned, made with bsp_display_picture_turn) at x in `box` in place of drawing `under`:
+ * a whole area back on the glass in one DMA2D copy (the keys when their view comes back). One frame only. */
+bool bsp_display_show_picture(lv_obj_t *under, const lv_area_t *box, lv_color_t bg, lv_draw_buf_t *picture, int32_t x);
+/* Tests: false makes LVGL draw every swipe frame (and every picture shown), to compare the two. */
 void bsp_display_allow_glide(bool on);
+/* Full redraws walk the widgets once per tile: let them skip the children of `parent` a tile cannot touch. */
+void bsp_display_cull_children(lv_obj_t *parent);
 bool bsp_display_draws_turned(void);
 /* A picture the UI keeps to draw opaque and whole (a page for a swipe): rearranged for the turned stripes so it is
  * copied a column at a time (turned_draw.h). Forget it before freeing it. */
@@ -102,6 +107,12 @@ int bsp_display_bench_flush(char *json, size_t size);
 bool bsp_prof_start(void);
 void bsp_prof_stop(void);
 int bsp_prof_samples(int core, const uint32_t **pcs);
+/* The LVGL timeline (bsp/lv_timeline.h): four words an event: µs, tag (a string), task, core << 1 | begin. */
+void bsp_tl_rec(const char *tag, int phase);
+void bsp_tl_val(const char *tag, uint32_t value);
+bool bsp_tl_start(void);
+void bsp_tl_stop(void);
+int bsp_tl_events(const uint32_t **words);
 
 #ifdef __cplusplus
 }
