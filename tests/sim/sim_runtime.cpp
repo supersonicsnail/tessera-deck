@@ -596,6 +596,11 @@ extern "C" int uart_read_bytes(uart_port_t, void *buf, uint32_t length, TickType
     for (size_t i = 0; i < n; ++i) { out[i] = rx.front(); rx.pop_front(); }
     return static_cast<int>(n);
 }
+extern "C" int uart_write_bytes(uart_port_t, const void *src, size_t size) {
+    const size_t n = fwrite(src, 1, size, stdout);
+    fflush(stdout);
+    return static_cast<int>(n);
+}
 
 // ------------------------------------------------------------------------------------------------------------- NVS
 namespace {

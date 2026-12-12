@@ -593,9 +593,16 @@ extern "C" esp_err_t esp_async_memcpy_dma2d(async_memcpy_dma2d_handle_t mcp, con
         std::lock_guard<std::mutex> hold(fb_lock);
         from_fb = the_panel && the_panel->fb_index(t->src_buffer) >= 0;
     }
+    lv_display_t *disp = lv_display_get_default();
+    const bool stripe = disp && ((disp->buf_1 && t->src_buffer == disp->buf_1->data) ||
+                                 (disp->buf_2 && t->src_buffer == disp->buf_2->data));
     if (from_fb) {  // the back buffer brought up to date from the front one, as by the PPA
         sim_count("fb_sync_pixels", pixels);
         if (in_refresh) sim_count("fb_sync_pixels_in_frame", pixels);
+    } else if (stripe) {
+        frame_pixels += pixels;
+        ++frame_flushes;
+        sim_count("flush_pixels", pixels);
     } else {
         sim_count("dma2d_picture_copies", 1);  // a swipe frame put together from pictures (frame_pipe.c, the glide)
     }

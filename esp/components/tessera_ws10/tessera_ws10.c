@@ -19,6 +19,8 @@
 #include "hal/axi_icm_ll.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "frame_pipe.h"
 #include "esp_lvgl_port.h"
 #include "turned_draw.h"

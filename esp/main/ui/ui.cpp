@@ -1434,12 +1434,12 @@ void sync_stats() {
    change then drew the whole rail again for the two buttons that change. */
 void set_bg_opa(lv_obj_t *object,lv_opa_t opa) {
     lv_style_value_t now;
-    if(lv_obj_get_local_style_prop(object,LV_STYLE_BG_OPA,&now,0)==LV_RESULT_OK&&now.num==opa)return;
+    if(lv_obj_get_local_style_prop(object,LV_STYLE_BG_OPA,&now,0)==LV_STYLE_RES_FOUND&&now.num==opa)return;
     lv_obj_set_style_bg_opa(object,opa,0);
 }
 void set_text_color(lv_obj_t *object,uint32_t color) {
     lv_style_value_t now;
-    if(lv_obj_get_local_style_prop(object,LV_STYLE_TEXT_COLOR,&now,0)==LV_RESULT_OK&&lv_color_eq(now.color,lv_color_hex(color)))return;
+    if(lv_obj_get_local_style_prop(object,LV_STYLE_TEXT_COLOR,&now,0)==LV_STYLE_RES_FOUND&&lv_color_eq(now.color,lv_color_hex(color)))return;
     lv_obj_set_style_text_color(object,lv_color_hex(color),0);
 }
 void refresh_rail() {

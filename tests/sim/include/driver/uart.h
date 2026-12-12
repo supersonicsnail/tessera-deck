@@ -15,6 +15,7 @@ esp_err_t uart_driver_install(uart_port_t port, int rx_buffer_size, int tx_buffe
                               QueueHandle_t *queue, int intr_alloc_flags);
 esp_err_t uart_get_buffered_data_len(uart_port_t port, size_t *size);
 int uart_read_bytes(uart_port_t port, void *buf, uint32_t length, TickType_t ticks_to_wait);
+int uart_write_bytes(uart_port_t port, const void *src, size_t size);
 #ifdef __cplusplus
 }
 #endif
