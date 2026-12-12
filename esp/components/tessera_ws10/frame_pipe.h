@@ -23,6 +23,8 @@ typedef struct {
     uint32_t pace_fallbacks; /* frames drawn without an end of scan (the panel was not scanning) */
     uint32_t stripe_lines;   /* lines per draw buffer */
     bool draw_internal;      /* the draw buffers are in internal RAM (false: they fell back to PSRAM) */
+    uint32_t glide_frames;   /* frames whose glide box the PPA put together from pictures */
+    uint64_t glide_px;       /* pixels it copied for them */
 } frame_pipe_stats_t;
 
 /* Creates the LVGL display: panel_w x panel_h as the panel scans, turned by `rotation`, drawn in full-width stripes of
@@ -38,6 +40,22 @@ void frame_pipe_set_dry_run(bool on);
 
 /* Where the screen may be cut into tiles (direct mode): sorted landscape x and y positions a tile may start at. A
  * layout's own lines (key columns and rows) keep each widget in one tile. */
+/* A swipe's frames put together by the PPA from pictures already turned (turned_draw.c), not drawn by LVGL: the box
+ * (landscape) is taken out of what LVGL draws, as long as nothing is drawn over `under` there. Each picture is as
+ * tall as the box and placed at landscape x; the rest of the box is `bg`. NULL: off. */
+typedef struct {
+    const void *data;
+    int32_t w, h, x;
+} frame_pipe_glide_pic_t;
+typedef struct {
+    lv_obj_t *under;    /* the object whose drawing the glide stands in for */
+    lv_area_t box;
+    uint16_t bg;        /* RGB565 */
+    int n;
+    frame_pipe_glide_pic_t pic[2];
+} frame_pipe_glide_t;
+void frame_pipe_set_glide(const frame_pipe_glide_t *glide);
+
 void frame_pipe_set_tile_cuts(const int16_t *xs, int nx, const int16_t *ys, int ny);
 
 /* Speed test (FQ_FLUSH): a full frame of PPA flushes per tile shape and burst length, ms scaled to the whole frame.
@@ -53,6 +71,8 @@ typedef struct {
     uint32_t paced_scan;   /* the end of scan the frame was drawn for */
     uint32_t shown_scan;   /* the end of scan after which it was on the glass (0: not yet) */
     uint32_t px;
+    uint16_t lag_us;       /* from the end of scan to the frame's start (the pacer waking) */
+    uint16_t wait_us;      /* ... and spent waiting for the back buffer to leave the glass */
 } frame_pipe_trace_t;
 
 /* The frames finished since the last call (the oldest first; at most `max`, the newest kept when more). */

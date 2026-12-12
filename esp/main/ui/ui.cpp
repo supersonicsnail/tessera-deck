@@ -654,6 +654,8 @@ extern "C" __attribute__((weak)) bool bsp_display_picture_turn(lv_draw_buf_t *) 
 extern "C" __attribute__((weak)) void bsp_display_picture_forget(const lv_draw_buf_t *) {}
 extern "C" __attribute__((weak)) bool bsp_display_picture_begin(lv_draw_buf_t *) {return false;}
 extern "C" __attribute__((weak)) void bsp_display_picture_put(lv_draw_buf_t *,const lv_draw_buf_t *,int32_t) {}
+/* The board puts a swipe's frames together from the turned pictures itself, instead of LVGL drawing the slide. */
+extern "C" __attribute__((weak)) bool bsp_display_glide(lv_obj_t *,const lv_area_t *,lv_color_t,lv_draw_buf_t *const *,const int32_t *) {return false;}
 struct Ahead {KeyPage *page=nullptr;uint32_t version=UINT32_MAX;int cols=0,rows=0;lv_draw_buf_t *picture=nullptr;};
 Ahead ahead[2];  /* [0] the page before (step -1), [1] the page after (+1) */
 lv_draw_buf_t *shown_picture=nullptr;
@@ -729,7 +731,19 @@ void keep_ahead(bool keys_seen) {
 void ahead_images_arrived() {
     for(auto& side:ahead)for(const auto& wait:side.page->image_wait)if(wait.icon[0]&&deck_image_get(wait.icon)){side.version=UINT32_MAX;break;}
 }
-void place_slide() {lv_obj_invalidate(slide);}
+/* Where the slide shows the two pictures for drag.dx: [0] the shown page, [1] the page that way (or none). */
+void slide_layout(lv_draw_buf_t *pictures[2],int32_t at[2]) {
+    lv_area_t box;lv_obj_get_coords(slide,&box);
+    const int step=drag.dx<0?1:drag.dx>0?-1:0;
+    pictures[0]=shown_picture;pictures[1]=step?ahead[ahead_index(step)].picture:nullptr;
+    at[0]=box.x1+drag.dx;at[1]=box.x1+drag.dx+step*page_pitch();
+}
+void place_slide() {
+    lv_obj_invalidate(slide);
+    lv_area_t box;lv_obj_get_coords(slide,&box);
+    lv_draw_buf_t *pictures[2];int32_t at[2];slide_layout(pictures,at);
+    bsp_display_glide(slide,&box,lv_color_hex(Bg),pictures,at);
+}
 /* The slide covers the keys whole, so nothing under it is drawn: the pictures, and the background where they leave a gap. */
 void slide_cover(lv_event_t *event) {
     lv_area_t box;lv_obj_get_coords(slide,&box);
@@ -742,9 +756,7 @@ void slide_draw(lv_event_t *event) {
     lv_layer_t *layer=lv_event_get_layer(event);
     lv_area_t box;lv_obj_get_coords(slide,&box);
     const int32_t width=lv_area_get_width(&box);
-    const int step=drag.dx<0?1:drag.dx>0?-1:0;
-    lv_draw_buf_t *pictures[2]={shown_picture,step?ahead[ahead_index(step)].picture:nullptr};
-    const int32_t at[2]={box.x1+drag.dx,box.x1+drag.dx+step*page_pitch()};
+    lv_draw_buf_t *pictures[2];int32_t at[2];slide_layout(pictures,at);
     int32_t open_from=box.x1;  /* the background goes where no picture is, left to right */
     auto background=[&](int32_t x1,int32_t x2){
         if(x1>x2)return;
@@ -798,6 +810,9 @@ void drag_tick(lv_timer_t *) {
     lv_anim_set_user_data(&anim,reinterpret_cast<void*>(static_cast<intptr_t>(land)));
     lv_anim_set_completed_cb(&anim,slide_done);lv_anim_start(&anim);
 }
+/* Each frame, just after the touch is read for it (the display's VSYNC event, sent by the board's pacer): the slide
+ * follows the finger in the same frame. On its own 5 ms timer alone a move could miss a frame and skip a scan. */
+void drag_vsync(lv_event_t *) {if(drag.on)drag_tick(nullptr);}
 /* A sideways swipe on the keys, one finger, a page to go to that way, built and drawn: the slide starts. */
 bool start_drag(lv_indev_t *indev,int step) {
     if(drag.on||!ahead[ahead_index(step)].picture||!slide)return false;
@@ -820,6 +835,7 @@ bool start_drag(lv_indev_t *indev,int step) {
 void end_drag(bool land,int step) {
     lv_display_t *display=lv_obj_get_display(keys_area);
     if(drag.timer)lv_timer_delete(drag.timer);
+    bsp_display_glide(nullptr,nullptr,lv_color_hex(Bg),nullptr,nullptr);  /* before any picture goes */
     deck_taken_t taken{};taken.buttons_version=button_version;taken.live_version=live_version;
     const bool took=land&&deck_model_take_neighbour(step,ahead[ahead_index(step)].version,&taken);
     lv_display_enable_invalidation(display,false);
@@ -1840,11 +1856,11 @@ void update_tile_cuts() {
         cards=view==ViewKeys?(drag.on?nullptr:K->area):view==ViewMixer?mixer_area:view==ViewStatus?stats_area:nullptr;
         add(xs,nx,Rail);
     }
-    if(cards&&!lv_obj_has_flag(cards,LV_OBJ_FLAG_HIDDEN)){
+    if(cards&&!lv_obj_is_hidden(cards)){
         const uint32_t count=lv_obj_get_child_count(cards);
         for(uint32_t i=0;i<count;++i){
             lv_obj_t *card=lv_obj_get_child(cards,i);
-            if(lv_obj_has_flag(card,LV_OBJ_FLAG_HIDDEN))continue;
+            if(lv_obj_is_hidden(card))continue;
             lv_area_t at;lv_obj_get_coords(card,&at);
             add(xs,nx,at.x1);add(ys,ny,at.y1);
         }
@@ -1958,6 +1974,7 @@ extern "C" void ui_init(void) {
     slide=clear_box(keys_area,0,0,ContentW,H-Top-HeadH-Top);lv_obj_set_clickable(slide,false);lv_obj_set_hidden(slide,true);
     lv_obj_add_event_cb(slide,slide_cover,LV_EVENT_COVER_CHECK,nullptr);lv_obj_add_event_cb(slide,slide_draw,LV_EVENT_DRAW_MAIN,nullptr);
     lv_display_add_event_cb(lv_obj_get_display(keys_area),keys_invalidated,LV_EVENT_INVALIDATE_AREA,nullptr);
+    lv_display_register_vsync_event(lv_obj_get_display(keys_area),drag_vsync,nullptr);
     keys_veil=box(views[ViewKeys],Pad,Top+HeadH,ContentW,H-Top-HeadH-Top,0,Bg);lv_obj_set_clickable(keys_veil,false);
     lv_obj_set_hidden(keys_veil,true);
     page_dots=clear_box(views[ViewKeys],0,H-Top+(Top-sc(8))/2,LV_SIZE_CONTENT,sc(8));

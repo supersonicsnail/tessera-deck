@@ -29,6 +29,8 @@ bool turned_picture_make(void *data, int32_t w, int32_t h, int32_t stride);
 bool turned_picture_begin(void *data, int32_t w, int32_t h, int32_t stride);
 void turned_picture_put(void *data, const void *band, int32_t band_stride, int32_t y0, int32_t rows);
 void turned_picture_forget(const void *data);
+/* Whether `data` is a picture turned or begun here (and not forgotten since). */
+bool turned_picture_known(const void *data);
 
 #ifdef __cplusplus
 }

@@ -418,6 +418,28 @@ class PagesAhead(PanelCase):
         self.assertTrue({'Build', 'Run', 'Two'} <= self.labels())
         self.assertAlive()
 
+    def test_a_swipe_frame_put_together_from_the_pictures_is_the_one_lvgl_draws(self):
+        on_keys = (132, 76, 1252, 782)
+        copies = self.panel.state()['counters'].get('dma2d_picture_copies', 0)
+        self.panel.touch((900, 400))
+        for x in range(880, 599, -20):  # held a third of the way: both pages and the gap between them show
+            self.panel.sleep(16)
+            self.panel.touch((x, 400))
+        self.panel.sleep(300)
+        glided = self.panel.screenshot().crop(on_keys).tobytes()
+        self.assertGreater(self.panel.state()['counters'].get('dma2d_picture_copies', 0), copies, 'the swipe was not put together from the pictures')
+        self.panel.ctl('glide', on=False)
+        self.panel.touch((620, 400))  # moved: drawn again, by LVGL this time
+        self.panel.sleep(100)
+        self.panel.touch((600, 400))
+        self.panel.sleep(300)
+        drawn = self.panel.screenshot().crop(on_keys).tobytes()
+        self.panel.ctl('glide', on=True)
+        self.panel.touch()
+        self.panel.sleep(500)
+        self.assertEqual(glided, drawn, 'the frame put together from the pictures differs from the one LVGL draws')
+        self.assertAlive()
+
     def test_a_short_drag_comes_back(self):
         self.panel.touch((900, 400))
         for x in range(880, 760, -20):

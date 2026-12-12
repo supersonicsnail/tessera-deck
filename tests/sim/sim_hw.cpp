@@ -28,6 +28,7 @@
 #include "sim.h"
 #include "sim_internal.h"
 #include "driver/ppa.h"
+#include "esp_private/async_memcpy_dma2d.h"
 #include "esp_lcd_mipi_dsi.h"
 #include "lvgl_private.h"  // the display's draw buffers, for the state answer
 #include "sdkconfig.h"
@@ -551,6 +552,56 @@ extern "C" esp_err_t ppa_do_scale_rotate_mirror(ppa_client_handle_t client, cons
 
 // The PSRAM copy speed test is the board's own (display_bench.c is not built here).
 extern "C" int bsp_display_bench_copy(char *json, size_t size) {return snprintf(json, size, "{}");}
+
+// ----------------------------------------------------------------------------------------------- DMA2D 2D copy
+struct async_memcpy_dma2d_t { async_memcpy_dma2d_config_t config; };
+
+extern "C" esp_err_t esp_async_memcpy_install_dma2d(const async_memcpy_dma2d_config_t *config, async_memcpy_dma2d_handle_t *ret) {
+    if (!config || !ret) return ESP_ERR_INVALID_ARG;
+    *ret = new async_memcpy_dma2d_t{*config};
+    return ESP_OK;
+}
+
+extern "C" esp_err_t esp_async_memcpy_uninstall_dma2d(async_memcpy_dma2d_handle_t mcp) {
+    delete mcp;
+    return ESP_OK;
+}
+
+// Checks the windows as ESP-IDF does, copies at once (2 bytes a pixel), then calls back as its interrupt would.
+extern "C" esp_err_t esp_async_memcpy_dma2d(async_memcpy_dma2d_handle_t mcp, const async_memcpy_dma2d_trans_desc_t *t,
+                                            async_memcpy_dma2d_isr_cb_t cb, void *args) {
+    if (!mcp || !t || !t->src_buffer || !t->dst_buffer || t->pixel_format != ESP_COLOR_FOURCC_RGB16 || !t->copy_width ||
+        !t->copy_height || t->src_x + t->copy_width > t->src_stride || t->src_y + t->copy_height > t->src_height ||
+        t->dst_x + t->copy_width > t->dst_stride || t->dst_y + t->copy_height > t->dst_height) {
+        sim_count("dma2d_rejected", 1);
+        return ESP_ERR_INVALID_ARG;
+    }
+    {
+        std::lock_guard<std::mutex> hold(fb_lock);
+        const int target = the_panel ? the_panel->fb_index(t->dst_buffer) : -1;
+        if (target >= 0 && the_panel->num_fbs > 1 && target == the_panel->shown) sim_count("tear_writes", 1);
+        for (uint32_t y = 0; y < t->copy_height; ++y)
+            memcpy(static_cast<uint8_t *>(t->dst_buffer) + ((static_cast<size_t>(t->dst_y) + y) * t->dst_stride + t->dst_x) * 2,
+                   static_cast<const uint8_t *>(t->src_buffer) + ((static_cast<size_t>(t->src_y) + y) * t->src_stride + t->src_x) * 2,
+                   static_cast<size_t>(t->copy_width) * 2);
+    }
+    const int64_t pixels = static_cast<int64_t>(t->copy_width) * t->copy_height;
+    sim_count("dma2d_copies", 1);
+    sim_count("dma2d_pixels", pixels);
+    bool from_fb;
+    {
+        std::lock_guard<std::mutex> hold(fb_lock);
+        from_fb = the_panel && the_panel->fb_index(t->src_buffer) >= 0;
+    }
+    if (from_fb) {  // the back buffer brought up to date from the front one, as by the PPA
+        sim_count("fb_sync_pixels", pixels);
+        if (in_refresh) sim_count("fb_sync_pixels_in_frame", pixels);
+    } else {
+        sim_count("dma2d_picture_copies", 1);  // a swipe frame put together from pictures (frame_pipe.c, the glide)
+    }
+    if (cb) cb(mcp, nullptr, args);
+    return ESP_OK;
+}
 
 extern "C" esp_err_t lvgl_port_init(const lvgl_port_cfg_t *cfg) {
     if (port_started.exchange(true)) return ESP_ERR_INVALID_STATE;

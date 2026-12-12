@@ -423,12 +423,51 @@ bool bsp_display_draws_in_internal_ram(void)
     return frame_pipe_stats().draw_internal;
 }
 
+static bool s_glide_allowed = true;
+
 void bsp_display_set_turned(bool on)
 {
     turned_draw_set(on);
     lv_obj_invalidate(lv_screen_active());
     lv_obj_invalidate(lv_layer_top());
     lv_obj_invalidate(lv_layer_sys());
+}
+
+bool bsp_display_glide(lv_obj_t *under, const lv_area_t *box, lv_color_t bg, lv_draw_buf_t *const *pictures,
+                       const int32_t *x)
+{
+    if (!under || !box || !s_glide_allowed) {
+        frame_pipe_set_glide(NULL);
+        return false;
+    }
+    frame_pipe_glide_t glide = {.under = under, .box = *box, .bg = lv_color_to_u16(bg)};
+    for (int i = 0; i < 2; ++i) {
+        const lv_draw_buf_t *picture = pictures[i];
+        if (!picture) {
+            continue;
+        }
+        if (!turned_picture_known(picture->data)) {
+            frame_pipe_set_glide(NULL);
+            return false;
+        }
+        glide.pic[glide.n++] = (frame_pipe_glide_pic_t){
+            .data = picture->data, .w = (int32_t)picture->header.w, .h = (int32_t)picture->header.h, .x = x[i]};
+    }
+    if (glide.n == 2 && glide.pic[1].x < glide.pic[0].x) {  /* left to right */
+        const frame_pipe_glide_pic_t first = glide.pic[1];
+        glide.pic[1] = glide.pic[0];
+        glide.pic[0] = first;
+    }
+    frame_pipe_set_glide(&glide);
+    return true;
+}
+
+void bsp_display_allow_glide(bool on)
+{
+    s_glide_allowed = on;
+    if (!on) {
+        frame_pipe_set_glide(NULL);
+    }
 }
 
 bool bsp_display_picture_turn(lv_draw_buf_t *picture)
@@ -480,21 +519,23 @@ int bsp_display_trace_json(char *json, size_t size)
     const int n = frame_pipe_trace_take(frames, 256);
     size_t at = 0;
     at += (size_t)snprintf(json + at, size - at, "{\"frames\":[");
-    for (int i = 0; i < n && at + 400 < size; ++i) {
+    for (int i = 0; i < n && at + 400 < size; ++i) {  /* [start ms, draw ms, scans late, px, scan shown on, lag ms, wait ms] */
         const frame_pipe_trace_t *f = &frames[i];
         const int late = !f->shown_scan ? 0 : !f->paced_scan ? -1 : (int)(f->shown_scan - f->paced_scan);
-        at += (size_t)snprintf(json + at, size - at, "%s[%.1f,%.2f,%d,%u]", i ? "," : "", f->start_us / 1000.0,
-                               f->took_us / 1000.0, late, (unsigned)f->px);
+        at += (size_t)snprintf(json + at, size - at, "%s[%.1f,%.2f,%d,%u,%u,%.2f,%.2f]", i ? "," : "",
+                               f->start_us / 1000.0, f->took_us / 1000.0, late, (unsigned)f->px, (unsigned)f->shown_scan,
+                               f->lag_us / 1000.0, f->wait_us / 1000.0);
     }
     const frame_pipe_stats_t st = frame_pipe_stats();
     at += (size_t)snprintf(json + at, size - at,
                            "],\"stats\":{\"frames\":%u,\"stripes\":%u,\"scanWaitMs\":%.1f,\"scanTimeouts\":%u,"
                            "\"ppaTimeouts\":%u,\"ppaErrors\":%u,\"missed\":%u,\"fallbacks\":%u,\"syncedPx\":%llu,"
-                           "\"syncedAheadPx\":%llu}}",
+                           "\"syncedAheadPx\":%llu,\"glideFrames\":%u,\"glidePx\":%llu}}",
                            (unsigned)st.frames, (unsigned)st.stripes, st.scan_wait_us / 1000.0, (unsigned)st.scan_timeouts,
                            (unsigned)st.ppa_timeouts, (unsigned)st.ppa_errors, (unsigned)st.scans_missed,
                            (unsigned)st.pace_fallbacks, (unsigned long long)st.synced_px,
-                           (unsigned long long)st.synced_ahead_px);
+                           (unsigned long long)st.synced_ahead_px, (unsigned)st.glide_frames,
+                           (unsigned long long)st.glide_px);
     return n;
 }
 

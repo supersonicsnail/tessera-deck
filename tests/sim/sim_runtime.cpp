@@ -429,22 +429,29 @@ std::vector<SimTaskStack> sim_task_stacks() {
     return out;
 }
 
-// FreeRTOS mutexes and binary semaphores. Timeouts count in panel time.
+// FreeRTOS mutexes, and binary and counting semaphores. Timeouts count in panel time.
 struct sim_mutex {
     std::recursive_timed_mutex m;
     bool recursive = false;
-    bool binary = false;  // a binary semaphore: `given` under `lock`, waited for on `changed`
-    bool given = false;
+    bool binary = false;  // a binary or counting semaphore: `given` (at most `most`) under `lock`, waited for on `changed`
+    unsigned given = 0, most = 1;
     std::mutex lock;
     std::condition_variable changed;
 };
 extern "C" SemaphoreHandle_t xSemaphoreCreateMutex(void) { return new sim_mutex; }
 extern "C" SemaphoreHandle_t xSemaphoreCreateRecursiveMutex(void) { auto *m = new sim_mutex; m->recursive = true; return m; }
 extern "C" SemaphoreHandle_t xSemaphoreCreateBinary(void) { auto *m = new sim_mutex; m->binary = true; return m; }
+extern "C" SemaphoreHandle_t xSemaphoreCreateCounting(UBaseType_t most, UBaseType_t initial) {
+    auto *m = new sim_mutex;
+    m->binary = true;
+    m->most = static_cast<unsigned>(most);
+    m->given = static_cast<unsigned>(initial);
+    return m;
+}
 static BaseType_t give_binary(SemaphoreHandle_t sem) {
     std::lock_guard<std::mutex> hold(sem->lock);
-    if (sem->given) return pdFALSE;
-    sem->given = true;
+    if (sem->given >= sem->most) return pdFALSE;
+    ++sem->given;
     sem->changed.notify_all();
     return pdTRUE;
 }
@@ -453,7 +460,7 @@ static BaseType_t take_binary(SemaphoreHandle_t sem, TickType_t ticks) {
     const int64_t until = forever ? 0 : sim_now_us() + static_cast<int64_t>(ticks) * 1000000 / CONFIG_FREERTOS_HZ;
     std::unique_lock<std::mutex> hold(sem->lock);
     for (;;) {
-        if (sem->given) { sem->given = false; return pdTRUE; }
+        if (sem->given) { --sem->given; return pdTRUE; }
         if (!forever && sim_now_us() >= until) return pdFALSE;
         sem->changed.wait_for(hold, std::chrono::milliseconds(1));  // panel time may run fast, slow or frozen
     }

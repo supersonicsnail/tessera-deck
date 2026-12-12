@@ -66,6 +66,12 @@ bool bsp_display_draws_in_internal_ram(void);
 /* Stripes drawn already turned to the panel (the default; flat copies to the frame buffer) or drawn upright and turned
  * by the PPA. Hold the display lock; the whole screen is redrawn with the new path. For speed and pixel comparisons. */
 void bsp_display_set_turned(bool on);
+/* A swipe's frames put together by the PPA from turned pictures, in place of LVGL drawing `under` (ui.cpp, "Swipes"):
+ * the pictures at landscape x on `bg`, inside `box`. False, and LVGL draws it, when it cannot (NULL `under`: off). */
+bool bsp_display_glide(lv_obj_t *under, const lv_area_t *box, lv_color_t bg, lv_draw_buf_t *const *pictures,
+                       const int32_t *x);
+/* Tests: false makes LVGL draw every swipe frame, to compare the two. */
+void bsp_display_allow_glide(bool on);
 bool bsp_display_draws_turned(void);
 /* A picture the UI keeps to draw opaque and whole (a page for a swipe): rearranged for the turned stripes so it is
  * copied a column at a time (turned_draw.h). Forget it before freeing it. */
