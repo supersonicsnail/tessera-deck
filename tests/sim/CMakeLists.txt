@@ -68,6 +68,6 @@ target_link_libraries(virtual_panel PRIVATE lvgl_sim pthread)
 # The wall clock and the /store partition: see sim_runtime.cpp.
 target_link_options(virtual_panel PRIVATE -rdynamic
   -Wl,--wrap=time -Wl,--wrap=gettimeofday -Wl,--wrap=settimeofday -Wl,--wrap=fopen -Wl,--wrap=fclose
-  -Wl,--wrap=fwrite -Wl,--wrap=rename -Wl,--wrap=unlink -Wl,--wrap=remove -Wl,--wrap=stat)
+  -Wl,--wrap=fwrite -Wl,--wrap=rename -Wl,--wrap=unlink -Wl,--wrap=remove -Wl,--wrap=stat -Wl,--wrap=pthread_create)
 # Warnings as the firmware's own code should keep them low; the stand-ins and firmware sources are checked here.
 set_source_files_properties(sim_main.cpp sim_runtime.cpp sim_hw.cpp sim_wifi.cpp PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Wno-unused-parameter")

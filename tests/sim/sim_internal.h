@@ -15,6 +15,8 @@ struct SimTaskStack {
 };
 
 void sim_runtime_init();
+void sim_perf_init();         // SIM_PERF=1: count this thread's instructions (first thing in main)
+int64_t sim_instructions();  // instructions run by all threads so far (0 without SIM_PERF)
 void sim_ota_boot();
 std::string sim_ota_state();
 void sim_link_start(int fd);
@@ -49,6 +51,8 @@ SimHwState sim_hw_state();
 void sim_touch_set(const std::vector<std::pair<int, int>> &points);  // raw GT9271 points (800 x 1280 portrait)
 bool sim_screenshot(const std::string &path);                       // RGB565 frame buffer, 800 x 1280, little endian
 std::string sim_frame_stats_json(bool reset);
+std::string sim_redraw_bench(int count);
+bool sim_lvgl_settled(int timeout_ms);    // until the LVGL task sleeps on the panel clock with nothing due now  // the active screen redrawn whole count times: instructions, time
 void sim_frame_stats_reset();
 std::string sim_ui_text();
 std::string sim_ui_tree(bool all);

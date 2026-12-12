@@ -141,6 +141,15 @@ static std::string handle(const std::string &line) {
             bsp_display_unlock();
         }
         reply = std::string("{\"ok\":true,\"turned\":") + (bsp_display_draws_turned() ? "true" : "false") + "}";
+    } else if (!strcmp(cmd->valuestring, "redraw_bench")) {
+        reply = "{\"ok\":true,\"bench\":" + sim_redraw_bench(static_cast<int>(number("count", 5))) + ",\"instr\":" +
+                std::to_string(sim_instructions()) + "}";
+    } else if (!strcmp(cmd->valuestring, "settle")) {
+        // With a frozen clock: wait (on this PC) until the LVGL task has done everything due at the panel's current time.
+        // A test that moves the clock and settles each step gets the same frames whatever the speed of this PC.
+        reply = std::string("{\"ok\":") + (sim_lvgl_settled(static_cast<int>(number("timeout_ms", 2000))) ? "true" : "false") + "}";
+    } else if (!strcmp(cmd->valuestring, "instr")) {
+        reply = "{\"ok\":true,\"instr\":" + std::to_string(sim_instructions()) + "}";
     } else if (!strcmp(cmd->valuestring, "ui_text")) {
         reply = "{\"ok\":true,\"ui\":" + sim_ui_text() + "}";
     } else if (!strcmp(cmd->valuestring, "ui_tree")) {
@@ -216,6 +225,7 @@ int main() {
 #if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
     for (int sig : {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT}) signal(sig, on_crash);
 #endif
+    sim_perf_init();
     sim_runtime_init();
     int link = 0;
     if (const char *fd = getenv("SIM_LINK_FD")) link = atoi(fd);

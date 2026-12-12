@@ -35,6 +35,8 @@
 #include <fcntl.h>
 #include <malloc.h>
 #include <pthread.h>
+#include <linux/perf_event.h>
+#include <sys/syscall.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -69,6 +71,61 @@ static uint32_t g_chip_rev = 301;  // v3.1; the firmware is built for v3.01 or n
 
 const char *sim_dir(void) { return g_dir.c_str(); }
 uint32_t sim_reset_reason(void) { return g_reset_reason; }
+
+// ------------------------------------------------------------------------------------------------ instruction count
+// With SIM_PERF=1, every thread counts the instructions it runs in user space (perf_event_open, one counter per
+// thread; pthread_create is wrapped by the linker so LVGL's own draw threads are counted too). sim_instructions() is
+// the sum over all threads: a steady measure of drawing work, unlike CPU time. Needs perf events in the container
+// (docker --security-opt seccomp=unconfined); without them it stays 0.
+namespace {
+std::mutex perf_lock;
+std::vector<int> perf_fds;
+bool perf_wanted() {
+    static const bool on = getenv("SIM_PERF") && atoi(getenv("SIM_PERF")) > 0;
+    return on;
+}
+void perf_open_current() {
+    if (!perf_wanted()) return;
+    perf_event_attr attr{};
+    attr.type = PERF_TYPE_HARDWARE;
+    attr.size = sizeof(attr);
+    attr.config = PERF_COUNT_HW_INSTRUCTIONS;
+    attr.exclude_kernel = 1;
+    attr.exclude_hv = 1;
+    const int fd = static_cast<int>(syscall(SYS_perf_event_open, &attr, 0, -1, -1, 0));
+    if (fd < 0) return;
+    std::lock_guard<std::mutex> hold(perf_lock);
+    perf_fds.push_back(fd);
+}
+struct PerfStart { void *(*fn)(void *); void *arg; };
+void *perf_entry(void *raw) {
+    PerfStart start = *static_cast<PerfStart *>(raw);
+    delete static_cast<PerfStart *>(raw);
+    perf_open_current();
+    return start.fn(start.arg);
+}
+}  // namespace
+
+extern "C" int __real_pthread_create(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
+extern "C" int __wrap_pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*fn)(void *), void *arg) {
+    if (!perf_wanted()) return __real_pthread_create(thread, attr, fn, arg);
+    auto *start = new PerfStart{fn, arg};
+    const int failed = __real_pthread_create(thread, attr, perf_entry, start);
+    if (failed) delete start;
+    return failed;
+}
+
+void sim_perf_init() { perf_open_current(); }
+
+int64_t sim_instructions() {
+    std::lock_guard<std::mutex> hold(perf_lock);
+    int64_t total = 0;
+    for (int fd : perf_fds) {
+        uint64_t count = 0;
+        if (read(fd, &count, sizeof(count)) == static_cast<ssize_t>(sizeof(count))) total += static_cast<int64_t>(count);
+    }
+    return total;
+}
 
 // ------------------------------------------------------------------------------------------------------------- clock
 namespace {
