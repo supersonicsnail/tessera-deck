@@ -5,6 +5,8 @@
  * NOT YET RUN ON THE HARDWARE: the list of things to check is in docs/WS10.md.
  */
 #include "bsp/esp-bsp.h"
+#include <stdio.h>
+#include "esp_attr.h"
 
 #include "sdkconfig.h"
 #include "esp_check.h"
@@ -206,6 +208,67 @@ int bsp_touch_peak_fingers(void)
     return s_peak_fingers;
 }
 
+/* Touch played back by the panel itself (FQ_SWIPE): speed tests of swipes and taps with nobody at the glass. While a
+ * gesture plays, it replaces what the touch chip reports. Landscape points, turned back to the panel's own (LVGL turns
+ * every point it reads, lv_display_rotate_point). */
+static struct {
+    volatile bool on;
+    int64_t start_us;
+    int32_t x0, y0, x1, y1;
+    uint32_t move_ms, hold_ms;
+    lv_indev_read_cb_t chip_read;
+} s_inject;
+
+static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    if (s_inject.chip_read) {
+        s_inject.chip_read(indev, data);
+    }
+    if (!s_inject.on) {
+        return;
+    }
+    const int64_t ms = (esp_timer_get_time() - s_inject.start_us) / 1000;
+    if (ms >= (int64_t)(s_inject.move_ms + s_inject.hold_ms)) {
+        s_inject.on = false;
+        data->state = LV_INDEV_STATE_RELEASED;
+        return;
+    }
+    const int64_t done = ms < (int64_t)s_inject.move_ms ? ms : (int64_t)s_inject.move_ms;
+    const int32_t span = s_inject.move_ms ? (int32_t)s_inject.move_ms : 1;
+    const int32_t x = s_inject.x0 + (int32_t)((s_inject.x1 - s_inject.x0) * done / span);
+    const int32_t y = s_inject.y0 + (int32_t)((s_inject.y1 - s_inject.y0) * done / span);
+    /* The inverse of lv_display_rotate_point for the landscape turn. */
+#if CONFIG_TESSERA_DISPLAY_ROTATION == 270
+    data->point.x = BSP_LCD_H_RES - 1 - y;
+    data->point.y = x;
+#else
+    data->point.x = y;
+    data->point.y = BSP_LCD_V_RES - 1 - x;
+#endif
+    data->state = LV_INDEV_STATE_PRESSED;
+    s_fingers_now = 1;
+    s_peak_fingers = 1;
+    s_fingers_at_us = esp_timer_get_time();
+}
+
+bool bsp_touch_inject(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint32_t move_ms, uint32_t hold_ms)
+{
+    if (!s_touch || !s_inject.chip_read || x0 < 0 || y0 < 0 || x1 < 0 || y1 < 0 || x0 >= BSP_SCREEN_W ||
+        x1 >= BSP_SCREEN_W || y0 >= BSP_SCREEN_H || y1 >= BSP_SCREEN_H || move_ms > 10000 || hold_ms > 10000) {
+        return false;
+    }
+    s_inject.on = false;
+    s_inject.x0 = x0;
+    s_inject.y0 = y0;
+    s_inject.x1 = x1;
+    s_inject.y1 = y1;
+    s_inject.move_ms = move_ms;
+    s_inject.hold_ms = hold_ms;
+    s_inject.start_us = esp_timer_get_time();
+    s_inject.on = true;
+    return true;
+}
+
 static lv_indev_t *touch_start(lv_display_t *display)
 {
     const esp_lcd_touch_config_t config = {
@@ -238,7 +301,14 @@ static lv_indev_t *touch_start(lv_display_t *display)
         return NULL;
     }
     const lvgl_port_touch_cfg_t touch_config = {.disp = display, .handle = touch};
-    return lvgl_port_add_touch(&touch_config);
+    lv_indev_t *indev = lvgl_port_add_touch(&touch_config);
+    if (indev) {
+        lvgl_port_lock(0);
+        s_inject.chip_read = lv_indev_get_read_cb(indev);
+        lv_indev_set_read_cb(indev, touch_read);
+        lvgl_port_unlock();
+    }
+    return indev;
 }
 
 /* No screen answered (ribbon not connected, or loose). The panel still runs, so the host link, flash and updates
@@ -387,6 +457,45 @@ void bsp_display_picture_forget(const lv_draw_buf_t *picture)
     if (picture) {
         turned_picture_forget(picture->data);
     }
+}
+
+int bsp_display_bench_flush(char *json, size_t size)
+{
+    return frame_pipe_bench_flush(json, size);
+}
+
+void bsp_display_set_tile_cuts(const int16_t *xs, int nx, const int16_t *ys, int ny)
+{
+    if (nx <= 0 && ny <= 0) {
+        static const int16_t columns[] = {160, 320, 480, 640, 800, 960, 1120};
+        frame_pipe_set_tile_cuts(columns, sizeof(columns) / sizeof(columns[0]), NULL, 0);
+        return;
+    }
+    frame_pipe_set_tile_cuts(xs, nx, ys, ny);
+}
+
+int bsp_display_trace_json(char *json, size_t size)
+{
+    EXT_RAM_BSS_ATTR static frame_pipe_trace_t frames[256];
+    const int n = frame_pipe_trace_take(frames, 256);
+    size_t at = 0;
+    at += (size_t)snprintf(json + at, size - at, "{\"frames\":[");
+    for (int i = 0; i < n && at + 400 < size; ++i) {
+        const frame_pipe_trace_t *f = &frames[i];
+        const int late = !f->shown_scan ? 0 : !f->paced_scan ? -1 : (int)(f->shown_scan - f->paced_scan);
+        at += (size_t)snprintf(json + at, size - at, "%s[%.1f,%.2f,%d,%u]", i ? "," : "", f->start_us / 1000.0,
+                               f->took_us / 1000.0, late, (unsigned)f->px);
+    }
+    const frame_pipe_stats_t st = frame_pipe_stats();
+    at += (size_t)snprintf(json + at, size - at,
+                           "],\"stats\":{\"frames\":%u,\"stripes\":%u,\"scanWaitMs\":%.1f,\"scanTimeouts\":%u,"
+                           "\"ppaTimeouts\":%u,\"ppaErrors\":%u,\"missed\":%u,\"fallbacks\":%u,\"syncedPx\":%llu,"
+                           "\"syncedAheadPx\":%llu}}",
+                           (unsigned)st.frames, (unsigned)st.stripes, st.scan_wait_us / 1000.0, (unsigned)st.scan_timeouts,
+                           (unsigned)st.ppa_timeouts, (unsigned)st.ppa_errors, (unsigned)st.scans_missed,
+                           (unsigned)st.pace_fallbacks, (unsigned long long)st.synced_px,
+                           (unsigned long long)st.synced_ahead_px);
+    return n;
 }
 
 float bsp_display_refresh_hz(void)

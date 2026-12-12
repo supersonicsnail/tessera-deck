@@ -144,7 +144,7 @@ jobs:
         run: >
           cppcheck --enable=warning,portability --inline-suppr --std=c11 --error-exitcode=1 --quiet
           -I esp/components/tessera_ws10 -I esp/components/tessera_ws10/include
-          esp/components/tessera_ws10/display_bench.c esp/components/tessera_ws10/frame_pipe.c esp/components/tessera_ws10/tessera_ws10.c esp/components/tessera_ws10/turned_draw.c
+          esp/components/tessera_ws10/display_bench.c esp/components/tessera_ws10/frame_pipe.c esp/components/tessera_ws10/prof_sampler.c esp/components/tessera_ws10/tessera_ws10.c esp/components/tessera_ws10/turned_draw.c
       - name: Check the Wi-Fi link sources (Monocypher is vendored, checked as it is built)
         if: needs.changes.outputs.firmware == 'true'
         run: >

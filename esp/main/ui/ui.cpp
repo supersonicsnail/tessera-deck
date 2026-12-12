@@ -1820,7 +1820,41 @@ void update_notice() {
     if(!boot&&deck_model_take_notice(text,sizeof(text),&level,&seconds))show_notice(text,level,seconds);
 }
 
+/* ---- Tiles: where the board may cut the screen for drawing ------------------------------------------- */
+/* The board draws the screen in tiles (bsp_display_set_tile_cuts): cut along the lines between the cards of the screen
+ * shown (the keys, faders or stat cards), each card is drawn whole once a frame, not in slices. Speed only: any cuts
+ * give the same pixels. */
+extern "C" __attribute__((weak)) void bsp_display_set_tile_cuts(const int16_t *,int,const int16_t *,int) {}
+void update_tile_cuts() {
+    constexpr int Most=24;
+    static int16_t last_x[Most],last_y[Most];static int last_nx=-1,last_ny=-1;
+    int16_t xs[Most],ys[Most];int nx=0,ny=0;
+    auto add=[](int16_t *list,int& n,int32_t v){
+        if(v<=0||n>=Most)return;
+        int at=0;while(at<n&&list[at]<v)++at;
+        if(at<n&&list[at]==v)return;
+        memmove(list+at+1,list+at,sizeof(int16_t)*(n-at));list[at]=static_cast<int16_t>(v);++n;
+    };
+    lv_obj_t *cards=nullptr;
+    if(lv_screen_active()==screen){
+        cards=view==ViewKeys?(drag.on?nullptr:K->area):view==ViewMixer?mixer_area:view==ViewStatus?stats_area:nullptr;
+        add(xs,nx,Rail);
+    }
+    if(cards&&!lv_obj_has_flag(cards,LV_OBJ_FLAG_HIDDEN)){
+        const uint32_t count=lv_obj_get_child_count(cards);
+        for(uint32_t i=0;i<count;++i){
+            lv_obj_t *card=lv_obj_get_child(cards,i);
+            if(lv_obj_has_flag(card,LV_OBJ_FLAG_HIDDEN))continue;
+            lv_area_t at;lv_obj_get_coords(card,&at);
+            add(xs,nx,at.x1);add(ys,ny,at.y1);
+        }
+    } else for(int32_t x=160;x<W;x+=160)add(xs,nx,x);  /* no cards: columns about a key wide */
+    if(nx==last_nx&&ny==last_ny&&!memcmp(xs,last_x,sizeof(int16_t)*nx)&&!memcmp(ys,last_y,sizeof(int16_t)*ny))return;
+    memcpy(last_x,xs,sizeof(xs));memcpy(last_y,ys,sizeof(ys));last_nx=nx;last_ny=ny;
+    bsp_display_set_tile_cuts(xs,nx,ys,ny);
+}
 void update(lv_timer_t*) {
+    update_tile_cuts();
     if(drag.on){}  /* the keys under a swipe change when it lands */
     else if(button_version!=deck_model_buttons_version())build_keys();
     else {
