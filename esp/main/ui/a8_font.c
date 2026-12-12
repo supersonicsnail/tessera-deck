@@ -25,17 +25,82 @@ typedef struct {
     lv_font_t font;            /* the copy LVGL draws with; first, so a font pointer is a pointer to this */
     const lv_font_t *source;
     uint32_t glyphs;           /* glyph ids are below this */
+    int32_t scale_num;         /* 256 = 1:1; target_px * 256 / base_px */
+    int32_t base_px, target_px;
     _Atomic(uint8_t *) *decoded;
 } a8_t;
 
-static uint8_t *decode(const lv_font_fmt_txt_dsc_t *fdsc, uint32_t gid)
+static uint8_t *alloc_buf(size_t bytes)
 {
+    uint8_t *p = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return p ? p : malloc(bytes);
+}
+
+static uint8_t *resample_a8(const uint8_t *src, int32_t sw, int32_t sh, int32_t dw, int32_t dh)
+{
+    uint8_t *dst = alloc_buf((size_t)dw * (size_t)dh);
+    if (!dst) {
+        return NULL;
+    }
+    if (dw < sw || dh < sh) {
+        /* Downscale: exact area-box average in fixed point (scale 256 per pixel). */
+        for (int32_t dy = 0; dy < dh; ++dy) {
+            const int32_t sy0 = (dy * sh << 8) / dh;
+            const int32_t sy1 = ((dy + 1) * sh << 8) / dh;
+            const int32_t yf = sy0 >> 8;
+            const int32_t yt = LV_MIN(sh - 1, (sy1 - 1) >> 8);
+            for (int32_t dx = 0; dx < dw; ++dx) {
+                const int32_t sx0 = (dx * sw << 8) / dw;
+                const int32_t sx1 = ((dx + 1) * sw << 8) / dw;
+                const int32_t xf = sx0 >> 8;
+                const int32_t xt = LV_MIN(sw - 1, (sx1 - 1) >> 8);
+                uint32_t acc = 0, wsum = 0;
+                for (int32_t sy = yf; sy <= yt; ++sy) {
+                    const int32_t wy = LV_MIN((sy + 1) << 8, sy1) - LV_MAX(sy << 8, sy0);
+                    const uint8_t *row = src + (size_t)sy * (size_t)sw;
+                    for (int32_t sx = xf; sx <= xt; ++sx) {
+                        const int32_t wx = LV_MIN((sx + 1) << 8, sx1) - LV_MAX(sx << 8, sx0);
+                        const uint32_t w = (uint32_t)(wx * wy);
+                        acc += w * row[sx];
+                        wsum += w;
+                    }
+                }
+                dst[(size_t)dy * (size_t)dw + (size_t)dx] = wsum ? (uint8_t)((acc + wsum / 2) / wsum) : 0;
+            }
+        }
+        return dst;
+    }
+    /* Upscale: bilinear interpolation mapped pixel-center to pixel-center. */
+    for (int32_t dy = 0; dy < dh; ++dy) {
+        const int32_t sy_fp = (((dy << 1) + 1) * sh << 7) / dh - 128;
+        const int32_t sy0 = LV_CLAMP(0, sy_fp >> 8, sh - 1);
+        const int32_t sy1 = LV_MIN(sy0 + 1, sh - 1);
+        const int32_t fy = sy_fp < 0 ? 0 : (sy0 == sy1 ? 0 : (sy_fp & 0xFF));
+        const uint8_t *r0 = src + (size_t)sy0 * (size_t)sw;
+        const uint8_t *r1 = src + (size_t)sy1 * (size_t)sw;
+        uint8_t *out_row = dst + (size_t)dy * (size_t)dw;
+        for (int32_t dx = 0; dx < dw; ++dx) {
+            const int32_t sx_fp = (((dx << 1) + 1) * sw << 7) / dw - 128;
+            const int32_t sx0 = LV_CLAMP(0, sx_fp >> 8, sw - 1);
+            const int32_t sx1 = LV_MIN(sx0 + 1, sw - 1);
+            const int32_t fx = sx_fp < 0 ? 0 : (sx0 == sx1 ? 0 : (sx_fp & 0xFF));
+            const uint32_t top = (uint32_t)r0[sx0] * (uint32_t)(256 - fx) + (uint32_t)r0[sx1] * (uint32_t)fx;
+            const uint32_t bot = (uint32_t)r1[sx0] * (uint32_t)(256 - fx) + (uint32_t)r1[sx1] * (uint32_t)fx;
+            out_row[dx] = (uint8_t)((top * (uint32_t)(256 - fy) + bot * (uint32_t)fy + 32768u) >> 16);
+        }
+    }
+    return dst;
+}
+
+static uint8_t *decode(const a8_t *a8, uint32_t gid)
+{
+    const lv_font_fmt_txt_dsc_t *fdsc = (const lv_font_fmt_txt_dsc_t *)a8->source->dsc;
     const lv_font_fmt_txt_glyph_dsc_t *g = &fdsc->glyph_dsc[gid];
     const int32_t w = g->box_w, h = g->box_h;
-    uint8_t *out = heap_caps_malloc((size_t)w * (size_t)h, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!out) {
-        out = malloc((size_t)w * (size_t)h);
+    if (w <= 0 || h <= 0) {
+        return NULL;
     }
+    uint8_t *out = alloc_buf((size_t)w * (size_t)h);
     if (!out) {
         return NULL;
     }
@@ -61,7 +126,14 @@ static uint8_t *decode(const lv_font_fmt_txt_dsc_t *fdsc, uint32_t gid)
             shift = 4;
         }
     }
-    return out;
+    if (a8->scale_num == 256) {
+        return out;
+    }
+    const int32_t dw = LV_MAX(1, (w * a8->scale_num + 128) >> 8);
+    const int32_t dh = LV_MAX(1, (h * a8->scale_num + 128) >> 8);
+    uint8_t *scaled = resample_a8(out, w, h, dw, dh);
+    heap_caps_free(out);
+    return scaled;
 }
 
 static const uint8_t *glyph(const a8_t *a8, uint32_t gid)
@@ -73,7 +145,7 @@ static const uint8_t *glyph(const a8_t *a8, uint32_t gid)
     if (have) {
         return have;
     }
-    uint8_t *made = decode((const lv_font_fmt_txt_dsc_t *)a8->source->dsc, gid);
+    uint8_t *made = decode(a8, gid);
     if (!made) {
         return NULL;
     }
@@ -88,11 +160,21 @@ static const uint8_t *glyph(const a8_t *a8, uint32_t gid)
 
 static bool get_dsc(const lv_font_t *font, lv_font_glyph_dsc_t *out, uint32_t letter, uint32_t next)
 {
-    if (!lv_font_get_glyph_dsc_fmt_txt(font, out, letter, next)) {
+    const a8_t *a8 = (const a8_t *)font;
+    if (!lv_font_get_glyph_dsc_fmt_txt(a8->source, out, letter, next)) {
         return false;
+    }
+    if (a8->scale_num != 256) {
+        const int32_t s = a8->scale_num;
+        out->adv_w = (uint16_t)(((uint32_t)out->adv_w * (uint32_t)s + 128u) >> 8);
+        out->box_w = out->box_w ? (uint16_t)LV_MAX(1, (out->box_w * s + 128) >> 8) : 0;
+        out->box_h = out->box_h ? (uint16_t)LV_MAX(1, (out->box_h * s + 128) >> 8) : 0;
+        out->ofs_x = (int16_t)((out->ofs_x * s + (out->ofs_x >= 0 ? 128 : -128)) / 256);
+        out->ofs_y = (int16_t)((out->ofs_y * s + (out->ofs_y >= 0 ? 128 : -128)) / 256);
     }
     out->format = LV_FONT_GLYPH_FORMAT_A8;
     out->stride = 0;  /* the kept glyph is packed, box_w bytes a line */
+    out->resolved_font = font;
     return true;
 }
 
@@ -119,7 +201,11 @@ static const void *get_bitmap(lv_font_glyph_dsc_t *g, lv_draw_buf_t *draw_buf)
     return draw_buf;
 }
 
-const lv_font_t *a8_font(const lv_font_t *font)
+#define SCALED_CACHE_MAX 16
+static a8_t *s_cache[SCALED_CACHE_MAX];
+static int s_cache_n;
+
+const lv_font_t *a8_font_scaled(const lv_font_t *font, int32_t base_px, int32_t target_px)
 {
     if (!font || font->get_glyph_dsc != lv_font_get_glyph_dsc_fmt_txt || font->get_glyph_bitmap != lv_font_get_bitmap_fmt_txt) {
         return font;
@@ -127,6 +213,14 @@ const lv_font_t *a8_font(const lv_font_t *font)
     const lv_font_fmt_txt_dsc_t *fdsc = (const lv_font_fmt_txt_dsc_t *)font->dsc;
     if (fdsc->bpp != 4 || fdsc->bitmap_format != LV_FONT_FMT_TXT_PLAIN || fdsc->stride != 0) {
         return font;
+    }
+    if (base_px <= 0 || target_px <= 0) {
+        base_px = target_px = 60;
+    }
+    for (int i = 0; i < s_cache_n; ++i) {
+        if (s_cache[i]->source == font && s_cache[i]->base_px == base_px && s_cache[i]->target_px == target_px) {
+            return &s_cache[i]->font;
+        }
     }
     uint32_t glyphs = 1;
     for (uint32_t i = 0; i < fdsc->cmap_num; ++i) {
@@ -143,12 +237,28 @@ const lv_font_t *a8_font(const lv_font_t *font)
         free(decoded);
         return font;
     }
+    const int32_t scale_num = target_px == base_px ? 256 : (target_px * 256 / base_px);
     a8->font = *font;
     a8->font.get_glyph_dsc = get_dsc;
     a8->font.get_glyph_bitmap = get_bitmap;
     a8->font.static_bitmap = 1;
+    if (scale_num != 256) {
+        a8->font.line_height = LV_MAX(1, (font->line_height * scale_num + 128) >> 8);
+        a8->font.base_line = (font->base_line * scale_num) / 256;
+    }
     a8->source = font;
     a8->glyphs = glyphs;
+    a8->scale_num = scale_num;
+    a8->base_px = base_px;
+    a8->target_px = target_px;
     a8->decoded = decoded;
+    if (s_cache_n < SCALED_CACHE_MAX) {
+        s_cache[s_cache_n++] = a8;
+    }
     return &a8->font;
+}
+
+const lv_font_t *a8_font(const lv_font_t *font)
+{
+    return a8_font_scaled(font, 60, 60);
 }
