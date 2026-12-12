@@ -88,6 +88,8 @@ int bsp_display_trace_json(char *json, size_t size);
  * columns and rows). Each tile is drawn whole, so a widget inside one is drawn once a frame. Speed only; none: columns. */
 void bsp_display_set_tile_cuts(const int16_t *xs, int nx, const int16_t *ys, int ny);
 /* FQ_FLUSH: frame_pipe_bench_flush (hold the lock; redraw the whole screen afterwards). */
+/* Speed test: PSRAM to PSRAM copies by the AXI GDMA and the DMA2D (FQ_COPY). Board only. */
+int bsp_display_bench_copy(char *json, size_t size);
 int bsp_display_bench_flush(char *json, size_t size);
 /* Sampling profiler (FQ_PROF, prof_sampler.c): start clears and samples both cores' program counters at ~10 kHz into
  * PSRAM until stop; samples() gives one core's. Board only (the virtual panel answers false / none). */

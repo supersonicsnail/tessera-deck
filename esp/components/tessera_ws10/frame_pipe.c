@@ -731,6 +731,27 @@ static int64_t flush_frame(pipe_t *pipe, ppa_client_handle_t ppa, int32_t w, int
     return esp_timer_get_time() - start;
 }
 
+/* One PSRAM to PSRAM copy, front frame buffer into the back one: a panel block `w` x `h` at (x, y). Microseconds. */
+static int64_t copy_psram(pipe_t *pipe, ppa_client_handle_t ppa, int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    const ppa_srm_oper_config_t op = {
+        .in = {.buffer = pipe->fb[!pipe->back], .pic_w = (uint32_t)pipe->fb_w, .pic_h = (uint32_t)pipe->fb_h,
+               .block_w = (uint32_t)w, .block_h = (uint32_t)h, .block_offset_x = (uint32_t)x,
+               .block_offset_y = (uint32_t)y, .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
+        .out = {.buffer = pipe->fb[pipe->back], .buffer_size = (uint32_t)pipe->fb_bytes,
+                .pic_w = (uint32_t)pipe->fb_w, .pic_h = (uint32_t)pipe->fb_h,
+                .block_offset_x = (uint32_t)x, .block_offset_y = (uint32_t)y, .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
+        .rotation_angle = PPA_SRM_ROTATION_ANGLE_0,
+        .scale_x = 1.0f, .scale_y = 1.0f,
+        .mode = PPA_TRANS_MODE_BLOCKING,
+    };
+    const int64_t start = esp_timer_get_time();
+    if (ppa_do_scale_rotate_mirror(ppa, &op) != ESP_OK) {
+        return -1;
+    }
+    return esp_timer_get_time() - start;
+}
+
 int frame_pipe_bench_flush(char *json, size_t size)
 {
     pipe_t *pipe = &s_pipe;
@@ -764,6 +785,19 @@ int frame_pipe_bench_flush(char *json, size_t size)
             used += snprintf(json + used, size - (size_t)used, "%s\"b%d_%dx%d\":%.2f", used > 1 ? "," : "",
                              b ? 128 : 64, (int)shapes[i].w, (int)shapes[i].h,
                              best == INT64_MAX ? -1.0 : best / 1000.0 * (pipe->fb_w * pipe->fb_h) / (double)full);
+        }
+        /* PSRAM to PSRAM: the keys area of a swipe (706 x 1120 panel pixels), the whole screen, a 64-row step. */
+        static const struct { int32_t x, y, w, h; const char *name; } blocks[] = {
+            {18, 132, 706, 1120, "keys"}, {0, 0, 800, 1280, "full"}, {0, 0, 800, 64, "rows64"},
+        };
+        for (size_t i = 0; i < sizeof(blocks) / sizeof(blocks[0]); ++i) {
+            int64_t best = INT64_MAX;
+            for (int run = 0; run < 3; ++run) {
+                const int64_t us = copy_psram(pipe, ppa, blocks[i].x, blocks[i].y, blocks[i].w, blocks[i].h);
+                best = us >= 0 && us < best ? us : best;
+            }
+            used += snprintf(json + used, size - (size_t)used, ",\"b%d_psram_%s\":%.2f", b ? 128 : 64, blocks[i].name,
+                             best == INT64_MAX ? -1.0 : best / 1000.0);
         }
         ppa_unregister_client(ppa);
     }

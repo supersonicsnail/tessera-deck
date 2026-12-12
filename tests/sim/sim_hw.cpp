@@ -549,6 +549,9 @@ extern "C" esp_err_t ppa_do_scale_rotate_mirror(ppa_client_handle_t client, cons
     return ESP_OK;
 }
 
+// The PSRAM copy speed test is the board's own (display_bench.c is not built here).
+extern "C" int bsp_display_bench_copy(char *json, size_t size) {return snprintf(json, size, "{}");}
+
 extern "C" esp_err_t lvgl_port_init(const lvgl_port_cfg_t *cfg) {
     if (port_started.exchange(true)) return ESP_ERR_INVALID_STATE;
     port_cfg = *cfg;

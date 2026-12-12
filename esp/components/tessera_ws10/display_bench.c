@@ -307,3 +307,123 @@ done:
     }
     return err;
 }
+
+/* --------------------------------------------------------------------------------------- PSRAM to PSRAM copies */
+
+#include "esp_private/async_memcpy_dma2d.h"
+#include "esp_rom_sys.h"
+
+#define BENCH_MIN(a, b) ((a) < (b) ? (a) : (b))
+
+static bool dma2d_isr(async_memcpy_dma2d_handle_t handle, async_memcpy_dma2d_event_data_t *event, void *arg)
+{
+    (void)handle;
+    (void)event;
+    BaseType_t woken = pdFALSE;
+    xSemaphoreGiveFromISR((SemaphoreHandle_t)arg, &woken);
+    return woken == pdTRUE;
+}
+
+/* What moving pictures around in PSRAM costs, by each engine that can: a whole frame (2 MB, contiguous) by the AXI
+ * GDMA, and a keys-area window (706 x 1120 panel pixels, as a swipe moves) by the GDMA row by row and by the DMA2D. */
+int bsp_display_bench_copy(char *json, size_t size)
+{
+    uint16_t *src = heap_caps_aligned_calloc(128, 1, FRAME_BYTES, MALLOC_CAP_SPIRAM);
+    uint16_t *dst = heap_caps_aligned_calloc(128, 1, FRAME_BYTES, MALLOC_CAP_SPIRAM);
+    SemaphoreHandle_t done = xSemaphoreCreateBinary();
+    int used = snprintf(json, size, "{");
+    if (!src || !dst || !done) {
+        used += snprintf(json + used, size - (size_t)used, "\"error\":\"no memory\"");
+        goto out;
+    }
+    for (int i = 0; i < PANEL_W * PANEL_H; ++i) {
+        src[i] = (uint16_t)(i * 2654435761u >> 16);
+    }
+    esp_cache_msync(src, FRAME_BYTES, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    for (int burst = 32; burst <= 128; burst *= 2) {
+        async_memcpy_config_t config = ASYNC_MEMCPY_DEFAULT_CONFIG();
+        config.backlog = 32;
+        config.dma_burst_size = (size_t)burst;
+        async_memcpy_handle_t dma = NULL;
+        if (esp_async_memcpy_install_gdma_axi(&config, &dma) != ESP_OK) {
+            continue;
+        }
+        int64_t best_full = INT64_MAX, best_rows = INT64_MAX;
+        esp_err_t rows_err = ESP_OK;
+        for (int run = 0; run < RUNS; ++run) {
+            int64_t start = esp_timer_get_time();
+            bool ok = true;
+            for (int part = 0; part < 4 && ok; ++part) {  /* 512 KB a request */
+                ok = esp_async_memcpy(dma, (uint8_t *)dst + part * (FRAME_BYTES / 4), (uint8_t *)src + part * (FRAME_BYTES / 4),
+                                      FRAME_BYTES / 4, dma_isr, done) == ESP_OK &&
+                     xSemaphoreTake(done, pdMS_TO_TICKS(500)) == pdTRUE;
+            }
+            if (ok) {
+                best_full = BENCH_MIN(best_full, esp_timer_get_time() - start);
+            }
+            start = esp_timer_get_time();
+            for (int row = 0; row < 1120 && ok; ++row) {  /* one panel row of the window a request: 1412 bytes */
+                esp_err_t err;
+                while ((err = esp_async_memcpy(dma, dst + (size_t)(132 + row) * PANEL_W + 76, src + (size_t)row * 706,
+                                               706 * 2, row == 1119 ? dma_isr : NULL, done)) == ESP_ERR_INVALID_STATE) {
+                    esp_rom_delay_us(2);  /* queue full: the DMA frees a slot soon */
+                }
+                ok = err == ESP_OK;
+                rows_err = err;
+            }
+            if (ok && xSemaphoreTake(done, pdMS_TO_TICKS(500)) == pdTRUE) {
+                best_rows = BENCH_MIN(best_rows, esp_timer_get_time() - start);
+            }
+        }
+        esp_async_memcpy_uninstall(dma);
+        used += snprintf(json + used, size - (size_t)used, "%s\"gdma%d_full\":%.2f,\"gdma%d_rows\":%.2f,\"gdma%d_rows_err\":\"%s\"",
+                         used > 1 ? "," : "", burst, best_full == INT64_MAX ? -1.0 : best_full / 1000.0, burst,
+                         best_rows == INT64_MAX ? -1.0 : best_rows / 1000.0, burst, esp_err_to_name(rows_err));
+    }
+    for (int burst = 64; burst <= 128; burst *= 2) {
+        const async_memcpy_dma2d_config_t config = {.backlog = 4, .dma_burst_size = (size_t)burst};
+        async_memcpy_dma2d_handle_t dma2d = NULL;
+        esp_err_t err = esp_async_memcpy_install_dma2d(&config, &dma2d);
+        if (err != ESP_OK) {
+            used += snprintf(json + used, size - (size_t)used, ",\"dma2d%d\":\"%s\"", burst, esp_err_to_name(err));
+            continue;
+        }
+        int64_t best = INT64_MAX, best_full = INT64_MAX;
+        for (int run = 0; run < RUNS; ++run) {
+            const async_memcpy_dma2d_trans_desc_t window = {
+                .src_buffer = src, .src_stride = 706, .src_height = 1120,
+                .dst_buffer = dst, .dst_stride = PANEL_W, .dst_height = PANEL_H, .dst_x = 76, .dst_y = 132,
+                .copy_width = 706, .copy_height = 1120, .pixel_format = ESP_COLOR_FOURCC_RGB16,
+            };
+            int64_t start = esp_timer_get_time();
+            err = esp_async_memcpy_dma2d(dma2d, &window, dma2d_isr, done);
+            if (err == ESP_OK && xSemaphoreTake(done, pdMS_TO_TICKS(500)) == pdTRUE) {
+                best = BENCH_MIN(best, esp_timer_get_time() - start);
+            }
+            const async_memcpy_dma2d_trans_desc_t full = {
+                .src_buffer = src, .src_stride = PANEL_W, .src_height = PANEL_H,
+                .dst_buffer = dst, .dst_stride = PANEL_W, .dst_height = PANEL_H,
+                .copy_width = PANEL_W, .copy_height = PANEL_H, .pixel_format = ESP_COLOR_FOURCC_RGB16,
+            };
+            start = esp_timer_get_time();
+            err = esp_async_memcpy_dma2d(dma2d, &full, dma2d_isr, done);
+            if (err == ESP_OK && xSemaphoreTake(done, pdMS_TO_TICKS(500)) == pdTRUE) {
+                best_full = BENCH_MIN(best_full, esp_timer_get_time() - start);
+            }
+        }
+        esp_async_memcpy_uninstall_dma2d(dma2d);
+        used += snprintf(json + used, size - (size_t)used, ",\"dma2d%d_keys\":%.2f,\"dma2d%d_full\":%.2f", burst,
+                         best == INT64_MAX ? -1.0 : best / 1000.0, burst, best_full == INT64_MAX ? -1.0 : best_full / 1000.0);
+    }
+    /* Correct? The last copy's first row, checked by the CPU. */
+    esp_cache_msync(dst, FRAME_BYTES, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+    used += snprintf(json + used, size - (size_t)used, ",\"same\":%s", memcmp(dst, src, PANEL_W * 2) ? "false" : "true");
+out:
+    used += snprintf(json + used, size - (size_t)used, "}");
+    if (done) {
+        vSemaphoreDelete(done);
+    }
+    heap_caps_free(src);
+    heap_caps_free(dst);
+    return used;
+}

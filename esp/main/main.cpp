@@ -16,6 +16,7 @@
 #include <fcntl.h>
 #include "cJSON.h"
 #include "esp_heap_caps.h"
+#include "esp_attr.h"
 #include "esp_app_desc.h"
 #include "esp_timer.h"
 #include "deck_images.h"
@@ -915,7 +916,7 @@ static void usb_console_task(void *)
             host_link_flush();
         }
         if (!overflow && strcmp(line, "FQ_FLUSH") == 0) {  /* speed tests: PPA flush shapes */
-            static char out[1024];
+            EXT_RAM_BSS_ATTR static char out[1024];
             out[0] = '\0';
             if (bsp_display_lock(2000)) {
                 bsp_display_bench_flush(out, sizeof(out));
@@ -923,6 +924,16 @@ static void usb_console_task(void *)
                 bsp_display_unlock();
             }
             link_printf("FQ_FLUSH %s\n", out);
+            host_link_flush();
+        }
+        if (!overflow && strcmp(line, "FQ_COPY") == 0) {  /* speed tests: PSRAM to PSRAM copies */
+            EXT_RAM_BSS_ATTR static char out[1024];
+            out[0] = '\0';
+            if (bsp_display_lock(2000)) {
+                bsp_display_bench_copy(out, sizeof(out));
+                bsp_display_unlock();
+            }
+            link_printf("FQ_COPY %s\n", out);
             host_link_flush();
         }
         if (!overflow && strcmp(line, "FQ_TRACE") == 0) {  /* speed tests: the frames shown since the last FQ_TRACE */
