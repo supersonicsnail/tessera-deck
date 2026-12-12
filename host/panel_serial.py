@@ -57,9 +57,15 @@ def restart_report(previous_boot, info):
     return f'Panel restarted ({reason})', notice
 
 
-def layout_payload(buttons, grid=None):
-    """The AD_CFG layout, with the grid its slot numbers count in."""
-    body = {'grid': key_grid.stamp(grid), 'buttons': buttons} if grid else {'buttons': buttons}
+def layout_payload(buttons, grid=None, page=None, of=None):
+    """The AD_CFG layout, with the grid its slot numbers count in. For a panel that keeps pages ahead (get_info
+    "ahead"): the page's name, and for a page kept ahead the shown page it is beside (`of`); buttons None says there
+    is no page that way."""
+    body = {'none': True} if buttons is None else {'grid': key_grid.stamp(grid), 'buttons': buttons} if grid else {'buttons': buttons}
+    if page is not None and buttons is not None:
+        body['page'] = page
+    if of is not None:
+        body['of'] = of
     return json.dumps(body, ensure_ascii=True, separators=(',', ':'))
 
 
@@ -328,8 +334,21 @@ class PanelSerial:
 
     ack_seconds = 4
 
-    def push_buttons(self, buttons):
-        payload = layout_payload(buttons, self.layout_grid())
+    def keeps_pages_ahead(self):
+        """The panel builds the pages either side of the shown one ahead, so a swipe shows them at once."""
+        return self.info.get('ahead') == 1
+
+    def push_ahead(self, step, buttons, page, of):
+        """The page `step` (-1 or +1) from the shown page `of`, or None: there is none that way. A page too large to
+        send is sent as none: the swipe then waits for the host, as it always did. The panel drops it if it no longer
+        shows `of` (a swipe crossed it on the link)."""
+        payload = layout_payload(buttons, self.layout_grid(), page, of)
+        if len(payload.encode()) > self.layout_max:
+            payload = layout_payload(None, of=of)
+        self.push_payload(payload, step)
+
+    def push_buttons(self, buttons, page=None):
+        payload = layout_payload(buttons, self.layout_grid(), page)
         if len(payload.encode()) > self.layout_max:
             raise ValueError('The button layout is too large')
         try:
@@ -342,11 +361,11 @@ class PanelSerial:
             self.log('The panel did not accept the button layout; sending it once more')
             self.push_payload(payload)  # the layout replaces the old one, so sending it twice is harmless
 
-    def push_payload(self, payload):
+    def push_payload(self, payload, step=0):
         with self.write_lock:
             self.cfg_done.clear()
             self.cfg_reply = ''
-            self.send_line('AD_CFG_BEGIN')
+            self.send_line(f'AD_CFG_BEGIN {step:+d}' if step else 'AD_CFG_BEGIN')
             for i in range(0, len(payload), 380):
                 self.send_line('AD_CFG_DATA ' + payload[i:i+380])
             self.send_line('AD_CFG_END')

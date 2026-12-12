@@ -296,6 +296,161 @@ static void turned_copy(const stripe_t *s, const lv_area_t *a, const uint8_t *sr
     }
 }
 
+/* ---------------------------------------------------------------------------------------------- turned pictures */
+
+#define PICTURES 4
+typedef struct {
+    const uint8_t *data;
+    int32_t w, h, stride;
+    bool flip_y;        /* the order it was made in: each column runs the way the stripes do */
+} picture_t;
+/* Made and forgotten in the LVGL task between frames, read by the drawing threads during one: no lock needed. */
+static picture_t s_pictures[PICTURES];
+
+/* The turned picture `src` points into, and the picture pixel (row, col) LVGL means by it. */
+static const picture_t *picture_at(const void *src, int32_t *row, int32_t *col)
+{
+    const uint8_t *p = (const uint8_t *)src;
+    for (int i = 0; i < PICTURES; ++i) {
+        const picture_t *pic = &s_pictures[i];
+        if (pic->data && p >= pic->data && p < pic->data + (size_t)pic->h * (size_t)pic->stride) {
+            const size_t offset = (size_t)(p - pic->data);
+            *row = (int32_t)(offset / (size_t)pic->stride);
+            *col = (int32_t)(offset % (size_t)pic->stride) / 2;
+            return pic;
+        }
+    }
+    return NULL;
+}
+
+/* Column `col` of a turned picture: its pixels for rows 0..h-1, in the stripes' order. */
+static inline const uint16_t *picture_column(const picture_t *pic, int32_t col)
+{
+    return (const uint16_t *)pic->data + (size_t)col * (size_t)pic->h;
+}
+
+bool turned_picture_make(void *data, int32_t w, int32_t h, int32_t stride)
+{
+    if (!s_turned.can_turn || !data || w <= 0 || h <= 0 || stride < w * 2) {
+        return false;
+    }
+    uint16_t *columns = heap_caps_malloc((size_t)w * (size_t)h * 2, MALLOC_CAP_SPIRAM);
+    if (!columns) {
+        return false;
+    }
+    const bool flip_y = s_turned.flip_y;
+    for (int32_t y = 0; y < h; ++y) {
+        const uint16_t *line = (const uint16_t *)((const uint8_t *)data + (size_t)y * (size_t)stride);
+        uint16_t *to = columns + (flip_y ? h - 1 - y : y);
+        for (int32_t x = 0; x < w; ++x, to += h) {
+            *to = line[x];
+        }
+    }
+    memcpy(data, columns, (size_t)w * (size_t)h * 2);
+    heap_caps_free(columns);
+    bool kept = false;
+    for (int i = 0; i < PICTURES && !kept; ++i) {
+        if (!s_pictures[i].data) {
+            s_pictures[i] = (picture_t){.data = data, .w = w, .h = h, .stride = stride, .flip_y = flip_y};
+            kept = true;
+        }
+    }
+    if (!kept) {  /* all in use: back as it was */
+        uint16_t *lines = heap_caps_malloc((size_t)w * (size_t)h * 2, MALLOC_CAP_SPIRAM);
+        if (lines) {
+            for (int32_t x = 0; x < w; ++x) {
+                const uint16_t *from = (const uint16_t *)data + (size_t)x * (size_t)h;
+                for (int32_t y = 0; y < h; ++y) {
+                    lines[(size_t)y * (size_t)w + (size_t)x] = from[flip_y ? h - 1 - y : y];
+                }
+            }
+            for (int32_t y = h - 1; y >= 0; --y) {
+                memmove((uint8_t *)data + (size_t)y * (size_t)stride, lines + (size_t)y * (size_t)w, (size_t)w * 2);
+            }
+            heap_caps_free(lines);
+        }
+    }
+    return kept;
+}
+
+bool turned_picture_begin(void *data, int32_t w, int32_t h, int32_t stride)
+{
+    if (!s_turned.can_turn || !data || w <= 0 || h <= 0 || stride < w * 2) {
+        return false;
+    }
+    for (int i = 0; i < PICTURES; ++i) {
+        if (!s_pictures[i].data) {
+            s_pictures[i] = (picture_t){.data = data, .w = w, .h = h, .stride = stride, .flip_y = s_turned.flip_y};
+            return true;
+        }
+    }
+    return false;
+}
+
+void turned_picture_put(void *data, const void *band, int32_t band_stride, int32_t y0, int32_t rows)
+{
+    const picture_t *pic = NULL;
+    for (int i = 0; i < PICTURES && !pic; ++i) {
+        pic = s_pictures[i].data == data ? &s_pictures[i] : NULL;
+    }
+    if (!pic || y0 < 0 || rows <= 0 || y0 + rows > pic->h) {
+        return;
+    }
+    /* A column at a time: each takes `rows` pixels in a row, so the picture (in PSRAM) is written in runs. */
+    for (int32_t x = 0; x < pic->w; ++x) {
+        const uint8_t *from = (const uint8_t *)band + (size_t)x * 2;
+        uint16_t *column = (uint16_t *)pic->data + (size_t)x * (size_t)pic->h;
+        if (pic->flip_y) {
+            uint16_t *to = column + (pic->h - 1 - y0);
+            for (int32_t y = 0; y < rows; ++y, from += band_stride) {
+                *to-- = *(const uint16_t *)from;
+            }
+        } else {
+            uint16_t *to = column + y0;
+            for (int32_t y = 0; y < rows; ++y, from += band_stride) {
+                *to++ = *(const uint16_t *)from;
+            }
+        }
+    }
+}
+
+void turned_picture_forget(const void *data)
+{
+    for (int i = 0; i < PICTURES; ++i) {
+        if (s_pictures[i].data == data) {
+            s_pictures[i].data = NULL;
+        }
+    }
+}
+
+/* Part of a turned picture, opaque: a memcpy per column. (row, col) is the picture pixel at a->x1, a->y1. */
+static void turned_picture_copy(const stripe_t *s, const lv_area_t *a, const picture_t *pic, int32_t row, int32_t col)
+{
+    const int32_t n = lv_area_get_height(a);
+    const int32_t next = next_row(s);
+    /* The stripe's lowest address in each column: row a->y1 when its column runs down, else a->y2. */
+    uint16_t *column = row_of(s, a->x1) + col_of(s, s_turned.flip_y ? a->y2 : a->y1);
+    const int32_t from = pic->flip_y ? pic->h - 1 - (row + n - 1) : row;
+    for (int32_t x = a->x1; x <= a->x2; ++x, column += next, ++col) {
+        memcpy(column, picture_column(pic, col) + from, (size_t)n * 2);
+    }
+}
+
+/* The same into an upright buffer (the stripes drawn upright, for the PPA to turn). */
+static void upright_picture_copy(const lv_area_t *a, uint8_t *dest, int32_t dest_stride, const picture_t *pic,
+                                 int32_t row, int32_t col)
+{
+    const int32_t w = lv_area_get_width(a), n = lv_area_get_height(a);
+    for (int32_t x = 0; x < w; ++x) {
+        const uint16_t *from = picture_column(pic, col + x);
+        uint16_t *to = (uint16_t *)dest + x;
+        for (int32_t y = 0; y < n; ++y, to += dest_stride / 2) {
+            const int32_t r = row + y;
+            *to = from[pic->flip_y ? pic->h - 1 - r : r];
+        }
+    }
+}
+
 /* Copies area `a` between the turned stripe and an upright tile (`a`'s width a line). */
 static void tile_in(const stripe_t *s, const lv_area_t *a, uint16_t *tile)
 {
@@ -363,6 +518,30 @@ static void blend(lv_draw_task_t *t, const lv_draw_sw_blend_dsc_t *dsc)
 
     lv_area_t relative = area;
     lv_area_move(&relative, -layer->buf_area.x1, -layer->buf_area.y1);
+
+    if (dsc->src_buf && dsc->src_color_format == LV_COLOR_FORMAT_RGB565) {
+        /* A turned picture (turned_picture_make): only drawn opaque, as a whole, so the mask and opacity are not read. */
+        const uint8_t *src = (const uint8_t *)dsc->src_buf + dsc->src_stride * (uint32_t)(area.y1 - dsc->src_area->y1) +
+                             (size_t)(area.x1 - dsc->src_area->x1) * 2;
+        int32_t row = 0, col = 0;
+        const picture_t *pic = picture_at(src, &row, &col);
+        if (pic) {
+            if (is_turned(layer)) {
+                const stripe_t stripe = {
+                    .base = (uint16_t *)layer->draw_buf->data,
+                    .x0 = layer->buf_area.x1,
+                    .y0 = layer->buf_area.y1,
+                    .w = lv_area_get_width(&layer->buf_area),
+                    .h = lv_area_get_height(&layer->buf_area),
+                };
+                turned_picture_copy(&stripe, &area, pic, row, col);
+            } else {
+                upright_picture_copy(&area, lv_draw_layer_go_to_xy(layer, relative.x1, relative.y1),
+                                     (int32_t)layer->draw_buf->header.stride, pic, row, col);
+            }
+            return;
+        }
+    }
 
     if (!is_turned(layer)) {
         void *dest = lv_draw_layer_go_to_xy(layer, relative.x1, relative.y1);

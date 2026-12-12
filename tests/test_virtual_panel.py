@@ -81,9 +81,13 @@ class Link:
         self.send('{"cmd":"get_info","heartbeat":true}')
         self.json('info')
 
-    def layout(self, buttons, grid=(7, 4)):
-        payload = json.dumps({'grid': list(grid), 'buttons': buttons}, separators=(',', ':'))
-        self.send('AD_CFG_BEGIN')
+    def layout(self, buttons, grid=(7, 4), page=None, step=0, of=None):
+        """A page of keys, or with step -1 or +1 the page kept ahead that way (buttons None: there is none) beside `of`."""
+        body = {'none': True} if buttons is None else dict({'grid': list(grid), 'buttons': buttons}, **({'page': page} if page else {}))
+        if of:
+            body['of'] = of
+        payload = json.dumps(body, separators=(',', ':'))
+        self.send(f'AD_CFG_BEGIN {step:+d}' if step else 'AD_CFG_BEGIN')
         for i in range(0, len(payload), 380):
             self.send('AD_CFG_DATA ' + payload[i:i + 380])
         self.send('AD_CFG_END')
@@ -351,6 +355,97 @@ class Swipes(PanelCase):
         self.assertEqual(self.link.request('AD_PANEL_LOCK 1', 'AD_PANEL_LOCK '), 'AD_PANEL_LOCK OK 1')
         self.panel.swipe(900, 400, 500, 400)
         self.no_nav()
+
+
+def keys(*labels):
+    return [{'id': n + 1, 'label': label, 'icon': 'ok', 'color': '#35D07F'} for n, label in enumerate(labels)]
+
+
+@needs_panel
+class PagesAhead(PanelCase):
+    """The host sends the pages either side ahead; a swipe then slides the next page in under the finger and shows it
+    without waiting for the host, which hears of it afterwards. What lands must be exactly what a full redraw shows."""
+
+    def setUp(self):
+        super().setUp()
+        self.link.heartbeat()
+        self.assertEqual(self.link.info().get('ahead'), 1)
+        self.show('two', keys('Build', 'Run', 'Test'), page_no=2)
+        self.assertEqual(self.link.layout(keys('Alpha', 'Beta'), page='one', step=-1, of='two'), 'AD_CFG_END OK 2')
+        self.assertEqual(self.link.layout(keys('Gamma', 'Delta', 'Omega'), page='three', step=1, of='two'), 'AD_CFG_END OK 3')
+        self.panel.sleep(800)  # built and drawn ahead while nothing happens
+
+    def show(self, page, buttons, page_no):
+        self.assertTrue(self.link.layout(buttons, page=page).startswith('AD_CFG_END OK'))
+        body = {'profile': 'main', 'page': page, 'canBack': False, 'pageNo': page_no, 'pages': 3, 'profileNo': 1, 'profiles': 1}
+        self.assertEqual(self.link.request('AD_CONTEXT ' + json.dumps(body), 'AD_CONTEXT '), 'AD_CONTEXT OK')
+
+    def labels(self):
+        return {item.get('text') for item in self.panel.ui_tree()}
+
+    def test_a_swipe_shows_the_next_page_before_the_host_answers(self):
+        self.panel.swipe(900, 400, 500, 400)
+        self.assertEqual(self.link.json('nav'), {'type': 'nav', 'do': 'page', 'step': 1})
+        self.panel.sleep(500)
+        shown = self.labels()
+        self.assertTrue({'Gamma', 'Delta', 'Omega', 'Three'} <= shown, shown)
+        self.assertFalse({'Build', 'Run'} & shown, shown)
+        # The page left, sent before the host heard of the swipe, does not take the panel back.
+        self.show('two', keys('Build', 'Run', 'Test'), page_no=2)
+        self.panel.sleep(200)  # within the 2 s a late push of the page left is dropped
+        self.assertIn('Gamma', self.labels())
+        on_keys = (132, 76, 1252, 782)  # the keys only: the rail's scaled icons can differ by one colour step between a
+        landed = self.panel.screenshot().crop(on_keys).tobytes()  # partial and a whole redraw, with or without pages ahead
+        self.panel.ctl('draw_path', turned=True)  # the whole screen drawn again
+        self.panel.sleep(300)
+        self.assertEqual(landed, self.panel.screenshot().crop(on_keys).tobytes(), 'the page that slid in differs from the page drawn whole')
+        with self.assertRaises(TimeoutError):
+            self.link.json('deck_event', seconds=0.3)
+        # Pages ahead sent for the page left, crossing the swipe on the link, are dropped: back still goes to 'two'.
+        self.assertEqual(self.link.layout(keys('Wrong'), page='one', step=-1, of='two'), 'AD_CFG_END OK 0')
+        # The host's own push of the new page changes nothing; a key on it reports its own label.
+        self.show('three', keys('Gamma', 'Delta', 'Omega'), page_no=3)
+        self.link.heartbeat()
+        self.panel.tap_text('Delta')
+        self.assertEqual(self.link.json('deck_event')['label'], 'Delta')
+        # Back the other way: the page left was kept, no host needed.
+        self.link.heartbeat()
+        self.panel.swipe(500, 400, 900, 400)
+        self.assertEqual(self.link.json('nav'), {'type': 'nav', 'do': 'page', 'step': -1})
+        self.panel.sleep(500)
+        self.assertTrue({'Build', 'Run', 'Two'} <= self.labels())
+        self.assertAlive()
+
+    def test_a_short_drag_comes_back(self):
+        self.panel.touch((900, 400))
+        for x in range(880, 760, -20):
+            self.panel.sleep(16)
+            self.panel.touch((x, 400))
+        self.panel.sleep(400)  # a pause: no flick
+        self.panel.touch()
+        self.panel.sleep(500)
+        with self.assertRaises(TimeoutError):
+            self.link.json('nav', seconds=0.3)
+        self.assertTrue({'Build', 'Run', 'Two'} <= self.labels())
+        with self.assertRaises(TimeoutError):
+            self.link.json('deck_event', seconds=0.3)
+        self.assertAlive()
+
+    def test_with_nothing_ahead_the_swipe_waits_for_the_host_as_before(self):
+        self.assertEqual(self.link.layout(None, step=1), 'AD_CFG_END OK 0')
+        self.panel.sleep(200)
+        self.panel.swipe(900, 400, 500, 400)
+        self.assertEqual(self.link.json('nav'), {'type': 'nav', 'do': 'page', 'step': 1})
+        self.panel.sleep(300)
+        self.assertIn('Build', self.labels())
+
+    def test_another_page_from_the_host_drops_the_pages_ahead(self):
+        self.show('settings', keys('Wifi'), page_no=3)
+        self.panel.sleep(300)
+        self.panel.swipe(500, 400, 900, 400)
+        self.assertEqual(self.link.json('nav')['step'], -1)
+        self.panel.sleep(300)
+        self.assertIn('Wifi', self.labels())  # not the page kept ahead of 'two'
 
 
 @needs_panel

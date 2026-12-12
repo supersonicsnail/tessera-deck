@@ -53,7 +53,7 @@ from desktop import (bring_to_front, focus_existing_process, foreground_context,
 from config_check import BETA_STEP, _check_display, in_quiet_hours, validate_config  # noqa: F401
 from daemon_display import DisplayMixin
 from daemon_presses import DOUBLE_PRESS_SECONDS, PressMixin  # noqa: F401
-from daemon_ticks import BackgroundMixin
+from daemon_ticks import BackgroundMixin, swipe_pages
 from daemon_wifi import WifiMixin
 from panel_serial import (OFFLINE_LAYOUT_BYTES, SUPPORTED_PROTOCOLS, DeviceRejected, GridChanged,  # noqa: F401
                           PanelSerial, layout_bytes, restart_report, serial)
@@ -357,17 +357,18 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
     def expand_environment(text):
         return expand_environment(text)
 
-    def placement(self):
-        """The page and the pinned keys as the panel grid shows them (docs/GRID.md). The keys are copies whose `id`
-        is the panel slot; `_from` names the stored key: ('page' or 'pinned', its id in its own grid)."""
-        placed = key_grid.place_profile_page(self.config['profiles'][self.profile], self.page, self.grid, deep=False)
+    def placement(self, page=None):
+        """The page (the one shown, or `page` of this profile) and the pinned keys as the panel grid shows them
+        (docs/GRID.md). The keys are copies whose `id` is the panel slot; `_from` names the stored key: ('page' or
+        'pinned', its id in its own grid)."""
+        placed = key_grid.place_profile_page(self.config['profiles'][self.profile], page or self.page, self.grid, deep=False)
         for button in placed.buttons:
             button['_from'] = placed.stored(button['id'])
         return placed
 
-    def effective_buttons(self):
-        """The keys on show, numbered by panel slot."""
-        return self.placement().buttons
+    def effective_buttons(self, page=None):
+        """The keys on show (or on `page`), numbered by panel slot."""
+        return self.placement(page).buttons
 
     def stored_button(self, ref):
         """The key ('page' or 'pinned', stored id) names on the current page, shown or hidden; None if there is none.
@@ -405,14 +406,14 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
         page = key_grid.key_at(item['pages'][self.page], key_grid.grid_of_page(item, self.page), row, col)
         return ('page', page['id'] if page is not None else number)
 
-    def state_key(self, button):
+    def state_key(self, button, page=None):
         """Where a toggle key's state is kept: per page, or per profile for a pinned key; by its stored id."""
         kind, number = button.get('_from') or ('page', button['id'])
-        return (self.profile, '*' if kind == 'pinned' else self.page, number)
+        return (self.profile, '*' if kind == 'pinned' else page or self.page, number)
 
-    def resolved_button(self, button):
+    def resolved_button(self, button, page=None):
         states = button.get('states', [])
-        index = self.button_states.get(self.state_key(button), 0)
+        index = self.button_states.get(self.state_key(button, page), 0)
         if states and button.get('bind'):
             bound = button['bind']  # follows the PC or a timer, not the presses
             index = int(self.live.is_running(bound[14:]) if bound.startswith('timer-running:') else self.pc.flag(bound))
@@ -475,9 +476,10 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                                    self.clock_format() == '12h')
         return {}
 
-    def current_buttons(self):
+    def current_buttons(self, page=None):
+        """What the panel shows for the page on show, or for `page` of this profile (a page sent ahead)."""
         result = []
-        for button in map(self.resolved_button, self.effective_buttons()):
+        for button in (self.resolved_button(b, page) for b in self.effective_buttons(page)):
             # a label that is only an unset $(var:…) must not block the whole page
             label = panel_label(self.substitute(button['label']))
             color = button.get('color', '#35D07F')
@@ -527,18 +529,21 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
             self.note_grid(grid)
         buttons = self.current_buttons()
         payload = json.dumps(buttons, sort_keys=True)
+        ahead = self.panel_keeps_pages_ahead()
         if force or payload != self.last_push:
             if hasattr(self.panel, 'push_assets'):
                 self.panel.push_assets(buttons, self.assets)
             if not self.dimmed:
                 self.panel.send_line('AD_DISPLAY_WAKE')
+            named = {'page': self.page} if ahead else {}  # the panel drops a page a swipe has just left
             try:
-                self.panel.push_buttons(buttons)
+                self.panel.push_buttons(buttons, **named)
             except GridChanged as exc:  # the grid was switched on the panel: place the page again and push it once more
                 self.note_grid(exc.grid)
                 buttons = self.current_buttons()
                 payload = json.dumps(buttons, sort_keys=True)
-                self.panel.push_buttons(buttons)
+                self.panel.push_buttons(buttons, **named)
+                force = True  # the pages kept ahead were placed on the old grid
             self.panel.send_line('AD_CONTEXT ' + json.dumps({'profile': self.profile, 'page': self.page,
                                                              'canBack': bool(self.folder_stack), **self.swipe_position()}))
             self.last_push = payload
@@ -548,6 +553,34 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
             self.pushed_labels = [entry for entry in self.pushed_labels if entry[0] == path][-1:] + [(path, labels)]
             if fresh:  # live values refresh the page every few seconds; that is not news for the log
                 self.log(f'{self.profile} / {self.page}: {len(buttons)} buttons acknowledged')
+        if ahead:
+            self.push_pages_ahead(force)
+
+    def panel_keeps_pages_ahead(self):
+        keeps = getattr(self.panel, 'keeps_pages_ahead', None)
+        return bool(keeps and keeps() is True)
+
+    def push_pages_ahead(self, force=False):
+        """The pages a sideways swipe goes to, sent ahead so the panel shows them under the finger at once
+        (docs/PROTOCOL.md, "Pages kept ahead"). Sent again when the page or the profile changes, or on a full push;
+        live values on them are brought up to date by the push that follows the swipe."""
+        where = (self.profile, self.page, tuple(self.folder_stack), self.grid)
+        if not force and getattr(self, 'ahead_for', None) == where:
+            return
+        self.ahead_for = None
+        pages = swipe_pages(self.config['profiles'][self.profile])
+        place = pages.index(self.page) if not self.folder_stack and self.page in pages else None
+        try:
+            for step in (-1, 1):
+                target = pages[place + step] if place is not None and 0 <= place + step < len(pages) else None
+                buttons = self.current_buttons(target) if target is not None else None
+                if buttons is not None and hasattr(self.panel, 'push_assets'):
+                    self.panel.push_assets(buttons, self.assets)
+                self.panel.push_ahead(step, buttons, target, self.page)
+        except (TimeoutError, ValueError) as exc:  # the swipe then waits for the host, as without pages ahead
+            self.log(f'Could not send the pages either side: {exc}')
+            return
+        self.ahead_for = where
 
     def note_grid(self, grid):
         """The panel shows `grid` now: keep it (also on disk, for when no panel is connected)."""
