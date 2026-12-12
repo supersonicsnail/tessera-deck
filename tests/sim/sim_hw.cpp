@@ -818,3 +818,8 @@ extern "C" esp_err_t bsp_display_bench_memory(char *json, size_t size)
 extern "C" bool bsp_prof_start(void) { return false; }
 extern "C" void bsp_prof_stop(void) {}
 extern "C" int bsp_prof_samples(int, const uint32_t **pcs) { *pcs = nullptr; return 0; }
+extern "C" void bsp_tl_rec(const char *, int) {}
+extern "C" void bsp_tl_val(const char *, uint32_t) {}
+extern "C" bool bsp_tl_start(void) { return false; }
+extern "C" void bsp_tl_stop(void) {}
+extern "C" int bsp_tl_events(const uint32_t **words) { *words = nullptr; return 0; }

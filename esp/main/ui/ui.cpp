@@ -656,6 +656,9 @@ extern "C" __attribute__((weak)) bool bsp_display_picture_begin(lv_draw_buf_t *)
 extern "C" __attribute__((weak)) void bsp_display_picture_put(lv_draw_buf_t *,const lv_draw_buf_t *,int32_t) {}
 /* The board puts a swipe's frames together from the turned pictures itself, instead of LVGL drawing the slide. */
 extern "C" __attribute__((weak)) bool bsp_display_glide(lv_obj_t *,const lv_area_t *,lv_color_t,lv_draw_buf_t *const *,const int32_t *) {return false;}
+/* Full redraws walk the widgets once per tile: the board lets a tile skip the children it cannot touch. */
+extern "C" __attribute__((weak)) void bsp_display_cull_children(lv_obj_t *) {}
+extern "C" __attribute__((weak)) bool bsp_display_show_picture(lv_obj_t *,const lv_area_t *,lv_color_t,lv_draw_buf_t *,int32_t) {return false;}
 struct Ahead {KeyPage *page=nullptr;uint32_t version=UINT32_MAX;int cols=0,rows=0;lv_draw_buf_t *picture=nullptr;};
 Ahead ahead[2];  /* [0] the page before (step -1), [1] the page after (+1) */
 lv_draw_buf_t *shown_picture=nullptr;
@@ -686,7 +689,9 @@ lv_draw_buf_t *picture_of(KeyPage *page) {
 /* Anything drawn again over the keys makes the shown page's picture old, except while a finger is down: a key lit
  * under it goes dark again before a swipe takes the picture. What changes under a still finger marks it itself. */
 void keys_invalidated(lv_event_t *event) {
-    if(drag.on||!keys_area)return;
+    /* Another view drawn where the keys sit is no change to them (hidden, they are never marked: whatever changes them
+       then says so itself, through shown_changed_now). */
+    if(drag.on||!keys_area||view!=ViewKeys)return;
     const auto *area=static_cast<const lv_area_t*>(lv_event_get_param(event));
     lv_area_t keys;lv_obj_get_coords(keys_area,&keys);
     if(!area||area->x2<keys.x1||area->x1>keys.x2||area->y2<keys.y1||area->y1>keys.y2)return;
@@ -1425,6 +1430,18 @@ void sync_stats() {
 
 /* ---- Rail and frame ------------------------------------------------------------------------------ */
 /* The rail: one button per entry the host chose (screens and shortcuts to a page), at most seven. */
+/* Local styles set only when they differ: each set marks the widget for redraw, even with the same value, and a view
+   change then drew the whole rail again for the two buttons that change. */
+void set_bg_opa(lv_obj_t *object,lv_opa_t opa) {
+    lv_style_value_t now;
+    if(lv_obj_get_local_style_prop(object,LV_STYLE_BG_OPA,&now,0)==LV_RESULT_OK&&now.num==opa)return;
+    lv_obj_set_style_bg_opa(object,opa,0);
+}
+void set_text_color(lv_obj_t *object,uint32_t color) {
+    lv_style_value_t now;
+    if(lv_obj_get_local_style_prop(object,LV_STYLE_TEXT_COLOR,&now,0)==LV_RESULT_OK&&lv_color_eq(now.color,lv_color_hex(color)))return;
+    lv_obj_set_style_text_color(object,lv_color_hex(color),0);
+}
 void refresh_rail() {
     if(!rail_items)return;
     const auto context=deck_model_context();
@@ -1433,9 +1450,9 @@ void refresh_rail() {
         if(rail_list[i].kind==4&&view==ViewKeys&&!strcmp(rail_list[i].profile,context.profile)&&!strcmp(rail_list[i].page,context.page))active=i;
     for(int i=0;i<rail_count&&active<0;++i)if(rail_list[i].kind<4&&rail_list[i].kind==view)active=i;
     for(int i=0;i<rail_count;++i) {
-        lv_obj_set_style_bg_opa(rail_btn[i],i==active?LV_OPA_COVER:LV_OPA_TRANSP,0);
-        if(rail_gl[i])lv_obj_set_style_text_color(rail_gl[i],lv_color_hex(i==active?Text:Dim),0);
-        if(lv_obj_t *caption=lv_obj_get_child(rail_btn[i],1))lv_obj_set_style_text_color(caption,lv_color_hex(i==active?Soft:Dim),0);
+        set_bg_opa(rail_btn[i],i==active?LV_OPA_COVER:LV_OPA_TRANSP);
+        if(rail_gl[i])set_text_color(rail_gl[i],i==active?Text:Dim);
+        if(lv_obj_t *caption=lv_obj_get_child(rail_btn[i],1))set_text_color(caption,i==active?Soft:Dim);
     }
     if(rail_marker){lv_obj_set_hidden(rail_marker,active<0);if(active>=0)lv_obj_set_y(rail_marker,RailTop+active*rail_pitch+(rail_button_h-sc(36))/2);}
     update_rail_dot();
@@ -1444,8 +1461,15 @@ void set_view(int next) {
     if(next<0||next>=ViewCount)return;
     confirm_stop();  /* a hold on a confirm key does not outlive the screen it was made on */
     if(next!=view)wait_release_all();  /* nor does any other touch: a hidden key would still get its click */
-    view=next;
+    const int before=view;view=next;
+    /* Hiding or showing the keys marks their area for redraw, which is not a change to the keys: their picture stays. */
+    const bool fresh=shown_picture&&!shown_stale;
     for(int i=0;i<ViewCount;++i)lv_obj_set_hidden(views[i],i!=view);
+    shown_stale=!fresh;
+    /* The keys come back as the picture of the shown page (kept for swipes) when nothing on it changed since: one DMA2D
+       copy in place of drawing every key, so the frame fits a scan. LVGL draws the rest of the screen as usual. */
+    if(view==ViewKeys&&before!=ViewKeys&&!drag.on&&fresh){
+        lv_area_t box;lv_obj_get_coords(keys_area,&box);bsp_display_show_picture(K->area,&box,lv_color_hex(Bg),shown_picture,box.x1);}
     if(view==ViewT3&&!t3_open_id[0]&&(t3_dirty||t3_version!=deck_model_t3_version()))build_t3();
     refresh_rail();
 }
@@ -1915,7 +1939,7 @@ void update(lv_timer_t*) {
             lv_anim_start(&fade);
         }
     }
-    for(int i=0;i<DECK_MAX_BUTTONS;++i)if(K->flash_until[i]&&K->keys[i]&&static_cast<int32_t>(millis()-K->flash_until[i])>=0){stop_key_anims(K->keys[i]);lv_obj_set_style_bg_opa(K->keys[i],LV_OPA_COVER,0);lv_obj_set_style_bg_color(K->keys[i],lv_color_hex(K->base_bg[i]),0);K->flash_until[i]=0;}
+    for(int i=0;i<DECK_MAX_BUTTONS;++i)if(K->flash_until[i]&&K->keys[i]&&static_cast<int32_t>(millis()-K->flash_until[i])>=0){stop_key_anims(K->keys[i]);lv_obj_set_style_bg_opa(K->keys[i],LV_OPA_COVER,0);lv_obj_set_style_bg_color(K->keys[i],lv_color_hex(K->base_bg[i]),0);K->flash_until[i]=0;shown_changed_now();}
     confirm_tick();
     update_link();
     update_lock();
@@ -2046,6 +2070,10 @@ extern "C" void ui_init(void) {
     build_ambient();
     build_keys();build_rail();update_context();build_t3();sync_faders();sync_stats();set_view(ViewKeys);
     for(auto *area:{t3_area,t3_side,mixer_area,stats_area})add_offline_card(area);
+    /* The widgets with many children side by side: each tile of a full redraw skips the ones it cannot touch. */
+    for(auto *parent:{screen,rail,rail_items,keys_area,t3_list,t3_area,mixer_area,stats_area})bsp_display_cull_children(parent);
+    for(auto *view:views)bsp_display_cull_children(view);
+    for(auto &page:key_pages)bsp_display_cull_children(page.area);
     {
         const int pw=sc(520),ph=sc(64);
         lock_pill=box(views[ViewKeys],Pad+(ContentW-pw)/2,Top+HeadH+(H-Top-HeadH-Top-ph)/2,pw,ph,ph/2,Card);

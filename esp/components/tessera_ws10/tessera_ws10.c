@@ -20,6 +20,7 @@
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "frame_pipe.h"
+#include "esp_lvgl_port.h"
 #include "turned_draw.h"
 
 static const char *TAG = "ws10";
@@ -353,6 +354,28 @@ bool bsp_display_headless(void)
     return s_headless;
 }
 
+/* Wakes the LVGL task at each end of scan, so the pacer starts a frame at once. From the interrupt itself an event
+ * group can only be set through the timer task (priority 1, whenever it gets to run): this task does it directly. Only
+ * the event bit, never xTaskAbortDelay: that would also cut short a wait inside a frame (the PPA, the scan). */
+static void scan_wake_task(void *arg)
+{
+    SemaphoreHandle_t wake = arg;
+    for (;;) {
+        if (xSemaphoreTake(wake, portMAX_DELAY) == pdTRUE) {
+            lvgl_port_task_wake(LVGL_PORT_EVENT_USER, NULL);
+        }
+    }
+}
+
+static void scan_wake_start(void)
+{
+    SemaphoreHandle_t wake = xSemaphoreCreateBinary();
+    /* Above LVGL (4) and the console (5), on LVGL's core; it runs for a few microseconds a scan. */
+    if (wake && xTaskCreatePinnedToCore(scan_wake_task, "scan_wake", 2048, wake, 6, NULL, 0) == pdPASS) {
+        frame_pipe_set_scan_wake(wake);
+    }
+}
+
 lv_display_t *bsp_display_start_with_config(const bsp_display_cfg_t *cfg)
 {
     if (lvgl_port_init(&cfg->lvgl_port_cfg) != ESP_OK) {
@@ -385,6 +408,7 @@ lv_display_t *bsp_display_start_with_config(const bsp_display_cfg_t *cfg)
     }
 
     s_touch = touch_start(display);
+    scan_wake_start();
     return display;
 }
 
@@ -433,14 +457,14 @@ void bsp_display_set_turned(bool on)
     lv_obj_invalidate(lv_layer_sys());
 }
 
-bool bsp_display_glide(lv_obj_t *under, const lv_area_t *box, lv_color_t bg, lv_draw_buf_t *const *pictures,
-                       const int32_t *x)
+static bool glide_set(lv_obj_t *under, const lv_area_t *box, lv_color_t bg, lv_draw_buf_t *const *pictures,
+                      const int32_t *x, bool once)
 {
     if (!under || !box || !s_glide_allowed) {
         frame_pipe_set_glide(NULL);
         return false;
     }
-    frame_pipe_glide_t glide = {.under = under, .box = *box, .bg = lv_color_to_u16(bg)};
+    frame_pipe_glide_t glide = {.under = under, .box = *box, .bg = lv_color_to_u16(bg), .once = once};
     for (int i = 0; i < 2; ++i) {
         const lv_draw_buf_t *picture = pictures[i];
         if (!picture) {
@@ -460,6 +484,24 @@ bool bsp_display_glide(lv_obj_t *under, const lv_area_t *box, lv_color_t bg, lv_
     }
     frame_pipe_set_glide(&glide);
     return true;
+}
+
+bool bsp_display_glide(lv_obj_t *under, const lv_area_t *box, lv_color_t bg, lv_draw_buf_t *const *pictures,
+                       const int32_t *x)
+{
+    return glide_set(under, box, bg, pictures, x, false);
+}
+
+bool bsp_display_show_picture(lv_obj_t *under, const lv_area_t *box, lv_color_t bg, lv_draw_buf_t *picture, int32_t x)
+{
+    lv_draw_buf_t *const pictures[2] = {picture, NULL};
+    const int32_t at[2] = {x, 0};
+    return picture && glide_set(under, box, bg, pictures, at, true);
+}
+
+void bsp_display_cull_children(lv_obj_t *parent)
+{
+    frame_pipe_cull_children(parent);
 }
 
 void bsp_display_allow_glide(bool on)
@@ -530,12 +572,12 @@ int bsp_display_trace_json(char *json, size_t size)
     at += (size_t)snprintf(json + at, size - at,
                            "],\"stats\":{\"frames\":%u,\"stripes\":%u,\"scanWaitMs\":%.1f,\"scanTimeouts\":%u,"
                            "\"ppaTimeouts\":%u,\"ppaErrors\":%u,\"missed\":%u,\"fallbacks\":%u,\"syncedPx\":%llu,"
-                           "\"syncedAheadPx\":%llu,\"glideFrames\":%u,\"glidePx\":%llu}}",
+                           "\"syncedAheadPx\":%llu,\"glideFrames\":%u,\"glidePx\":%llu,\"culled\":%u}}",
                            (unsigned)st.frames, (unsigned)st.stripes, st.scan_wait_us / 1000.0, (unsigned)st.scan_timeouts,
                            (unsigned)st.ppa_timeouts, (unsigned)st.ppa_errors, (unsigned)st.scans_missed,
                            (unsigned)st.pace_fallbacks, (unsigned long long)st.synced_px,
                            (unsigned long long)st.synced_ahead_px, (unsigned)st.glide_frames,
-                           (unsigned long long)st.glide_px);
+                           (unsigned long long)st.glide_px, (unsigned)st.culled);
     return n;
 }
 

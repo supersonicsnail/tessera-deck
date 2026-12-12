@@ -6,6 +6,8 @@
 #include "esp_err.h"
 #include "esp_lcd_types.h"
 #include "lvgl.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -25,6 +27,7 @@ typedef struct {
     bool draw_internal;      /* the draw buffers are in internal RAM (false: they fell back to PSRAM) */
     uint32_t glide_frames;   /* frames whose glide box the PPA put together from pictures */
     uint64_t glide_px;       /* pixels it copied for them */
+    uint32_t culled;         /* children a tile skipped (frame_pipe_cull_children) */
 } frame_pipe_stats_t;
 
 /* Creates the LVGL display: panel_w x panel_h as the panel scans, turned by `rotation`, drawn in full-width stripes of
@@ -53,10 +56,19 @@ typedef struct {
     uint16_t bg;        /* RGB565 */
     int n;
     frame_pipe_glide_pic_t pic[2];
+    bool once;          /* for the next frame only (a picture shown in place of a full redraw) */
 } frame_pipe_glide_t;
 void frame_pipe_set_glide(const frame_pipe_glide_t *glide);
 
+/* Lets each tile skip the children of `parent` it cannot touch without LVGL looking up their styles (see frame_pipe.c,
+ * "culling"). For widgets with many children side by side: the keys, the rail, lists. */
+void frame_pipe_cull_children(lv_obj_t *parent);
+
 void frame_pipe_set_tile_cuts(const int16_t *xs, int nx, const int16_t *ys, int ny);
+
+/* A semaphore given at every end of scan, from the interrupt: the board wakes the LVGL task with it, so a frame starts
+ * right after the scan instead of at the task's next poll (up to 2 ms later). */
+void frame_pipe_set_scan_wake(SemaphoreHandle_t wake);
 
 /* Speed test (FQ_FLUSH): a full frame of PPA flushes per tile shape and burst length, ms scaled to the whole frame.
  * Hold the display lock; the back frame buffer is left with garbage, so redraw the whole screen afterwards. */
