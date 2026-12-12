@@ -1610,7 +1610,7 @@ constexpr uint32_t TodoSettleMs=1200;
 uint32_t todo_settle_at=0;bool todo_settling=false;
 char todo_order_ids[DECK_TODO_MAX][9]{};
 bool todo_keep_order() {
-    int kept[DECK_TODO_MAX];
+    int kept[DECK_TODO_MAX]{};
     for(int k=0;k<todo_count;++k){
         int found=-1;
         for(int i=0;i<todo_count&&found<0;++i)if(!strcmp(todo_list[i].id,todo_order_ids[k]))found=i;
