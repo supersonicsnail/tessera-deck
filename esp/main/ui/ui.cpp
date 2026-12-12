@@ -1624,7 +1624,7 @@ void todo_fill_row(int r,const deck_todo_t *item) {
     lv_obj_set_hidden(todo_row[r],!item);
     if(!item)return;
     set_color(todo_ring[r],LV_STYLE_BG_COLOR,item->done?Accent:Card);
-    set_color(todo_ring[r],LV_STYLE_BORDER_COLOR,item->done?Accent:Line);
+    set_color(todo_ring[r],LV_STYLE_BORDER_COLOR,item->waiting?Amber:item->done?Accent:Line);  /* amber: not in Google yet */
     lv_obj_set_hidden(todo_tick[r],!item->done);
     lv_obj_set_hidden(todo_star[r],!item->important);
     const int x=sc(84)+(item->important?sc(40):0);
@@ -1636,6 +1636,12 @@ void todo_fill_row(int r,const deck_todo_t *item) {
     char due[32];const uint32_t color=todo_due_text(item->done?0:item->due,todo_today>0?todo_today:0,due,sizeof(due));
     set_text(todo_due[r],due);set_color(todo_due[r],LV_STYLE_TEXT_COLOR,color);
     set_color(todo_star[r],LV_STYLE_TEXT_COLOR,item->done?Muted:Amber);
+}
+/* An arrow with nothing further that way fades into the row colour (not LVGL's disabled state: the theme greys it
+   lighter). A tap on it still shakes the list. */
+void todo_arrow_look(lv_obj_t *arrow,bool live) {
+    set_color(arrow,LV_STYLE_BG_COLOR,live?RailOn:Card);
+    set_color(lv_obj_get_child(arrow,0),LV_STYLE_TEXT_COLOR,live?Soft:Line);
 }
 void sync_todo() {
     todo_version=deck_model_todo_version();todo_dirty=false;
@@ -1665,12 +1671,12 @@ void sync_todo() {
     else if(waiting&&!linked){snprintf(summary,sizeof(summary),"%d %s saved until the PC is back",waiting,waiting==1?"change":"changes");tone=Amber;}
     set_text(todo_summary,summary);set_color(todo_summary,LV_STYLE_TEXT_COLOR,tone);
     lv_obj_set_hidden(todo_clear,!done);
-    const int clear_x=pages>1?TodoUpX-sc(20)-TodoClearW:Pad+ContentW-TodoClearW;  /* left of the arrows when they show */
+    const int clear_x=pages>1?TodoUpX-sc(36)-TodoClearW:Pad+ContentW-TodoClearW;  /* left of the arrows when they show */
     if(lv_obj_get_x_aligned(todo_clear)!=clear_x)lv_obj_set_x(todo_clear,clear_x);
     lv_obj_set_hidden(todo_up,pages<2);lv_obj_set_hidden(todo_down,pages<2);lv_obj_set_hidden(todo_page_label,pages<2);
     if(pages>1){
         char page[16];snprintf(page,sizeof(page),"%d / %d",todo_page+1,pages);set_text(todo_page_label,page);
-        lv_obj_set_state(todo_up,LV_STATE_DISABLED,todo_page==0);lv_obj_set_state(todo_down,LV_STATE_DISABLED,todo_page==pages-1);
+        todo_arrow_look(todo_up,todo_page>0);todo_arrow_look(todo_down,todo_page<pages-1);
     }
     /* An empty list says why. */
     lv_obj_set_hidden(todo_empty,todo_count>0);
@@ -1704,8 +1710,7 @@ void todo_swipe(lv_event_t *) {
 }
 lv_obj_t *todo_pill(lv_obj_t *parent,int w,int h,const char *icon,const char *text) {
     auto *button=lv_button_create(parent);flat(button,RailOn);lv_obj_set_size(button,w,h);lv_obj_set_style_radius(button,h/2,0);
-    lv_obj_set_style_bg_color(button,lv_color_hex(Line),LV_STATE_PRESSED);lv_obj_set_ext_click_area(button,sc(8));
-    lv_obj_set_style_bg_color(button,lv_color_hex(RailOn),LV_STATE_DISABLED);lv_obj_set_style_opa(button,LV_OPA_40,LV_STATE_DISABLED);
+    lv_obj_set_style_bg_color(button,lv_color_hex(Line),LV_STATE_PRESSED);lv_obj_set_ext_click_area(button,sc(16));  /* about 80 px for a finger */lv_obj_set_style_opa(button,LV_OPA_40,LV_STATE_DISABLED);
     if(text){
         auto *words=label(button,text,0,0,LV_SIZE_CONTENT,fit(&fq_font_dejavu_20),Soft);lv_obj_center(words);lv_obj_set_clickable(words,false);
     }else glyph(button,icon,w/2,h/2,sc(26),Soft);
@@ -1720,7 +1725,7 @@ void build_todo(lv_obj_t *view) {
     todo_summary=label(view,"",Pad+size.x+sc(20),0,ContentW/2,fit(&fq_font_dejavu_20),Muted);
     lv_obj_set_y(todo_summary,title_y+ascent(todo_title)-ascent(todo_summary));  /* on the title's baseline */
     /* Right to left: page down, the page, page up, Clear done. */
-    const int ArrowW=sc(56),PageW=sc(84),ClearW=sc(170);
+    const int ArrowW=sc(64),PageW=sc(84),ClearW=sc(170);
     int x=Pad+ContentW-ArrowW;
     todo_down=todo_pill(view,ArrowW,bh,"lc:e06d",nullptr);lv_obj_set_pos(todo_down,x,by);
     x-=PageW;todo_page_label=label(view,"",x,0,PageW,fit(&fq_font_dejavu_20),Muted);lv_obj_set_style_text_align(todo_page_label,LV_TEXT_ALIGN_CENTER,0);
@@ -1730,7 +1735,8 @@ void build_todo(lv_obj_t *view) {
     lv_obj_add_event_cb(todo_down,[](lv_event_t *){if(!deck_model_locked())todo_turn(1);},LV_EVENT_CLICKED,nullptr);
     todo_clear=todo_pill(view,ClearW,bh,nullptr,"Clear done");lv_obj_set_pos(todo_clear,Pad+ContentW-ClearW,by);  /* left of the arrows when they show */
     lv_obj_add_event_cb(todo_clear,[](lv_event_t *){
-        if(deck_model_locked()||!deck_model_todo_clear_done())return;
+        if(deck_model_locked())return;
+        if(!deck_model_todo_clear_done()){shake(todo_clear,1);return;}  /* too many waiting */
         todo_settling=false;sync_todo();},LV_EVENT_CLICKED,nullptr);
     /* The rows: the whole row is the tick's target. */
     const int AreaH=H-Top-HeadH-Top;

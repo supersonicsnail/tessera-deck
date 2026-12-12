@@ -24,6 +24,7 @@ class FakeGoogle:
     def __init__(self):
         self.tasks = {}
         self.down = False
+        self.reads_fail = False
         self.revoked = False
         self.calls = []
 
@@ -50,6 +51,8 @@ class FakeGoogle:
             return 401, b'{}'
         path = url.split('?')[0].removeprefix(google_tasks.API)
         if method == 'GET' and path == '/lists/%40default/tasks':
+            if self.reads_fail:
+                return 503, b'{}'
             return 200, json.dumps({'items': [task for task in self.tasks.values() if not task.get('hidden')]}).encode()
         if method == 'POST' and path == '/lists/%40default/clear':
             for task in self.tasks.values():
@@ -189,6 +192,44 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.sent()['ack'], 1)
         self.assertNotIn('e', self.sent())
 
+    def test_a_tick_is_acknowledged_only_with_a_list_that_shows_it(self):
+        self.google.add('t1', 'Water the plants')
+        self.sign_in()
+        self.attach()
+        self.service.tick()
+        self.google.reads_fail = True  # the tick reaches Google, the read after it does not
+        self.service.tick({'do': 'done', 'id': todo_service.handle('t1'), 'n': 1})
+        self.assertEqual(self.google.tasks['t1']['status'], 'completed')
+        self.assertEqual(self.sent()['ack'], 0)  # an ack with the old list would undo the tick on the panel
+        self.google.reads_fail = False
+        self.now += todo_service.RETRY_SECONDS
+        self.service.tick()
+        self.assertEqual(self.sent()['ack'], 1)
+        self.assertEqual(self.sent()['items'][0].get('x'), 1)
+
+    def test_ticks_saved_while_the_pc_was_off_take_one_read(self):
+        for i in range(10):
+            self.google.add(f't{i}', f'Task {i}')
+        self.sign_in()
+        self.attach()
+        self.service.tick()
+        reads = sum(call == ('GET', google_tasks.API + '/lists/%40default/tasks') for call in self.google.calls)
+        for i in range(10):
+            self.service.act({'type': 'todo', 'do': 'done', 'id': todo_service.handle(f't{i}'), 'n': i + 1})
+        self.service.tick(self.service.jobs.get_nowait())
+        self.assertEqual(sum(call == ('GET', google_tasks.API + '/lists/%40default/tasks') for call in self.google.calls), reads + 1)
+        self.assertEqual(self.sent()['ack'], 10)
+
+    def test_every_read_sends_the_list_again(self):
+        self.google.add('t1', 'Water the plants')
+        self.sign_in()
+        self.attach()
+        self.service.tick()
+        count = len(self.lines)
+        self.now += todo_service.POLL_SECONDS
+        self.service.tick()
+        self.assertEqual(len(self.lines), count + 1)  # a piece the panel lost is not lost for good
+
     def test_a_withdrawn_sign_in_asks_for_a_new_one(self):
         self.google.add('t1', 'Water the plants')
         self.sign_in()
@@ -238,6 +279,14 @@ class ListTest(unittest.TestCase):
         self.assertEqual([piece['i'] for piece in pieces], list(range(len(lines))))
         self.assertEqual([item for piece in pieces for item in piece['items']], items)
         self.assertTrue(all(piece['ack'] == 7 and piece['n'] == len(lines) for piece in pieces))
+
+    def test_titles_in_any_script_fit_in_bytes(self):
+        tasks = [{'id': str(i), 'title': '買い物リストを確認する🛒' * 10, 'status': 'needsAction'} for i in range(40)]
+        items = todo_service.panel_items(tasks)[0]
+        self.assertTrue(all(len(item['t'].encode('utf-8')) <= todo_service.MAX_TITLE for item in items))
+        lines = todo_service.list_lines(items, 0, '14:32')
+        self.assertTrue(all(len(f'AD_TODO {line}'.encode('utf-8')) < 1100 for line in lines))
+        self.assertEqual(sum(len(json.loads(line)['items']) for line in lines), 40)
 
     def test_titles_and_days(self):
         self.assertEqual(google_tasks.important_title('! Pay  the bill'), ('Pay the bill', True))

@@ -35,7 +35,7 @@ POLL_SECONDS = 30          # Google is read this often while nothing happens on 
 RETRY_SECONDS = 15         # after Google could not be reached
 LOGIN_SECONDS = 600        # a sign-in left open in the browser longer than this has to be started again
 MAX_ITEMS = 40             # DECK_TODO_MAX in esp/main/deck_model.h
-MAX_TITLE = 100            # characters; the panel keeps 127 bytes
+MAX_TITLE = 120            # UTF-8 bytes; the panel keeps 127
 MAX_LINE = 1050            # the panel keeps a line in an 1100-byte buffer
 MAX_PIECES = 16
 
@@ -62,7 +62,7 @@ def panel_items(tasks: list[dict]) -> tuple[list[dict], dict]:
         title, important = google_tasks.important_title(task.get('title', ''))
         if not title:
             continue  # an empty task Google's app makes while typing
-        item = {'id': tag, 't': title[:MAX_TITLE]}
+        item = {'id': tag, 't': title.encode('utf-8')[:MAX_TITLE].decode('utf-8', 'ignore')}
         if task.get('status') != 'completed' and google_tasks.due_day(task):
             item['d'] = google_tasks.due_day(task)
         if important:
@@ -81,7 +81,7 @@ def list_lines(items: list[dict] | None, ack: int, synced: str, problem: str = '
         return [_line({'i': 0, 'n': 1, 'keep': 1, **extra})]
     pieces, current = [], []
     for item in items:
-        if current and len(_line({'i': 15, 'n': 16, **extra, 'items': current + [item]})) > MAX_LINE:
+        if current and len(_line({'i': 15, 'n': 16, **extra, 'items': current + [item]}).encode('utf-8')) > MAX_LINE:
             pieces.append(current)
             current = []
         current.append(item)
@@ -106,6 +106,7 @@ class TodoService:
         self.ops: list[dict] = []             # ticks from the panel not yet at Google
         self.received = 0                     # the highest tick number taken from this panel connection
         self.acked = 0                        # the highest tick number Google has
+        self.read_ack = 0                     # the highest one a list read from Google already shows: what the panel hears
         self.items: list[dict] | None = None  # the last list read from Google
         self.synced = ''                      # HH:MM of that read
         self.poll_at = 0.0
@@ -280,10 +281,17 @@ class TodoService:
         """One step: take a tick, apply what waits, read Google when due, and send the panel what changed."""
         if self.fresh_panel.is_set():
             self.fresh_panel.clear()
-            self.ops, self.received, self.acked, self.sent = [], 0, 0, None
-        if message is not None and message['n'] > self.received:
-            self.received = message['n']
-            self.ops.append(message)
+            self.ops, self.received, self.acked, self.read_ack, self.sent = [], 0, 0, 0, None
+        messages = [message] if message is not None else []
+        while True:  # a panel back from a time without the PC sends all its ticks at once: one read for the lot
+            try:
+                messages.append(self.jobs.get_nowait())
+            except queue.Empty:
+                break
+        for message in messages:
+            if message['n'] > self.received:
+                self.received = message['n']
+                self.ops.append(message)
         stamp = self._stamp()
         if stamp != self.seen_file:  # signed in or out, or another client, from the editor
             self.seen_file = stamp
@@ -346,6 +354,7 @@ class TodoService:
     def _read(self) -> None:
         self.poll_at = self.clock() + POLL_SECONDS
         try:
+            acked = self.acked
             tasks = self.tasks.tasks()
         except google_tasks.GoogleAuthError as error:
             self._auth_lost(error)
@@ -355,6 +364,8 @@ class TodoService:
             self.poll_at = self.clock() + RETRY_SECONDS
             return
         self.items, self.ids = panel_items(tasks)
+        self.read_ack = acked  # until now the panel keeps showing its ticks itself: an older list must not undo them
+        self.sent = None       # and the whole list goes again, in case a piece of the last one was lost
         self.synced = time.strftime('%H:%M')
         self.state.update(problem='', auth=False, synced=self.synced,
                           items=[{key: item[key] for key in ('t', 'd', 's', 'x') if key in item} for item in self.items])
@@ -366,11 +377,11 @@ class TodoService:
         problem, auth = self.state['problem'], self.state['auth']
         # Without a list from Google (signed out, unreachable) the panel keeps its own copy and only hears why.
         items = self.items if not auth else None
-        shown = (json.dumps(items), self.acked, problem, auth)
+        shown = (json.dumps(items), self.read_ack, problem, auth)
         if shown == self.sent:
             return
         try:
-            for line in list_lines(items, self.acked, self.synced, problem, auth):
+            for line in list_lines(items, self.read_ack, self.synced, problem, auth):
                 send(f'AD_TODO {line}')
         except OSError:
             return  # the reader loop sees the broken link and reconnects
