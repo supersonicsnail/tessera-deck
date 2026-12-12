@@ -256,7 +256,7 @@ static lv_display_t *headless_start(const bsp_display_cfg_t *cfg)
 {
     const uint32_t lines = cfg->buffer_size / BSP_SCREEN_W ? cfg->buffer_size / BSP_SCREEN_W : 40;
     const size_t bytes = (size_t)BSP_SCREEN_W * lines * 2;
-    void *buffer = heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    void *buffer = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!buffer) {
         ESP_LOGE(TAG, "No memory for the headless display");
         return NULL;
