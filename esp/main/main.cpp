@@ -16,6 +16,7 @@
 #include <fcntl.h>
 #include "cJSON.h"
 #include "esp_heap_caps.h"
+#include "esp_attr.h"
 #include "esp_app_desc.h"
 #include "esp_timer.h"
 #include "deck_images.h"
@@ -872,6 +873,79 @@ static void usb_console_task(void *)
         if (!overflow && strcmp(line, "FQ_BENCH") == 0) {  /* speed test for the road to 60 fps, never sent by the host */
             const std::string report = frame_bench_run();
             link_printf("FQ_BENCH %s\n", report.c_str());
+            host_link_flush();
+        }
+        if (!overflow && strncmp(line, "FQ_SWIPE ", 9) == 0) {  /* speed tests: a finger played back (bsp_touch_inject) */
+            int x0, y0, x1, y1, move_ms, hold_ms = 0;
+            const int got = sscanf(line + 9, "%d %d %d %d %d %d", &x0, &y0, &x1, &y1, &move_ms, &hold_ms);
+            const bool ok = got >= 5 && move_ms >= 0 && hold_ms >= 0 &&
+                            bsp_touch_inject(x0, y0, x1, y1, static_cast<uint32_t>(move_ms), static_cast<uint32_t>(hold_ms));
+            link_printf("FQ_SWIPE %s\n", ok ? "OK" : "INVALID");
+            host_link_flush();
+        }
+        if (!overflow && strncmp(line, "FQ_REDRAW", 9) == 0) {  /* speed tests: FQ_REDRAW [runs] [dry] */
+            int runs = 10;
+            sscanf(line + 9, "%d", &runs);
+            const std::string report = frame_bench_redraw(runs, strstr(line, "dry") != nullptr);
+            link_printf("FQ_REDRAW %s\n", report.c_str());
+            host_link_flush();
+        }
+        if (!overflow && strncmp(line, "FQ_PROF ", 8) == 0) {  /* speed tests: FQ_PROF start | stop | dump */
+            const char *what = line + 8;
+            if (!strcmp(what, "start")) {
+                link_printf("FQ_PROF %s\n", bsp_prof_start() ? "OK" : "NONE");
+            } else if (!strcmp(what, "stop")) {
+                bsp_prof_stop();
+                link_printf("FQ_PROF OK\n");
+            } else if (!strcmp(what, "dump")) {
+                for (int core = 0; core < 2; ++core) {
+                    const uint32_t *pcs = nullptr;
+                    const int n = bsp_prof_samples(core, &pcs);
+                    for (int at = 0; at < n; at += 256) {
+                        char chunk[256 * 9 + 32];
+                        int len = snprintf(chunk, sizeof(chunk), "FQ_PROF c%d", core);
+                        for (int i = at; i < n && i < at + 256; ++i) len += snprintf(chunk + len, sizeof(chunk) - len, " %08x", (unsigned)pcs[i]);
+                        link_printf("%s\n", chunk);
+                        host_link_flush();
+                    }
+                }
+                link_printf("FQ_PROF END\n");
+            } else {
+                link_printf("FQ_PROF INVALID\n");
+            }
+            host_link_flush();
+        }
+        if (!overflow && strcmp(line, "FQ_FLUSH") == 0) {  /* speed tests: PPA flush shapes */
+            EXT_RAM_BSS_ATTR static char out[1024];
+            out[0] = '\0';
+            if (bsp_display_lock(2000)) {
+                bsp_display_bench_flush(out, sizeof(out));
+                lv_obj_invalidate(lv_screen_active());
+                bsp_display_unlock();
+            }
+            link_printf("FQ_FLUSH %s\n", out);
+            host_link_flush();
+        }
+        if (!overflow && strcmp(line, "FQ_COPY") == 0) {  /* speed tests: PSRAM to PSRAM copies */
+            EXT_RAM_BSS_ATTR static char out[1024];
+            out[0] = '\0';
+            if (bsp_display_lock(2000)) {
+                bsp_display_bench_copy(out, sizeof(out));
+                bsp_display_unlock();
+            }
+            link_printf("FQ_COPY %s\n", out);
+            host_link_flush();
+        }
+        if (!overflow && strcmp(line, "FQ_TRACE") == 0) {  /* speed tests: the frames shown since the last FQ_TRACE */
+            constexpr size_t kTraceJson = 256 * 40;
+            char *json = static_cast<char *>(heap_caps_malloc(kTraceJson, MALLOC_CAP_SPIRAM));
+            if (json) {
+                bsp_display_trace_json(json, kTraceJson);
+                link_printf("FQ_TRACE %s\n", json);
+                heap_caps_free(json);
+            } else {
+                link_printf("FQ_TRACE []\n");
+            }
             host_link_flush();
         }
         if (!overflow && strcmp(line, "FQ_UI_STATUS") == 0) {

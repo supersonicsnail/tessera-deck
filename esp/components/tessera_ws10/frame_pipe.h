@@ -36,6 +36,28 @@ frame_pipe_stats_t frame_pipe_stats(void);
  * drawing alone. Turn it off and redraw the whole screen afterwards: the glass kept the last real frame. */
 void frame_pipe_set_dry_run(bool on);
 
+/* Where the screen may be cut into tiles (direct mode): sorted landscape x and y positions a tile may start at. A
+ * layout's own lines (key columns and rows) keep each widget in one tile. */
+void frame_pipe_set_tile_cuts(const int16_t *xs, int nx, const int16_t *ys, int ny);
+
+/* Speed test (FQ_FLUSH): a full frame of PPA flushes per tile shape and burst length, ms scaled to the whole frame.
+ * Hold the display lock; the back frame buffer is left with garbage, so redraw the whole screen afterwards. */
+int frame_pipe_bench_flush(char *json, size_t size);
+
+/* One frame as the trace (FQ_TRACE) keeps it: when it started (the pacer acting on an end of scan, µs clock, low 32
+ * bits), how long until its last stripe was in the back buffer, the ends of scan from the one it was drawn for to the one
+ * that put it on the glass (1: in time for the next scan, a locked frame rate; 0: not shown yet), and pixels drawn. */
+typedef struct {
+    uint32_t start_us;
+    uint32_t took_us;
+    uint32_t paced_scan;   /* the end of scan the frame was drawn for */
+    uint32_t shown_scan;   /* the end of scan after which it was on the glass (0: not yet) */
+    uint32_t px;
+} frame_pipe_trace_t;
+
+/* The frames finished since the last call (the oldest first; at most `max`, the newest kept when more). */
+int frame_pipe_trace_take(frame_pipe_trace_t *out, int max);
+
 #ifdef __cplusplus
 }
 #endif

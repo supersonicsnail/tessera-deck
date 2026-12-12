@@ -5,3 +5,5 @@
 
 // Takes a few seconds, switches screens while it runs and ends on the keys screen. Returns one JSON object.
 std::string frame_bench_run();
+// FQ_REDRAW: the screen on the glass redrawn whole `runs` times (dry: drawing only), as {"ms":median,...}.
+std::string frame_bench_redraw(int runs, bool dry);

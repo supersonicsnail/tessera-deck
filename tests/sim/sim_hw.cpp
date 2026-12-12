@@ -482,6 +482,11 @@ extern "C" esp_err_t ppa_register_client(const ppa_client_config_t *config, ppa_
     return ESP_OK;
 }
 
+extern "C" esp_err_t ppa_unregister_client(ppa_client_handle_t client) {
+    delete client;
+    return ESP_OK;
+}
+
 extern "C" esp_err_t ppa_client_register_event_callbacks(ppa_client_handle_t client, const ppa_event_callbacks_t *cbs) {
     if (!client || !cbs) return ESP_ERR_INVALID_ARG;
     client->callbacks = *cbs;
@@ -543,6 +548,9 @@ extern "C" esp_err_t ppa_do_scale_rotate_mirror(ppa_client_handle_t client, cons
     if (client->callbacks.on_trans_done) client->callbacks.on_trans_done(client, nullptr, op->user_data);
     return ESP_OK;
 }
+
+// The PSRAM copy speed test is the board's own (display_bench.c is not built here).
+extern "C" int bsp_display_bench_copy(char *json, size_t size) {return snprintf(json, size, "{}");}
 
 extern "C" esp_err_t lvgl_port_init(const lvgl_port_cfg_t *cfg) {
     if (port_started.exchange(true)) return ESP_ERR_INVALID_STATE;
@@ -754,3 +762,8 @@ extern "C" esp_err_t bsp_display_bench_memory(char *json, size_t size)
     snprintf(json, size, "{\"hardware\":false}");
     return ESP_ERR_NOT_SUPPORTED;
 }
+
+// FQ_PROF samples the board's program counters; the virtual panel has callgrind for that (tools/vp_perf.py).
+extern "C" bool bsp_prof_start(void) { return false; }
+extern "C" void bsp_prof_stop(void) {}
+extern "C" int bsp_prof_samples(int, const uint32_t **pcs) { *pcs = nullptr; return 0; }
