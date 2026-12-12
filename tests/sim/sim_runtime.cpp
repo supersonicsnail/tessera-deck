@@ -8,7 +8,7 @@
 // watchdog is real: a task that stops calling esp_task_wdt_reset() for CONFIG_ESP_TASK_WDT_TIMEOUT_S restarts the
 // panel, as CONFIG_ESP_TASK_WDT_PANIC does on the board.
 //
-// Storage. NVS, the SPIFFS partition ("/store", remapped by wrapping fopen and friends) and both OTA slots are files in
+// Storage. NVS, the storage partition (LittleFS) ("/store", remapped by wrapping fopen and friends) and both OTA slots are files in
 // SIM_DIR, so they survive a restart. The OTA slots get the bootloader's rollback rules and a real check of the ESP
 // image format (magic, chip id, chip revision, checksum, appended SHA-256), so a real tessera.bin installs and a
 // broken one is refused, as esp_ota_end() does on the chip.
@@ -49,7 +49,7 @@
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_random.h"
-#include "esp_spiffs.h"
+#include "esp_littlefs.h"
 #include "esp_system.h"
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
@@ -715,7 +715,7 @@ extern "C" esp_err_t nvs_set_blob(nvs_handle_t handle, const char *key, const vo
 }
 extern "C" esp_err_t nvs_commit(nvs_handle_t) { return ESP_OK; }
 
-// --------------------------------------------------------------------------- the SPIFFS partition, mounted at /store
+// --------------------------------------------------------------------------- the storage partition (LittleFS), mounted at /store
 namespace {
 std::string store_base;  // "" until mounted
 size_t store_max_files = 4;
@@ -726,23 +726,21 @@ bool is_store_path(const char *path) { return path && !strncmp(path, "/store", 6
 std::string remap(const char *path) { return is_store_path(path) ? store_dir() + (path + 6) : std::string(path ? path : ""); }
 }  // namespace
 
-extern "C" esp_err_t esp_vfs_spiffs_register(const esp_vfs_spiffs_conf_t *conf) {
+extern "C" esp_err_t esp_vfs_littlefs_register(const esp_vfs_littlefs_conf_t *conf) {
     const std::string marker = store_dir() + "/.formatted";
     mkdir(store_dir().c_str(), 0755);
-    const bool formatted = access(marker.c_str(), F_OK) == 0 && !sim_fault("spiffs_mount_fail");
+    const bool formatted = access(marker.c_str(), F_OK) == 0 && !sim_fault("store_mount_fail");
     if (!formatted) {
-        if (!conf->format_if_mount_failed) { sim_trace("spiffs_mount", "\"ok\":false"); return ESP_FAIL; }
-        // Formatting the 4 MB partition takes tens of seconds on the chip; SIM_FORMAT_MS models it (default 20 s).
+        if (!conf->format_if_mount_failed) { sim_trace("store_mount", "\"ok\":false"); return ESP_FAIL; }
+        // Formatting the partition with LittleFS takes well under a second on the chip; SIM_FORMAT_MS models it.
         const char *format_ms = getenv("SIM_FORMAT_MS");
-        sim_trace("spiffs_format", "\"ms\":%s", format_ms ? format_ms : "20000");
-        sim_sleep_us(static_cast<int64_t>(format_ms ? atol(format_ms) : 20000) * 1000);
+        sim_trace("store_format", "\"ms\":%s", format_ms ? format_ms : "500");
+        sim_sleep_us(static_cast<int64_t>(format_ms ? atol(format_ms) : 500) * 1000);
         FILE *mark = fopen(marker.c_str(), "w");
         if (mark) fclose(mark);
     }
     store_base = conf->base_path;
-    store_max_files = conf->max_files;
-    sim_trace("spiffs_mount", "\"ok\":true,\"base\":\"%s\",\"label\":\"%s\",\"max_files\":%zu", conf->base_path,
-              conf->partition_label, conf->max_files);
+    sim_trace("store_mount", "\"ok\":true,\"base\":\"%s\",\"label\":\"%s\"", conf->base_path, conf->partition_label);
     return ESP_OK;
 }
 
