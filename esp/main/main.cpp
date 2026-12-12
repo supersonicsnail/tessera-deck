@@ -72,11 +72,11 @@ static int usb_read(uint8_t *buffer, size_t size)
     return uart_read_bytes(HOST_UART, buffer, static_cast<uint32_t>(ready ? std::min(ready, size) : 1), pdMS_TO_TICKS(5));  /* short: a key press waits for this read before it is sent */
 }
 
-/* The console's output when USB is its destination: as before, through stdout's UART driver. */
+/* The console's output when USB is its destination: straight to the UART driver's 8 KB TX ring buffer in one call
+ * (fwrite through uart_vfs sends one byte per uart_write_bytes call and locks per byte, stalling for several ms). */
 static void usb_write(const char *data, size_t len)
 {
-    fwrite(data, 1, len, stdout);
-    fflush(stdout);
+    uart_write_bytes(HOST_UART, data, len);
 }
 
 /* Backlight level restored by AD_DISPLAY_WAKE; set by the host with AD_BRIGHTNESS
@@ -1355,12 +1355,10 @@ extern "C" void app_main(void)
         ESP_LOGW(TAG, "Backlight not set: %s", esp_err_to_name(err));  /* the panel still runs dark */
 
     ESP_LOGI(TAG, "Tessera UI running");
-    /* Above LVGL's task (4) and its drawing threads (CONFIG_LV_DRAW_THREAD_PRIO, 3), on the same core: a key press is
-     * recorded by the LVGL task, which then draws the pressed key at once. At priority 1 the deck_event waited for that
-     * whole frame to be drawn before it could go to the PC. The console mostly sleeps in its 5 ms UART reads, so it
-     * takes little from the drawing. */
+    /* Above LVGL's drawing threads (CONFIG_LV_DRAW_THREAD_PRIO, 3), on Core 1 so USB replies and heartbeats never
+     * preempt LVGL's pacer or frame loop on Core 0, while key presses still reach the PC at once. */
     constexpr UBaseType_t CONSOLE_TASK_PRIORITY = 5;
-    if (xTaskCreatePinnedToCore(usb_console_task, "ad_usb_console", 24576, nullptr, CONSOLE_TASK_PRIORITY, nullptr, 0) != pdPASS)
+    if (xTaskCreatePinnedToCore(usb_console_task, "ad_usb_console", 24576, nullptr, CONSOLE_TASK_PRIORITY, nullptr, 1) != pdPASS)
         ESP_LOGW(TAG, "USB console unavailable");
 
     while (true) {

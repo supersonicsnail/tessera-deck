@@ -300,6 +300,15 @@ static IRAM_ATTR bool on_glide_copied(async_memcpy_dma2d_handle_t mcp, async_mem
     return woken == pdTRUE;
 }
 
+static IRAM_ATTR bool on_stripe_dma2d_done(async_memcpy_dma2d_handle_t mcp, async_memcpy_dma2d_event_data_t *event, void *arg)
+{
+    (void)mcp;
+    (void)event;
+    BaseType_t woken = pdFALSE;
+    xSemaphoreGiveFromISR(((pipe_t *)arg)->stripe_done, &woken);
+    return woken == pdTRUE;
+}
+
 /* One DMA2D copy into the back buffer at panel (x, y): rows `row`.. of `src` (pixels `stride` a row, `height` rows),
  * whole rows of it. Not waited for: end_frame does, before the swap. */
 static void glide_copy(pipe_t *pipe, const void *src, int32_t stride, int32_t height, int32_t row, int32_t rows,
@@ -793,9 +802,45 @@ static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
     lv_area_t target = *area;
     lv_display_rotate_area(display, &target);
     const bool last = lv_display_flush_is_last(display);
-    /* Drawn turned (turned_draw.c): the stripe is already h wide and w tall, a flat copy. Else the PPA turns it. */
+    /* Drawn turned (turned_draw.c): the stripe is already h wide and w tall, a flat 2D copy. Prefer DMA2D (faster than
+     * PPA SRM at 250 MHz PSRAM); fall back to PPA when DMA2D is absent or the stripe is not turned. */
     const bool turned = turned_draw_on();
     const uint32_t in_w = (uint32_t)(turned ? h : w), in_h = (uint32_t)(turned ? w : h);
+    pipe->stats.flushed_px += (uint64_t)w * (uint64_t)h;
+    ++pipe->stats.stripes;
+    if (turned && pipe->dma2d) {
+        const async_memcpy_dma2d_trans_desc_t copy = {
+            .src_buffer = pixels, .src_stride = in_w, .src_height = in_h,
+            .dst_buffer = pipe->fb[pipe->back], .dst_stride = (uint32_t)pipe->fb_w, .dst_height = (uint32_t)pipe->fb_h,
+            .dst_x = (uint32_t)target.x1, .dst_y = (uint32_t)target.y1,
+            .copy_width = in_w, .copy_height = in_h,
+            .pixel_format = ESP_COLOR_FOURCC_RGB16,
+        };
+        if (pipe->glide_pending >= DMA2D_BACKLOG - 1) {
+            glide_wait(pipe, 1);
+        }
+        bsp_tl_rec("dma2d_flush", 1);
+        esp_err_t err;
+        while ((err = esp_async_memcpy_dma2d(pipe->dma2d, &copy, on_stripe_dma2d_done, pipe)) == ESP_ERR_INVALID_STATE &&
+               pipe->glide_pending > 0) {
+            glide_wait(pipe, 1);
+        }
+        bsp_tl_rec("dma2d_flush", 0);
+        if (err == ESP_OK) {
+            if (last) {
+                if (xSemaphoreTake(pipe->stripe_done, pdMS_TO_TICKS(PPA_TIMEOUT_MS)) != pdTRUE) {
+                    ++pipe->stats.ppa_timeouts;
+                }
+                end_frame(pipe);
+                lv_display_flush_ready(display);
+            }
+            bsp_tl_rec("pipe_flush", 0);
+            return;
+        }
+        ESP_LOGW(TAG, "dma2d stripe %dx%d at %d,%d failed: %s", (int)w, (int)h, (int)area->x1, (int)area->y1,
+                 esp_err_to_name(err));
+        ++pipe->stats.ppa_errors;
+    }
     const ppa_srm_oper_config_t op = {
         .in = {
             .buffer = pixels,
@@ -822,8 +867,6 @@ static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
         .mode = last ? PPA_TRANS_MODE_BLOCKING : PPA_TRANS_MODE_NON_BLOCKING,
         .user_data = last ? NULL : pipe,
     };
-    pipe->stats.flushed_px += (uint64_t)w * (uint64_t)h;
-    ++pipe->stats.stripes;
     bsp_tl_rec("ppa_srm", 1);
     const esp_err_t err = ppa_do_scale_rotate_mirror(pipe->ppa, &op);
     bsp_tl_rec("ppa_srm", 0);
@@ -1159,6 +1202,32 @@ static int64_t copy_psram(pipe_t *pipe, ppa_client_handle_t ppa, int32_t x, int3
     return esp_timer_get_time() - start;
 }
 
+/* One full frame of flushes via DMA2D from internal draw buffer into PSRAM back buffer. */
+static int64_t flush_frame_dma2d(pipe_t *pipe, int32_t w, int32_t h)
+{
+    if (!pipe->dma2d) {
+        return -1;
+    }
+    const void *src = pipe->display->buf_1->data;
+    const int64_t start = esp_timer_get_time();
+    for (int32_t y0 = 0; y0 + h <= pipe->fb_w; y0 += h) {
+        for (int32_t x0 = 0; x0 + w <= pipe->fb_h; x0 += w) {
+            const async_memcpy_dma2d_trans_desc_t copy = {
+                .src_buffer = src, .src_stride = (uint32_t)h, .src_height = (uint32_t)w,
+                .dst_buffer = pipe->fb[pipe->back], .dst_stride = (uint32_t)pipe->fb_w, .dst_height = (uint32_t)pipe->fb_h,
+                .dst_x = (uint32_t)y0, .dst_y = (uint32_t)x0,
+                .copy_width = (uint32_t)h, .copy_height = (uint32_t)w,
+                .pixel_format = ESP_COLOR_FOURCC_RGB16,
+            };
+            if (esp_async_memcpy_dma2d(pipe->dma2d, &copy, on_stripe_dma2d_done, pipe) != ESP_OK ||
+                xSemaphoreTake(pipe->stripe_done, pdMS_TO_TICKS(PPA_TIMEOUT_MS)) != pdTRUE) {
+                return -1;
+            }
+        }
+    }
+    return esp_timer_get_time() - start;
+}
+
 int frame_pipe_bench_flush(char *json, size_t size)
 {
     pipe_t *pipe = &s_pipe;
@@ -1169,6 +1238,20 @@ int frame_pipe_bench_flush(char *json, size_t size)
         {1280, 32}, {640, 64}, {160, 256}, {157, 177}, {128, 320}, {80, 512}, {51, 800},
     };
     int used = snprintf(json, size, "{");
+    for (size_t i = 0; i < sizeof(shapes) / sizeof(shapes[0]); ++i) {
+        if ((uint32_t)(shapes[i].w * shapes[i].h) > pipe->buffer_px) {
+            continue;
+        }
+        int64_t best = INT64_MAX;
+        for (int run = 0; run < 3; ++run) {
+            const int64_t us = flush_frame_dma2d(pipe, shapes[i].w, shapes[i].h);
+            best = us >= 0 && us < best ? us : best;
+        }
+        const int32_t full = (pipe->fb_w / shapes[i].h) * shapes[i].h * (pipe->fb_h / shapes[i].w) * shapes[i].w;
+        used += snprintf(json + used, size - (size_t)used, "%s\"d2d_%dx%d\":%.2f", used > 1 ? "," : "",
+                         (int)shapes[i].w, (int)shapes[i].h,
+                         best == INT64_MAX ? -1.0 : best / 1000.0 * (pipe->fb_w * pipe->fb_h) / (double)full);
+    }
     for (int b = 0; b < 2; ++b) {
         const ppa_client_config_t config = {
             .oper_type = PPA_OPERATION_SRM,
