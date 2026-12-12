@@ -578,6 +578,7 @@ static void usb_console_task(void *)
     size_t cfg_len = 0;
     bool cfg_active = false;
     bool cfg_too_big = false;
+    int cfg_step = 0;  /* -1 or +1: the push is a page kept ahead, not the one to show */
     /* A binary piece (docs/WIFI.md, binary transfer): "AD_IMG_BIN <offset> <length>" or "AD_OTA_BIN …", then exactly
      * <length> raw bytes from the same source. They are collected here between reads, so the loop never blocks. */
     static uint8_t *bin_buf = static_cast<uint8_t *>(heap_caps_malloc(BIN_PIECE_MAX, MALLOC_CAP_SPIRAM));
@@ -786,10 +787,12 @@ static void usb_console_task(void *)
                 cJSON_AddNumberToObject(reply,"layoutMax",LAYOUT_MAX);cJSON_AddNumberToObject(reply,"imgSize",72);
                 cJSON_AddNumberToObject(reply,"railMax",DECK_RAIL_MAX);cJSON_AddNumberToObject(reply,"fadersMax",DECK_FADERS_MAX);
                 cJSON_AddNumberToObject(reply,"t3Max",DECK_T3_MAX);
+                cJSON_AddNumberToObject(reply,"ahead",1);  /* takes the pages either side ahead (AD_CFG_BEGIN -1/+1): swipes follow the finger */
                 link_add_info(reply);  /* protocol 6: wifi, link, devices, linkPort (docs/WIFI.md) */  /* the T3 screen; the host sends AD_T3 only to a panel that has it */
                 cJSON_AddNumberToObject(reply,"layoutSaved",static_cast<double>(s_layout_saved_unix));
                 cJSON_AddNumberToObject(reply,"draws",s_draws.exchange(0));
                 cJSON_AddNumberToObject(reply,"drawMaxMs",s_draw_max_us.exchange(0)/1000.0);
+                if(bsp_display_headless())cJSON_AddNumberToObject(reply,"screen",0);  /* no screen answered at start */
                 app_confirm();  /* the host can talk to this firmware: keep it */
                 char *text=cJSON_PrintUnformatted(reply);
                 if(text){link_printf("%s\n",text);cJSON_free(text);}cJSON_Delete(reply);host_link_flush();
@@ -858,7 +861,10 @@ static void usb_console_task(void *)
             }
             heap_caps_free(labels);
         }
-        if (!overflow && strcmp(line, "AD_CFG_BEGIN") == 0) {
+        if (!overflow && (strcmp(line, "AD_CFG_BEGIN") == 0 || strcmp(line, "AD_CFG_BEGIN -1") == 0 ||
+                          strcmp(line, "AD_CFG_BEGIN +1") == 0)) {
+            /* With -1 or +1: the page before or after the one shown, kept for a swipe (deck_model_set_neighbour). */
+            cfg_step = line[12] == ' ' ? (line[13] == '-' ? -1 : 1) : 0;
             cfg_active = true;
             cfg_too_big = false;
             cfg_len = 0;
@@ -884,7 +890,36 @@ static void usb_console_task(void *)
             int count = 0;
             if (cfg_active && cfg_buf)
                 parsed = deck_model_layout_from_json(cfg_buf, &grid, buttons, DECK_MAX_BUTTONS, &count, nullptr);
-            if (parsed == DECK_LAYOUT_OTHER_GRID) {
+            /* The page's name (the host adds it from protocol "ahead" on): for a page kept ahead, and to drop a push of
+             * the page a swipe just left, which can cross the swipe on the link. "none": no page that way. */
+            char page[DECK_CONTEXT_TEXT_MAX + 1] = "", of[DECK_CONTEXT_TEXT_MAX + 1] = "";
+            bool none = false;
+            if (cfg_active && cfg_buf) {
+                if (cJSON *root = cJSON_Parse(cfg_buf)) {
+                    const cJSON *name = cJSON_GetObjectItemCaseSensitive(root, "page");
+                    if (cJSON_IsString(name)) snprintf(page, sizeof(page), "%s", name->valuestring);
+                    none = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "none"));
+                    const cJSON *centre = cJSON_GetObjectItemCaseSensitive(root, "of");  /* the page it is beside */
+                    if (cJSON_IsString(centre)) snprintf(of, sizeof(of), "%s", centre->valuestring);
+                    cJSON_Delete(root);
+                }
+            }
+            /* Another page than the one shown, not by a swipe: the pages kept either side were the old page's. */
+            if (cfg_active && !cfg_step && parsed == DECK_LAYOUT_OK && page[0] && !deck_model_page_left(page) &&
+                strcmp(page, deck_model_context().page) != 0)
+                deck_model_clear_neighbours();
+            if (cfg_active && !cfg_step && parsed == DECK_LAYOUT_OK && page[0]) deck_model_page_acknowledged(page);
+            if (cfg_active && cfg_step && of[0] && strcmp(of, deck_model_context().page) != 0) {
+                link_printf("AD_CFG_END OK 0\n");  /* beside a page no longer shown (a swipe crossed it): dropped */
+            } else if (cfg_active && cfg_step && none) {
+                deck_model_set_neighbour(cfg_step, nullptr, -1, "");
+                link_printf("AD_CFG_END OK 0\n");
+            } else if (cfg_active && cfg_step && parsed == DECK_LAYOUT_OK) {
+                deck_model_set_neighbour(cfg_step, buttons, count, page);
+                link_printf("AD_CFG_END OK %d\n", count);
+            } else if (cfg_active && !cfg_step && parsed == DECK_LAYOUT_OK && page[0] && deck_model_page_left(page)) {
+                link_printf("AD_CFG_END OK %d\n", count);  /* the page a swipe has just left: the host is moving on */
+            } else if (parsed == DECK_LAYOUT_OTHER_GRID) {
                 link_printf("AD_CFG_END GRID %dx%d\n", grid.cols, grid.rows);  /* the host reads get_info again */
             } else if (cfg_active && cfg_buf) {
                 if (parsed == DECK_LAYOUT_OK && deck_model_replace_buttons(buttons, count)) {
@@ -912,7 +947,11 @@ static void usb_console_task(void *)
             const cJSON *profile = cJSON_GetObjectItemCaseSensitive(context, "profile");
             const cJSON *page = cJSON_GetObjectItemCaseSensitive(context, "page");
             const cJSON *back = cJSON_GetObjectItemCaseSensitive(context, "canBack");
-            if (cJSON_IsString(profile) && cJSON_IsString(page)) {
+            if (cJSON_IsString(profile) && cJSON_IsString(page) && deck_model_page_left(page->valuestring)) {
+                link_printf("AD_CONTEXT OK\n");  /* the page a swipe has just left, sent before the host heard of it */
+            } else if (cJSON_IsString(profile) && cJSON_IsString(page)) {
+                deck_model_page_acknowledged(page->valuestring);
+                if (strcmp(profile->valuestring, deck_model_context().profile) != 0) deck_model_clear_neighbours();
                 const auto whole = [context](const char *name) {  /* the swipe positions; absent or odd means 0 */
                     const cJSON *item = cJSON_GetObjectItemCaseSensitive(context, name);
                     return cJSON_IsNumber(item) && item->valuedouble >= 0 && item->valuedouble <= 255 ? item->valueint : 0;
@@ -1110,9 +1149,14 @@ extern "C" void app_main(void)
     cfg.lvgl_port_cfg.task_stack_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
 
     lv_display_t *display = bsp_display_start_with_config(&cfg);
-    if (!display) {
-        /* Returning would leave the panel silent on USB until a power cycle, with no console for an OTA fix.
-         * A restart lets the bootloader roll back an unconfirmed image, and gives a flaky panel another try. */
+    /* No screen: a fresh update that has not been confirmed restarts, so the bootloader can roll it back in case the
+     * update broke the screen. Otherwise the panel runs headless (the ribbon is out or loose), and the host link
+     * stays up for tests and for new firmware instead of restarting in a loop. */
+    esp_ota_img_states_t image_state = ESP_OTA_IMG_UNDEFINED;
+    const bool on_probation = esp_ota_get_state_partition(esp_ota_get_running_partition(), &image_state) == ESP_OK &&
+                              image_state == ESP_OTA_IMG_PENDING_VERIFY;
+    if (!display || (bsp_display_headless() && on_probation)) {
+        /* Returning would leave the panel silent on USB until a power cycle, with no console for an OTA fix. */
         ESP_LOGE(TAG, "Display init failed; restarting");
         vTaskDelay(pdMS_TO_TICKS(2000));
         esp_restart();

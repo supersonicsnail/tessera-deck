@@ -89,6 +89,22 @@ class LinkTests(unittest.TestCase):
             panel.choose_grid(G74)
         self.assertEqual(panel.grid, G84)
 
+    def test_pages_ahead_go_with_their_step_and_name(self):
+        panel = link(dict(INFO_74, ahead=1))
+        self.assertTrue(panel.keeps_pages_ahead())
+        self.assertFalse(link().keeps_pages_ahead())
+        panel.answer = lambda line: 'AD_CFG_END OK 1' if line == 'AD_CFG_END' else None
+        panel.push_ahead(1, [{'id': 1, 'label': 'A'}], 'two', 'one')
+        self.assertEqual(panel.sent[0], 'AD_CFG_BEGIN +1')
+        self.assertEqual(json.loads(panel.sent[1][12:]), {'grid': [7, 4], 'buttons': [{'id': 1, 'label': 'A'}], 'page': 'two', 'of': 'one'})
+        panel.sent.clear()
+        panel.push_ahead(-1, None, None, 'one')
+        self.assertEqual(panel.sent[:2], ['AD_CFG_BEGIN -1', 'AD_CFG_DATA {"none":true,"of":"one"}'])
+        panel.sent.clear()
+        panel.info['layoutMax'] = 100  # too large to send: the panel hears there is none, and waits for the host on a swipe
+        panel.push_ahead(1, [{'id': i, 'label': 'x' * 40} for i in range(1, 9)], 'big', 'one')
+        self.assertEqual(panel.sent[1], 'AD_CFG_DATA {"none":true,"of":"one"}')
+
     def test_an_unusable_grid_is_refused_at_the_handshake(self):
         self.assertRaises(ValueError, key_grid.grids_from_info, {'protocol': 5, 'cols': 9, 'rows': 4, 'grids': [[9, 4]]})
 
@@ -169,6 +185,55 @@ class ShownPageTests(DaemonCase):
         daemon = self.make({'pages': {'main': []}})
         daemon.note_grid(G84)
         self.assertEqual(host_support.test_daemon(self.profiles).grid, G84)
+
+
+class PagesAheadTests(DaemonCase):
+    """A panel that keeps pages ahead (get_info "ahead") gets the pages either side of the shown one after each page."""
+
+    def make_ahead(self):
+        daemon = self.make({'pages': {'one': [key(1, 'first')], 'two': [key(1, 'second'), key(2, 'open', actions=[
+            {'type': 'page', 'page': 'folder'}])], 'three': [key(1, 'third')], 'folder': [key(1, 'inside')]}})
+        daemon.panel.keeps_pages_ahead = lambda: True
+        daemon.panel.push_ahead = Mock()
+        return daemon
+
+    def ahead(self, daemon):
+        return [(c.args[0], c.args[2], c.args[1] and [b['label'] for b in c.args[1]], c.args[3]) for c in daemon.panel.push_ahead.call_args_list]
+
+    def test_the_pages_either_side_follow_the_shown_one(self):
+        daemon = self.make_ahead()
+        daemon.page = 'two'
+        daemon.push_page(force=True)
+        self.assertEqual(daemon.panel.push_buttons.call_args.kwargs, {'page': 'two'})
+        self.assertEqual(self.ahead(daemon), [(-1, 'one', ['first'], 'two'), (1, 'three', ['third'], 'two')])
+        daemon.panel.push_ahead.reset_mock()
+        daemon.push_page()  # the same page again (live values): the pages ahead are not sent again
+        self.assertEqual(self.ahead(daemon), [])
+        daemon.page = 'one'
+        daemon.push_page()
+        self.assertEqual(self.ahead(daemon), [(-1, None, None, 'one'), (1, 'two', ['second', 'open'], 'one')])
+
+    def test_in_a_folder_there_are_none(self):
+        daemon = self.make_ahead()
+        daemon.page, daemon.folder_stack = 'folder', ['two']
+        daemon.push_page(force=True)
+        self.assertEqual(self.ahead(daemon), [(-1, None, None, 'folder'), (1, None, None, 'folder')])
+
+    def test_a_panel_that_does_not_keep_them_gets_none(self):
+        daemon = self.make({'pages': {'one': [key(1, 'first')], 'two': [key(1, 'second')]}})
+        daemon.push_page(force=True)
+        self.assertEqual(daemon.panel.push_buttons.call_args.kwargs, {})
+        daemon.panel.push_ahead.assert_not_called()
+
+    def test_a_failed_send_is_tried_again_on_the_next_push(self):
+        daemon = self.make_ahead()
+        daemon.page = 'two'
+        daemon.panel.push_ahead.side_effect = TimeoutError('no answer')
+        daemon.push_page(force=True)
+        daemon.panel.push_ahead.side_effect = None
+        daemon.panel.push_ahead.reset_mock()
+        daemon.push_page()
+        self.assertEqual(len(self.ahead(daemon)), 2)
 
 
 class PressTests(DaemonCase):

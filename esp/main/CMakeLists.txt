@@ -14,6 +14,7 @@ idf_component_register(
         "link/monocypher.c"
         "link/monocypher-ed25519.c"
         "ui/ui.cpp"
+        "ui/a8_font.c"
         "ui/fonts/deck_lucide_60.c"
         "ui/fonts/fq_dejavu_16.c"
         "ui/fonts/fq_dejavu_20.c"

@@ -138,7 +138,7 @@ jobs:
         if: needs.changes.outputs.firmware == 'true'
         run: >
           cppcheck --enable=warning,portability --inline-suppr --std=c++17 --error-exitcode=1 --quiet
-          -I esp/main -I esp/main/ui esp/main/main.cpp esp/main/deck_model.c esp/main/deck_images.cpp esp/main/frame_bench.cpp esp/main/time_service.c esp/main/ui/ui.cpp
+          -I esp/main -I esp/main/ui esp/main/main.cpp esp/main/deck_model.c esp/main/deck_images.cpp esp/main/frame_bench.cpp esp/main/time_service.c esp/main/ui/ui.cpp esp/main/ui/a8_font.c
       - name: Check the board's display and drawing sources
         if: needs.changes.outputs.firmware == 'true'
         run: >

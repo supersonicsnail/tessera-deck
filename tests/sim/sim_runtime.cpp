@@ -1017,6 +1017,18 @@ extern "C" esp_err_t esp_ota_mark_app_valid_cancel_rollback(void) {
     return ESP_OK;
 }
 
+extern "C" const esp_partition_t *esp_ota_get_running_partition(void) {
+    return &slots[running_slot].part;
+}
+/* The running slot only, as main.cpp asks: "pending" is a booted update not confirmed yet. */
+extern "C" esp_err_t esp_ota_get_state_partition(const esp_partition_t *partition, esp_ota_img_states_t *ota_state) {
+    if (!partition || !ota_state) return ESP_ERR_INVALID_ARG;
+    if (partition != &slots[running_slot].part) return ESP_ERR_NOT_FOUND;
+    const std::string state = ota_read().state;
+    *ota_state = state == "pending" ? ESP_OTA_IMG_PENDING_VERIFY : state == "new" ? ESP_OTA_IMG_NEW : ESP_OTA_IMG_VALID;
+    return ESP_OK;
+}
+
 std::string sim_ota_state() {
     OtaData data = ota_read();
     char text[160];
