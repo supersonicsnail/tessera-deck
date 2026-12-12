@@ -1,5 +1,14 @@
 // Tessera cockpit UI: a rail of four screens (keys, T3 Code, mixer, status) beside the content.
 #include "ui.h"
+/* Big tables that are not on any hot path go to PSRAM (EXT_RAM_BSS_ATTR, zero-initialised only): internal RAM is
+ * where the draw stripes and the console task's stack must fit. When it ran out (the page cache added 36 KB here),
+ * that stack landed in the slow RTC RAM and the console, so the host link, ran about 25 times slower. */
+#if __has_include("esp_attr.h")
+#include "esp_attr.h"
+#endif
+#ifndef EXT_RAM_BSS_ATTR
+#define EXT_RAM_BSS_ATTR
+#endif
 #include "icon_pack.h"
 #include "a8_font.h"
 #include "lvgl_private.h"  /* lv_cover_check_info_t, for the swipe's slide */
@@ -133,7 +142,7 @@ struct KeyPage {
     lv_obj_t *blank[DECK_MAX_BUTTONS]{};  /* the faint tile of an empty slot */
     int built_cols=0,built_rows=0,built_key_w=0,built_key_h=0;
 };
-KeyPage key_pages[3];
+EXT_RAM_BSS_ATTR KeyPage key_pages[3];
 KeyPage *K=&key_pages[0];
 lv_obj_t *shelf=nullptr;  /* the screen the pages built ahead wait on */
 bool building_ahead=false;  /* K points at a page kept ahead while it is built (build_ahead) */
@@ -597,7 +606,7 @@ void build_keys_now() {
     if(button_version!=buttons_now)for(int id=0;id<=DECK_MAX_BUTTONS;++id)if(awaiting[id]){stale[id]=true;awaiting[id]=false;}
     image_missing=false;image_generation=deck_image_generation();
     confirm_stop();  /* a new page ends a confirm hold */
-    static deck_button_t list[DECK_MAX_BUTTONS];int count=0;  /* static: 28 keys are too big for the LVGL task's stack */
+    EXT_RAM_BSS_ATTR static deck_button_t list[DECK_MAX_BUTTONS];int count=0;  /* static: 28 keys are too big for the LVGL task's stack */
     for(int n=0;n<deck_model_button_count()&&count<DECK_MAX_BUTTONS;++n)if(deck_model_get_button(n,&list[count]))++count;
     build_page(list,count);
     button_version=buttons_now;live_version=live_now;
@@ -692,7 +701,7 @@ void keep_ahead(bool keys_seen) {
         auto& side=ahead[i];const int step=i?1:-1;
         const uint32_t version=deck_model_neighbour_version(step);  /* before the copy, as in build_keys */
         if(side.version==version&&side.cols==grid.cols&&side.rows==grid.rows)continue;
-        static deck_button_t list[DECK_MAX_BUTTONS];
+        EXT_RAM_BSS_ATTR static deck_button_t list[DECK_MAX_BUTTONS];
         const int count=deck_model_neighbour(step,list,DECK_MAX_BUTTONS,nullptr,0);
         side.version=version;side.cols=grid.cols;side.rows=grid.rows;drop_picture(side.picture);
         if(count<0)continue;  /* none that way, or not sent yet */

@@ -16,6 +16,7 @@
 #include "bsp/esp-bsp.h"
 #include "cJSON.h"
 #include "deck_model.h"
+#include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -44,6 +45,12 @@ Timing time_refreshes(bool dry)
         lv_refr_now(nullptr);
         times.push_back(esp_timer_get_time() - start);
         waited += bsp_display_scan_wait_us() - wait_before;
+        /* The whole bench runs for well over the task watchdog's 5 s on the board, in the console task, which the
+         * watchdog checks; and LVGL, also checked, waits for the lock: check in, and let LVGL in between frames. */
+        esp_task_wdt_reset();
+        bsp_display_unlock();
+        vTaskDelay(pdMS_TO_TICKS(5));
+        bsp_display_lock(0);
     }
     bsp_display_set_dry_run(false);
     if (dry) {  // the glass still shows the last real frame: bring the frame buffers back in step with the screen
@@ -71,7 +78,9 @@ cJSON *timing_json(const Timing &timing)
 
 void settle()
 {
+    esp_task_wdt_reset();
     vTaskDelay(pdMS_TO_TICKS(kSettleMs));
+    esp_task_wdt_reset();
 }
 
 }  // namespace

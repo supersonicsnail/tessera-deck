@@ -12,6 +12,11 @@ CONFIG_COMPILER_OPTIMIZATION_PERF=y
 CONFIG_COMPILER_DISABLE_DEFAULT_ERRORS=y
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_XIP_FROM_PSRAM=y
+# Big zero-initialised tables marked EXT_RAM_BSS_ATTR (the page cache) live in PSRAM, not internal RAM.
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
+# No heap in the RTC RAM: it is slow for the main cores, and the console task's stack once landed there when internal
+# RAM ran short (the host link ran about 25 times slower). Better a task that fails to start than one that crawls.
+# CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP is not set
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=10240
 CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=6144
 # A task that blocks the panel for 5 s restarts it, so a hang never needs the cable pulled.

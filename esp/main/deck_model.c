@@ -1,5 +1,15 @@
 #include "deck_model.h"
 
+/* Big tables that are not on any hot path go to PSRAM (EXT_RAM_BSS_ATTR, zero-initialised only): internal RAM is
+ * where the draw stripes and the console task's stack must fit. When it ran out (the page cache added 36 KB here),
+ * that stack landed in the slow RTC RAM and the console, so the host link, ran about 25 times slower. */
+#if __has_include("esp_attr.h")
+#include "esp_attr.h"
+#endif
+#ifndef EXT_RAM_BSS_ATTR
+#define EXT_RAM_BSS_ATTR
+#endif
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -70,9 +80,11 @@ static void model_unlock(void)
 }
 
 static void deck_model_defaults(void);
+static void neighbours_reset(void);
 void deck_model_init(void)
 {
     if (!s_lock) s_lock = xSemaphoreCreateMutex();
+    neighbours_reset();
     model_lock();
     model_unlock();
     deck_model_defaults();
@@ -172,7 +184,13 @@ typedef struct {
     char page[DECK_CONTEXT_TEXT_MAX + 1];
     uint32_t version;
 } neighbour_t;
-static neighbour_t s_neighbours[2] = {{.count = -1}, {.count = -1}};  /* [0] the page before, [1] the page after */
+EXT_RAM_BSS_ATTR static neighbour_t s_neighbours[2];  /* [0] the page before, [1] the page after; count -1 from init */
+
+/* Zero-initialised in PSRAM, so "none" (-1) is set at init. */
+static void neighbours_reset(void)
+{
+    s_neighbours[0].count = s_neighbours[1].count = -1;
+}
 
 static char s_left_page[DECK_CONTEXT_TEXT_MAX + 1];  /* deck_model_page_left */
 static int64_t s_left_at_us;
