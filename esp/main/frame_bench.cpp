@@ -44,6 +44,11 @@ Timing time_refreshes(bool dry)
         lv_refr_now(nullptr);
         times.push_back(esp_timer_get_time() - start);
         waited += bsp_display_scan_wait_us() - wait_before;
+        /* Let the LVGL task in between frames: a screen of seven frames, twice, can hold the lock past the task
+         * watchdog (5 s) on the board, and LVGL, waiting for it, is the task the watchdog checks. */
+        bsp_display_unlock();
+        vTaskDelay(pdMS_TO_TICKS(5));
+        bsp_display_lock(0);
     }
     bsp_display_set_dry_run(false);
     if (dry) {  // the glass still shows the last real frame: bring the frame buffers back in step with the screen

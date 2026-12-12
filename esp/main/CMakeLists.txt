@@ -45,7 +45,7 @@ idf_component_register(
         mbedtls
         bootloader_support
         app_update
-        spiffs
+        joltwallet__littlefs
         esp_driver_uart
         esp_wifi
         esp_netif

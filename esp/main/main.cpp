@@ -6,6 +6,7 @@
 #include "bsp/display.h"
 
 #include <atomic>
+#include <new>
 #include <cstdint>
 #include <cstdlib>
 #include <cstdio>
@@ -29,7 +30,7 @@
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "esp_ota_ops.h"
-#include "esp_spiffs.h"
+#include "esp_littlefs.h"
 #include "esp_task_wdt.h"
 #include "psa/crypto.h"
 #include <algorithm>
@@ -214,22 +215,27 @@ static const char *LAYOUT_FILE = "/store/layout.json", *LAYOUT_BACKUP = "/store/
 static constexpr size_t LAYOUT_MAX = 16384;
 static constexpr int64_t LAYOUT_SAVE_INTERVAL_US = 10LL * 60 * 1000000;
 static std::string s_layout_pending;
-static uint32_t s_layout_version_seen = 0, s_layout_version_saved = 0;
+static uint32_t s_layout_version_seen = 0;
+static std::atomic<uint32_t> s_layout_version_saved{0};  /* set by the save task */
 static int64_t s_layout_saved_at = -LAYOUT_SAVE_INTERVAL_US;
-static int64_t s_layout_saved_unix = 0;  /* reported as layoutSaved; 0 while unknown */
+static std::atomic<int64_t> s_layout_saved_unix{0};  /* reported as layoutSaved; 0 while unknown */
+static std::atomic<bool> s_layout_saving{false};      /* a save task is running */
 static std::atomic<bool> s_store_ready{false};
 
+/* LittleFS on the storage partition (its table entry still says spiffs: the table never changes, and LittleFS finds
+ * the partition by its label). SPIFFS scanned the whole 2 MB partition on every open, unlink and rename: a save took
+ * 5 s on the board, with the console task, and so keys and the host link, stuck behind it. */
 static esp_err_t store_register(bool format)
 {
-    esp_vfs_spiffs_conf_t conf = {};
+    esp_vfs_littlefs_conf_t conf = {};
     conf.base_path = STORE_PATH;
     conf.partition_label = STORE_LABEL;
-    conf.max_files = 4;
     conf.format_if_mount_failed = format;
-    return esp_vfs_spiffs_register(&conf);
+    return esp_vfs_littlefs_register(&conf);
 }
 
-/* Formatting the empty 4 MB partition after a full install takes tens of seconds: do it off the boot path. */
+/* A partition that holds no LittleFS yet (a full install, or the SPIFFS of older firmware) is formatted off the boot
+ * path; the host pushes the layout again anyway. */
 static void store_format_task(void *)
 {
     const esp_err_t result = store_register(true);
@@ -272,17 +278,42 @@ static void layout_remember(const char *json)
     s_layout_version_seen = version;
 }
 
-static void layout_flush_if_due(void)
+/* A save erases flash blocks (up to about a second on the board), so it runs in a task of its own, made for each
+ * save, and the console task, which carries the keys and the host link, never waits for it. */
+struct LayoutSave {
+    std::string json;
+    uint32_t version;
+};
+
+static void layout_save_task(void *arg)
 {
-    if (s_layout_pending.empty() || s_layout_version_seen == s_layout_version_saved || !s_store_ready) return;
-    const int64_t now = esp_timer_get_time();
-    if (now - s_layout_saved_at < LAYOUT_SAVE_INTERVAL_US) return;
-    s_layout_saved_at = now;  /* a failed save is tried again next interval */
-    if (layout_write(s_layout_pending)) {
-        s_layout_version_saved = s_layout_version_seen;
+    LayoutSave *job = static_cast<LayoutSave *>(arg);
+    if (layout_write(job->json)) {
+        s_layout_version_saved = job->version;
         s_layout_saved_unix = unix_now();
     } else {
         ESP_LOGW(TAG, "could not save the layout for offline use");
+    }
+    delete job;
+    s_layout_saving = false;
+    vTaskDelete(nullptr);
+}
+
+static void layout_flush_if_due(void)
+{
+    if (s_layout_pending.empty() || s_layout_version_seen == s_layout_version_saved || !s_store_ready ||
+        s_layout_saving)
+        return;
+    const int64_t now = esp_timer_get_time();
+    if (now - s_layout_saved_at < LAYOUT_SAVE_INTERVAL_US) return;
+    s_layout_saved_at = now;  /* a failed save is tried again next interval */
+    LayoutSave *job = new (std::nothrow) LayoutSave{s_layout_pending, s_layout_version_seen};
+    s_layout_saving = true;
+    /* Below the console (5), LVGL (4) and its drawing (3); the stack in internal RAM, as flash writes need. */
+    if (!job || xTaskCreate(layout_save_task, "ad_layout_save", 6144, job, 1, nullptr) != pdPASS) {
+        delete job;
+        s_layout_saving = false;
+        ESP_LOGW(TAG, "could not start the layout save");
     }
 }
 
@@ -789,7 +820,7 @@ static void usb_console_task(void *)
                 cJSON_AddNumberToObject(reply,"t3Max",DECK_T3_MAX);
                 cJSON_AddNumberToObject(reply,"ahead",1);  /* takes the pages either side ahead (AD_CFG_BEGIN -1/+1): swipes follow the finger */
                 link_add_info(reply);  /* protocol 6: wifi, link, devices, linkPort (docs/WIFI.md) */  /* the T3 screen; the host sends AD_T3 only to a panel that has it */
-                cJSON_AddNumberToObject(reply,"layoutSaved",static_cast<double>(s_layout_saved_unix));
+                cJSON_AddNumberToObject(reply,"layoutSaved",static_cast<double>(s_layout_saved_unix.load()));
                 cJSON_AddNumberToObject(reply,"draws",s_draws.exchange(0));
                 cJSON_AddNumberToObject(reply,"drawMaxMs",s_draw_max_us.exchange(0)/1000.0);
                 if(bsp_display_headless())cJSON_AddNumberToObject(reply,"screen",0);  /* no screen answered at start */
