@@ -1,6 +1,7 @@
 /*
  * A sampling profiler for the speed work (FQ_PROF): a timer interrupt on each core records the program counter it
- * interrupted, into a PSRAM array. The host turns the addresses into function names (addr2line on the ELF). Board only.
+ * interrupted and that code's return address (its caller), two words a sample, into a PSRAM array. The host turns the
+ * addresses into function names (addr2line on the ELF). Board only.
  */
 #include "bsp/esp-bsp.h"
 
@@ -12,8 +13,15 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "riscv/csr.h"
+#include "esp_timer.h"
+#include "esp_cpu.h"
 
-#define PROF_MAX 32768  /* samples per core */
+#define PROF_MAX 65536  /* words per core: two a sample */
+
+/* The FreeRTOS port keeps, on entry to a first-level interrupt, the interrupted task's stack pointer in its TCB's first
+ * word; the saved frame there starts mepc, ra (riscv/rvruntime-frames.h). */
+extern void *volatile pxCurrentTCBs[];
+extern volatile uint32_t port_uxInterruptNesting[];
 
 static uint32_t *s_pc[2];
 static volatile uint32_t s_n[2];
@@ -25,9 +33,16 @@ static IRAM_ATTR bool on_tick(gptimer_handle_t timer, const gptimer_alarm_event_
     (void)timer;
     (void)event;
     const int core = (int)(intptr_t)user;
-    if (s_on && s_n[core] < PROF_MAX) {
+    if (s_on && s_n[core] + 2 <= PROF_MAX) {
+        uint32_t ra = 0;
+        void *tcb = pxCurrentTCBs[core];
+        if (port_uxInterruptNesting[core] == 1 && tcb) {
+            const uint32_t *frame = *(uint32_t *const *)tcb;
+            ra = frame[1];
+        }
         s_pc[core][s_n[core]] = (uint32_t)RV_READ_CSR(mepc);
-        s_n[core] = s_n[core] + 1;
+        s_pc[core][s_n[core] + 1] = ra;
+        s_n[core] = s_n[core] + 2;
     }
     return false;
 }
@@ -84,4 +99,76 @@ int bsp_prof_samples(int core, const uint32_t **pcs)
     }
     *pcs = s_pc[core];
     return (int)s_n[core];
+}
+
+/* ---------------------------------------------------------------------------------------- the timeline (FQ_TL) */
+
+#define TL_MAX 65536
+
+typedef struct {
+    uint32_t us;
+    const char *tag;
+    void *task;
+    uint32_t core_phase;  /* core << 1 | phase (1 begin, 0 end) */
+} tl_event_t;
+
+static tl_event_t *s_tl;
+static volatile uint32_t s_tl_n;
+static volatile bool s_tl_on;
+
+void bsp_tl_rec(const char *tag, int phase)
+{
+    if (!s_tl_on) {
+        return;
+    }
+    const uint32_t i = __atomic_fetch_add(&s_tl_n, 1, __ATOMIC_RELAXED);
+    if (i >= TL_MAX) {
+        return;
+    }
+    tl_event_t *e = &s_tl[i];
+    e->us = (uint32_t)esp_timer_get_time();
+    e->tag = tag;
+    e->task = xTaskGetCurrentTaskHandle();
+    e->core_phase = (uint32_t)esp_cpu_get_core_id() << 1 | (uint32_t)(phase != 0);
+}
+
+void bsp_tl_val(const char *tag, uint32_t value)
+{
+    if (!s_tl_on) {
+        return;
+    }
+    const uint32_t i = __atomic_fetch_add(&s_tl_n, 1, __ATOMIC_RELAXED);
+    if (i >= TL_MAX) {
+        return;
+    }
+    tl_event_t *e = &s_tl[i];
+    e->us = (uint32_t)esp_timer_get_time();
+    e->tag = tag;
+    e->task = (void *)(uintptr_t)value;
+    e->core_phase = (uint32_t)esp_cpu_get_core_id() << 1 | 0x100u;  /* a value, not a begin or an end */
+}
+
+bool bsp_tl_start(void)
+{
+    if (!s_tl) {
+        s_tl = heap_caps_malloc(TL_MAX * sizeof(tl_event_t), MALLOC_CAP_SPIRAM);
+        if (!s_tl) {
+            return false;
+        }
+    }
+    s_tl_n = 0;
+    s_tl_on = true;
+    return true;
+}
+
+void bsp_tl_stop(void)
+{
+    s_tl_on = false;
+}
+
+int bsp_tl_events(const uint32_t **words)
+{
+    *words = (const uint32_t *)s_tl;
+    const uint32_t n = s_tl_n;
+    return s_tl ? (int)(n < TL_MAX ? n : TL_MAX) : 0;
 }

@@ -440,6 +440,26 @@ class PagesAhead(PanelCase):
         self.assertEqual(glided, drawn, 'the frame put together from the pictures differs from the one LVGL draws')
         self.assertAlive()
 
+    def test_the_keys_coming_back_from_a_picture_are_the_ones_lvgl_draws(self):
+        on_keys = (132, 76, 1252, 782)
+        self.panel.sleep(400)  # the shown page's picture is taken once it has been quiet for a moment
+        copies = self.panel.state()['counters'].get('dma2d_picture_copies', 0)
+        self.link.send('AD_VIEW mixer')
+        self.panel.sleep(300)
+        self.link.send('AD_VIEW keys')
+        self.panel.sleep(300)
+        shown = self.panel.screenshot().crop(on_keys).tobytes()
+        self.assertGreater(self.panel.state()['counters'].get('dma2d_picture_copies', 0), copies, 'the keys were not shown from their picture')
+        self.panel.ctl('glide', on=False)
+        self.link.send('AD_VIEW mixer')
+        self.panel.sleep(300)
+        self.link.send('AD_VIEW keys')
+        self.panel.sleep(300)
+        drawn = self.panel.screenshot().crop(on_keys).tobytes()
+        self.panel.ctl('glide', on=True)
+        self.assertEqual(shown, drawn, 'the keys shown from their picture differ from the ones LVGL draws')
+        self.assertAlive()
+
     def test_a_short_drag_comes_back(self):
         self.panel.touch((900, 400))
         for x in range(880, 760, -20):
