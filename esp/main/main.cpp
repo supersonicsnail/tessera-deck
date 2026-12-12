@@ -382,6 +382,66 @@ static void layout_restore(void)
     if (s_store_ready && !layout_load(LAYOUT_FILE)) layout_load(LAYOUT_BACKUP);  /* a torn save falls back */
 }
 
+/* The to-do list and the ticks the PC has not confirmed (deck_model.h), so the screen works while the PC is off. A
+ * tick is saved within TODO_SAVE_DELAY_US, off the console task like the layout; a few KB, so a save is quick. */
+static const char *TODO_FILE = "/store/todo.json", *TODO_TEMP = "/store/todo.tmp";
+static constexpr size_t TODO_FILE_MAX = 16384;
+static constexpr int64_t TODO_SAVE_DELAY_US = 2LL * 1000000;
+static uint32_t s_todo_version_seen = 0;
+static int64_t s_todo_changed_at = 0;
+static std::atomic<uint32_t> s_todo_version_saved{0};
+static std::atomic<bool> s_todo_saving{false};
+
+static void todo_save_task(void *)
+{
+    uint32_t version = 0;
+    char *json = deck_model_todo_save_json(&version);
+    bool ok = false;
+    if (json && strlen(json) <= TODO_FILE_MAX) {
+        FILE *file = fopen(TODO_TEMP, "wb");
+        if (file) {
+            const size_t size = strlen(json);
+            ok = fwrite(json, 1, size, file) == size;
+            ok = fclose(file) == 0 && ok;
+            ok = ok && (unlink(TODO_FILE), rename(TODO_TEMP, TODO_FILE) == 0);
+            if (!ok) unlink(TODO_TEMP);
+        }
+    }
+    free(json);
+    if (ok) s_todo_version_saved = version;
+    else ESP_LOGW(TAG, "could not save the to-do list");
+    s_todo_saving = false;
+    vTaskDelete(nullptr);
+}
+
+static void todo_flush_if_due(void)
+{
+    const uint32_t version = deck_model_todo_version();
+    const int64_t now = esp_timer_get_time();
+    if (version != s_todo_version_seen) { s_todo_version_seen = version; s_todo_changed_at = now; }  /* a burst saves once */
+    if (version == s_todo_version_saved || !s_store_ready || s_todo_saving || now - s_todo_changed_at < TODO_SAVE_DELAY_US)
+        return;
+    s_todo_saving = true;
+    if (xTaskCreate(todo_save_task, "ad_todo_save", 6144, nullptr, 1, nullptr) != pdPASS) {
+        s_todo_saving = false;
+        s_todo_changed_at = now;  /* try again after the delay */
+    }
+}
+
+static void todo_restore(void)
+{
+    if (!s_store_ready) return;
+    FILE *file = fopen(TODO_FILE, "rb");
+    if (!file) return;
+    std::string json(TODO_FILE_MAX + 1, '\0');
+    const size_t size = fread(json.data(), 1, TODO_FILE_MAX + 1, file);
+    fclose(file);
+    if (size == 0 || size > TODO_FILE_MAX) return;
+    json.resize(size);
+    if (deck_model_todo_restore(json.c_str())) s_todo_version_saved = s_todo_version_seen = deck_model_todo_version();
+    else ESP_LOGW(TAG, "the saved to-do list was not readable");
+}
+
 /* esp_reset_reason() as the handshake's "reset" word; the host warns about the crash-like ones. */
 static const char *reset_reason_name(void)
 {
@@ -645,6 +705,7 @@ static void usb_console_task(void *)
             presence_tick(false);
         }
         layout_flush_if_due();
+        todo_flush_if_due();
         brightness_flush_if_due();
         /* The about sheet's slider: apply at once, save and tell the host when the finger lifts. */
         int wanted_level = 0;
@@ -819,6 +880,7 @@ static void usb_console_task(void *)
                 cJSON_AddNumberToObject(reply,"layoutMax",LAYOUT_MAX);cJSON_AddNumberToObject(reply,"imgSize",72);
                 cJSON_AddNumberToObject(reply,"railMax",DECK_RAIL_MAX);cJSON_AddNumberToObject(reply,"fadersMax",DECK_FADERS_MAX);
                 cJSON_AddNumberToObject(reply,"t3Max",DECK_T3_MAX);
+                cJSON_AddNumberToObject(reply,"todoMax",DECK_TODO_MAX);  /* the to-do screen: AD_TODO, and "todo" on the rail */
                 cJSON_AddNumberToObject(reply,"ahead",1);  /* takes the pages either side ahead (AD_CFG_BEGIN -1/+1): swipes follow the finger */
                 link_add_info(reply);  /* protocol 6: wifi, link, devices, linkPort (docs/WIFI.md) */  /* the T3 screen; the host sends AD_T3 only to a panel that has it */
                 cJSON_AddNumberToObject(reply,"layoutSaved",static_cast<double>(s_layout_saved_unix.load()));
@@ -849,14 +911,18 @@ static void usb_console_task(void *)
             link_printf("AD_T3_TEXT %s\n", deck_model_t3_text_from_json(line + 11) ? "OK" : "INVALID");
             host_link_flush();
         }
+        if (!overflow && strncmp(line, "AD_TODO ", 8) == 0) {
+            link_printf("AD_TODO %s\n", deck_model_todo_from_json(line + 8) ? "OK" : "INVALID");
+            host_link_flush();
+        }
         if (!overflow && strncmp(line, "AD_RAIL ", 8) == 0) {
             link_printf("AD_RAIL %s\n", deck_model_rail_from_json(line + 8) ? "OK" : "INVALID");
             host_link_flush();
         }
         if (!overflow && strncmp(line, "AD_VIEW ", 8) == 0) {
-            static const char *const names[] = {"keys", "t3", "mixer", "status"};
+            static const char *const names[] = {"keys", "t3", "mixer", "status", "todo"};
             int view = -1;
-            for (int i = 0; i < 4; ++i) if (!strcmp(line + 8, names[i])) view = i;
+            for (int i = 0; i < 5; ++i) if (!strcmp(line + 8, names[i])) view = i;
             if (!strcmp(line + 8, "agents")) view = 1;  /* an older host's name for the T3 screen */
             if (view >= 0) deck_model_request_view(view);
             link_printf("AD_VIEW %s\n", view >= 0 ? "OK" : "INVALID");
@@ -1282,6 +1348,7 @@ extern "C" void app_main(void)
     store_mount();
     grid_setup();
     layout_restore();
+    todo_restore();
     deck_model_set_brightness(s_brightness);
     ui_set_firmware_version(esp_app_get_description()->version);
     ui_set_finger_source(bsp_touch_peak_fingers, bsp_touch_fingers_now);

@@ -41,7 +41,8 @@ The host and the panel talk over UART0 of the ESP32-P4 at 921600 baud, through t
 | `AD_MIXER {"faders":[…]}` | `AD_MIXER OK` or `INVALID` | The mixer screen, up to 5 faders (protocol 4). |
 | `AD_STATS {"stats":[…]}` | `AD_STATS OK` or `INVALID` | The status screen, up to `statsMax` readings, 8 when the panel does not send it (protocol 4). |
 | `AD_RAIL {"rail":[…]}` | `AD_RAIL OK` or `INVALID` | The rail's buttons, at most 7 (protocol 4). |
-| `AD_VIEW keys`, `t3`, `mixer` or `status` | `AD_VIEW OK` or `INVALID` | Brings one screen forward (protocol 4). |
+| `AD_TODO {"i":N,"n":N,"ack":N,"items":[…]}` | `AD_TODO OK` or `INVALID` | Piece `i` of `n` of the to-do list, up to `todoMax` (40) tasks. Sent only to a panel with `todoMax`. See [To-do screen](#to-do-screen). |
+| `AD_VIEW keys`, `t3`, `mixer`, `status` or `todo` | `AD_VIEW OK` or `INVALID` | Brings one screen forward (protocol 4; `todo` with `todoMax`). |
 | `AD_OTA_BEGIN <bytes> <sha256>`, `AD_OTA_DATA <offset> <hex>`, `AD_OTA_END`, `AD_OTA_ABORT` | see [Firmware update](#firmware-update) | Updates the firmware over USB. |
 | `AD_PRESS <id>` | `AD_PRESS OK` or `UNKNOWN` | A synthetic key press. Only `tests/hardware_smoke.py` uses it. |
 | `FQ_UI_STATUS` | `FQ_UI_STATUS {"screen":N,"labels":"…"}` | A debug dump of the visible text. The host never sends it. |
@@ -84,7 +85,7 @@ Each list is a JSON object with one array. Text fields are shortened to fit; ids
 | `AD_T3` | `id` (a short handle of the thread), `n` (title), `p` (project), `s` (`w` waiting for you, `r` working, `d` done, `f` failed, `s` stopped, `i` idle), `x` (its latest line of work), `at` (`HH:MM`). Beside the array, `e` is a problem to show instead (for example *Sign in to T3 Code*) and `auth` is `1` when signing in in the editor fixes it. |
 | `AD_MIXER` | `id` (the host's audio target: `speaker`, `mic`, `app:NAME` or, for a device paired with KDE Connect, `remote:` and ten characters of the hash of its id), `name`, `level` (0-100), `muted`, `mic`, `color`. |
 | `AD_STATS` | `name`, `value`, `unit`, `p` (0-100), `color`, `warn`. A missing `p` is 0 and a missing `warn` is false, so the host sends `warn` only when it is true. |
-| `AD_RAIL` | `k` is `keys`, `t3`, `mixer`, `status`, `page` or `act` (an older host's `agents` means `t3`). A `page` entry also needs `p` (profile) and `g` (page) and may carry `i` (icon). An `act` entry (firmware 0.6.3) carries only `i`. |
+| `AD_RAIL` | `k` is `keys`, `t3`, `mixer`, `status`, `todo` (with `todoMax`), `page` or `act` (an older host's `agents` means `t3`). A `page` entry also needs `p` (profile) and `g` (page) and may carry `i` (icon). An `act` entry (firmware 0.6.3) carries only `i`. |
 
 A color is a hex string. A wrong color, an unknown `k` or a missing name makes the whole message `INVALID`.
 
@@ -97,10 +98,11 @@ A color is a hex string. A wrong color, an unknown `k` or a missing name makes t
 | `{"type":"wake"}` | A touch woke the dimmed panel. | Resets the idle timer. No key is pressed. |
 | `{"type":"brightness","level":N}` | The brightness slider was released. | Stores the level (1 to 100). |
 | `{"type":"screen","name":"deck","by":"touch"}` | A touch left the ambient screen (protocol 3). | Stops showing the ambient clock. |
-| `{"type":"view","v":N}` | The rail opened a screen: 0 keys, 1 T3, 2 mixer, 3 status. | Counts the tap as activity and reads the sound devices when the mixer opens. |
+| `{"type":"view","v":N}` | The rail opened a screen: 0 keys, 1 T3, 2 mixer, 3 status, 4 to-do. | Counts the tap as activity and reads the sound devices when the mixer opens. |
 | `{"type":"rail","i":N}` | Rail button N was touched. | Switches to the page shortcut or runs the steps of an `act` shortcut. |
 | `{"type":"nav","do":"page"\|"profile"\|"back","step":1\|-1}` | A sideways swipe on the keys (two fingers for `profile`), or the header's Back button (`back`). | Moves one page or profile that way, never past the ends; `back` leaves the folder, or returns to where a rail shortcut came from. |
 | `{"type":"t3","do":"open\|close\|answer\|reply\|stop","id":"…"}` | A thread was opened or closed, or a button on it touched. `answer` carries `a` (the option picked per question, a list for a multi-select one), `reply` carries `r` (the quick reply's number). | Asks T3 Code: answers the question, sends the reply or stops the thread. |
+| `{"type":"todo","do":"done\|undo\|clear","id":"…","n":N}` | A task was ticked or unticked, or *Clear done* touched (no `id`). `n` numbers the panel's changes; the panel sends each again until a list acknowledges it. | Ticks the task in Google Tasks, or clears the done ones, in order, then acknowledges up to `n`. |
 | `{"type":"fader","id":"…","level":0-100}` | A fader was dragged. | Sets that audio target's volume. |
 | `{"type":"mute","id":"…"}` | A mute button was touched. | Toggles mute. |
 | `{"type":"image","id":"im:…"}` | The panel needs an image it no longer has. | Sends the image again. |
@@ -126,11 +128,18 @@ A color is a hex string. A wrong color, an unknown `k` or a missing name makes t
 | `layoutMax` | The largest layout in bytes `AD_CFG` takes. Missing on older firmware, which takes 8,192. |
 | `imgSize`, `railMax`, `fadersMax` | The key image size in pixels (72), and how many rail buttons (7) and faders (5) the panel shows. Missing on older firmware, which has those values. |
 | `t3Max` | How many threads the T3 screen shows (6). Only a panel that sends it gets `AD_T3`. |
+| `todoMax` | How many tasks the to-do screen keeps (40). Only a panel that sends it gets `AD_TODO` and a `todo` rail button. |
 | `wifi`, `link`, `devices`, `linkPort` | Protocol 6 only: `{"state","ssid","ip","rssi"}` (`off`, `connecting`, `connected` or `failed`; never the password), which link asked (`usb` or `wifi`), how many devices are paired, and the TCP port of the link (5747). See [Wi-Fi link](WIFI.md). |
 | `draws`, `drawMaxMs` | Screen updates since the previous `get_info`, and how long the slowest took to draw and send to the panel, in ms. Reading them starts a new count. Missing on older firmware. |
 | `screen` | `0` when no screen answered at start (ribbon out or loose): the panel runs without one, so the link, flash and updates still work, but the backlight commands answer `FAILED`. Missing when the screen is there, and on older firmware. |
 
 A pressed key stays highlighted until the host answers with `AD_FEEDBACK`. Without a host it flashes red at once.
+
+## To-do screen
+
+The to-do screen shows the user's Google Tasks list *My Tasks* (`host/todo_service.py`, `host/google_tasks.py`). The host reads it every 30 seconds and sends it as `AD_TODO` pieces that each fit a panel line: `{"i":0,"n":2,"ack":7,"at":"14:32","items":[…]}`. An item is `id` (eight hex digits, the host's handle for the Google task), `t` (title, up to 100 characters), `d` (the day it is due as `yyyymmdd`; Google keeps no time), `s` (`1`: important, the title started with `!` or a star) and `x` (`1`: done). Beside the items, `e` is a problem to show (Google unreachable, not signed in) and `auth` is `1` when signing in in the editor fixes it. `{"i":0,"n":1,"keep":1,"ack":N,"e":…,"auth":1}` changes everything but the list: the host has none from Google, and the panel keeps showing its own.
+
+The panel sorts the list itself (important, then by day due, then Google's order; done ones last) and saves it in `/store/todo.json`, so the screen works with the PC away. A tap ticks a task at once and becomes a change numbered `n` (`{"type":"todo",…}` above). The panel keeps its changes, saved with the list, until an `AD_TODO` carries an `ack` of at least their number; when a list arrives with a lower `ack`, the panel sends the rest again, one line at a time behind its other lines. The host applies them to Google in order and ignores a number it already took. The numbers start over with each connection: on a new link the host's `ack` is 0, and the panel sends everything it still holds.
 
 ## T3 screen
 

@@ -799,8 +799,11 @@ const RAIL = [
   ['keys', 'Keys', '<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>'],
   ['t3', 'T3 Code', '<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/>'],
   ['mixer', 'Mixer', '<line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/>'],
-  ['status', 'Status', '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>']
+  ['status', 'Status', '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>'],
+  ['todo', 'To-do', '<rect x="3" y="5" width="6" height="6" rx="1"/><path d="m3 17 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/>']
 ];
+/* A rail nobody chose shows the first four screens; the to-do list joins when it is set up (cockpit.DEFAULT_SCREENS). */
+const DEFAULT_SCREENS = ['keys', 't3', 'mixer', 'status'];
 let editorView = 'keys';
 /* The T3 Code page: what the user typed survives the status poll's redraws, and the sign-in waits for the pasted address. */
 const t3Draft = {url: null, paste: '', address: '', busy: false};
@@ -823,6 +826,7 @@ async function t3Do(command, data = {}, done = () => {}, focus = '') {
   }
 }
 $('#t3-open').onclick = () => { document.querySelectorAll('.more-menu').forEach(menu => { menu.hidden = true; }); setEditorView('t3'); };
+$('#todo-open').onclick = () => { document.querySelectorAll('.more-menu').forEach(menu => { menu.hidden = true; }); setEditorView('todo'); };
 const OLD_SCREENS = {agents: 't3'};  // the agents screen became the T3 screen (2026-12); cockpit.OLD_SCREENS on the host
 function panelChoice() {
   const panel = config?.panel || {};
@@ -847,7 +851,7 @@ function renderRail() {
   railShown = shown;
   $('#rail').replaceChildren(
     element('span', {class: 'rail-logo', 'aria-hidden': 'true'}),
-    ...((ids => (ids.includes('keys') ? ids : ['keys', ...ids]).map(id => RAIL.find(r => r[0] === id)).filter(Boolean))(choice.screens || RAIL.map(r => r[0]))).map(([id, name, path]) => {
+    ...((ids => (ids.includes('keys') ? ids : ['keys', ...ids]).map(id => RAIL.find(r => r[0] === id)).filter(Boolean))(choice.screens || DEFAULT_SCREENS)).map(([id, name, path]) => {
       const item = element('button', {class: 'rail-item' + (editorView === id ? ' on' : ''), type: 'button', title: name, 'aria-label': name, 'aria-pressed': String(editorView === id), onclick: () => setEditorView(id)});
       item.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${path}</svg>`;
       if (id === 't3' && waiting && editorView !== 't3') item.append(element('u', {class: 'rail-dot'}));
@@ -923,6 +927,67 @@ function t3Screen(head) {
     : [];
   return [...head('T3 Code', 'The panel’s T3 screen shows your T3 Code threads: who works, who waits for you, and their questions.'), address, sign, ...steps, ...threads];
 }
+/* The To-do page: the user's own Google client, the sign-in in the browser, and the list as the panel shows it. */
+const todoDraft = {id: null, secret: '', busy: false, address: '', addScreen: false};
+async function todoDo(command, data = {}, done = () => {}) {
+  if (todoDraft.busy) return;
+  todoDraft.busy = true; renderScreen();
+  try {
+    const state = await api('command/' + command, data);
+    dashboard.todo = {...(dashboard.todo || {}), ...state};
+    done(state);
+  } catch (error) { showError(error); }
+  finally { todoDraft.busy = false; lastScreenLive = ''; renderScreen(); }
+}
+/* Signing in turns the screen on, when the rail has room for it. */
+function addTodoScreen() {
+  const choice = panelChoice(), screens = choice.screens || DEFAULT_SCREENS;
+  if (screens.includes('todo')) return;
+  if (screens.length + (choice.shortcuts || []).length >= 7) { toast('Signed in. The rail is full: make room for To-do under Customize the rail.'); return; }
+  savePanel({screens: [...screens, 'todo']});
+  toast('Signed in. The panel’s rail now has a To-do button.');
+}
+const DAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], MONTH = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+function todoDue(day) {
+  if (!day) return '';
+  const due = new Date(Math.floor(day / 10000), Math.floor(day / 100) % 100 - 1, day % 100), today = new Date(); today.setHours(0, 0, 0, 0);
+  const diff = Math.round((due - today) / 86400000);
+  return diff < -1 ? 'Late · ' + due.getDate() + ' ' + MONTH[due.getMonth()] : diff === -1 ? 'Yesterday' : diff === 0 ? 'Today' : diff === 1 ? 'Tomorrow' : diff < 7 ? DAY[due.getDay()] : due.getDate() + ' ' + MONTH[due.getMonth()];
+}
+function todoScreen(head) {
+  const todo = dashboard.todo || {}, busy = todoDraft.busy, signedIn = Boolean(todo.signed_in), hostRunning = dashboard.running !== false;
+  if (todoDraft.id === null && dashboard.todo) todoDraft.id = todo.client_id || '';
+  if (signedIn && todoDraft.addScreen) { todoDraft.addScreen = false; addTodoScreen(); }
+  const id = element('input', {type: 'text', id: 'todo-client-id', value: todoDraft.id ?? '', placeholder: '…apps.googleusercontent.com', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Google client ID', oninput: event => { todoDraft.id = event.target.value; }});
+  const secret = element('input', {type: 'password', id: 'todo-client-secret', value: todoDraft.secret, placeholder: todo.client_id ? 'Saved; paste again to change it' : 'Client secret', autocomplete: 'off', 'aria-label': 'Google client secret', oninput: event => { todoDraft.secret = event.target.value; }});
+  const saveClient = () => todoDo('todo-client', {client_id: todoDraft.id, client_secret: todoDraft.secret}, state => { todoDraft.secret = ''; toast(state.signed_in ? 'Saved.' : 'Saved. Now sign in.'); });
+  const client = element('div', {class: 'screen-card t3-card'},
+    element('div', {}, text('strong', 'Your Google client'), text('small', 'Tessera talks to Google with a client you make once in Google Cloud: a “Desktop app” OAuth client with the Google Tasks API turned on. The steps are in Using Tessera, under “The to-do screen”.')),
+    element('div', {class: 't3-row'}, id, secret, element('button', {type: 'button', class: 'outline', text: 'Save', disabled: busy, onclick: saveClient})));
+  let status, actions;
+  if (!todo.client_id) { status = 'Save your client first.'; actions = []; }
+  else if (todo.pending) {
+    status = 'Finish in your browser: choose your Google account and allow Tessera. This page updates when Google answers.';
+    actions = [...(todoDraft.address ? [element('a', {href: todoDraft.address, target: '_blank', rel: 'noopener noreferrer', text: 'Open the Google page again'})] : []),
+      button('Cancel', () => todoDo('todo-cancel', {}, () => { todoDraft.address = ''; }), 'outline')];
+  } else if (!signedIn) {
+    status = 'Not signed in. The panel’s To-do screen asks you to sign in here.';
+    actions = [element('button', {type: 'button', class: 'primary', text: 'Sign in with Google …', disabled: busy, onclick: () => todoDo('todo-sign-in', {}, state => { todoDraft.address = state.address || ''; todoDraft.addScreen = true; })})];
+  } else {
+    status = !hostRunning ? 'Signed in. Start the host to show your tasks on the panel.' : todo.problem ? 'Signed in, but: ' + todo.problem : todo.synced ? 'Signed in. Last read at ' + todo.synced + '.' : 'Signed in. Reading your tasks …';
+    actions = [button('Sign out', () => askDialog('Sign out of Google Tasks?', 'The panel keeps the list it has, but ticks wait on it until you sign in again.', {ok: 'Sign out', danger: true}).then(ok => ok && todoDo('todo-sign-out', {}, () => toast('Signed out of Google Tasks.'))), 'outline')];
+  }
+  const sign = element('div', {class: 'screen-card t3-card lane-' + (!todo.client_id ? 'off' : todo.pending ? 'waiting' : signedIn && todo.problem ? 'failed' : signedIn ? 'working' : 'idle')},
+    element('div', {}, text('strong', 'Sign-in'), element('small', {role: 'status', id: 'todo-status', text: status})), element('div', {class: 't3-row'}, ...actions));
+  const items = (todo.items || []).map(item => element('div', {class: 'screen-card todo-item' + (item.x ? ' done' : '')},
+    element('span', {class: 'todo-ring', 'aria-hidden': 'true'}, item.x ? '✓' : ''), item.s ? element('span', {class: 'todo-star', title: 'Important'}, '★') : null,
+    text('span', item.t, 'todo-title'), text('small', item.x ? '' : todoDue(item.d), 'todo-due' + (item.d && !item.x && todoDue(item.d).match(/^(Late|Yesterday)/) ? ' late' : ''))));
+  const list = signedIn && todo.synced
+    ? [text('h3', 'On the panel'), ...(items.length ? items : [text('p', 'Nothing to do: tasks you add in Google Tasks show up here.', 'hint')]),
+       text('p', 'Tick tasks off on the panel; it keeps the list and your ticks while the PC is off. Start a task’s name with ! or ★ in Google Tasks to pin it to the top.', 'hint')]
+    : [];
+  return [...head('To-do', 'The panel’s To-do screen shows your Google Tasks (“My Tasks”). Tick them off on the panel.'), client, sign, ...list];
+}
 function renderScreen() {
   const area = $('#screens-view');
   if (editorView === 'keys') return;
@@ -931,6 +996,8 @@ function renderScreen() {
   let body;
   if (editorView === 't3') {
     body = t3Screen(head);
+  } else if (editorView === 'todo') {
+    body = todoScreen(head);
   } else if (editorView === 'mixer') {
     const faders = (dashboard.mixer || []).map(f => element('div', {class: 'screen-fader' + (f.muted ? ' muted' : '')},
       text('b', f.muted ? 'Muted' : f.level + ' %'), element('span', {class: 'fader-track'}, element('i', {style: `height:${f.level}%;background:${f.muted ? '#3a4950' : f.color}`})), text('small', f.name)));
@@ -990,7 +1057,7 @@ $('#rail-open').onclick = railSettings;
 renderRail();
 
 /* The rail dialog: a live preview of the rail beside the screens (on/off, order) and the shortcuts (page and icon). */
-const SCREEN_INFO = {keys: ['Keys', 'Your pages and keys'], t3: ['T3 Code', 'Your T3 Code threads, and answering their questions'], mixer: ['Mixer', 'Sound per program and the microphone'], status: ['Status', 'CPU, GPU, RAM, disk and network']};
+const SCREEN_INFO = {keys: ['Keys', 'Your pages and keys'], t3: ['T3 Code', 'Your T3 Code threads, and answering their questions'], mixer: ['Mixer', 'Sound per program and the microphone'], status: ['Status', 'CPU, GPU, RAM, disk and network'], todo: ['To-do', 'Your Google Tasks, ticked off on the panel']};
 let railDraft = null;
 const railIcon = path => { const node = element('span', {class: 'rail-ic', 'aria-hidden': 'true'}); node.innerHTML = `<svg viewBox="0 0 24 24">${path}</svg>`; return node; };
 /* A shortcut's icon: one of the quick icons, or any icon from the library. */
@@ -998,7 +1065,7 @@ function shortcutIcon(code) { const quick = SHORTCUT_ICONS.find(icon => icon.cod
 function railTotal() { return railDraft.order.filter(id => railDraft.on.has(id)).length + railDraft.shortcuts.length; }
 function railSettings() {
   document.querySelectorAll('.more-menu').forEach(menu => { menu.hidden = true; });
-  const choice = panelChoice(), screens = choice.screens || RAIL.map(r => r[0]);
+  const choice = panelChoice(), screens = choice.screens || DEFAULT_SCREENS;
   railDraft = {
     order: [...new Set([...screens.filter(id => SCREEN_INFO[id]), ...RAIL.map(r => r[0])])],
     on: new Set(['keys', ...screens]),

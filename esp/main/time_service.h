@@ -28,6 +28,7 @@ void time_service_set_night(int from_min, int to_min, int level);
 /* The night level when the clock is inside the night window, else -1. */
 int time_service_night_level(void);
 const char *time_service_date_text(void);  /* "Tue 20 Oct 2026", or "Clock not set" */
+int time_service_today(void);              /* the local day as yyyymmdd (20261020), or 0 while the clock is not set */
 const char *time_service_time_text(void);  /* "14:32" or, on a 12-hour clock, "2:32"; "--:--" until set */
 /* The PC's choice (AD_TIME ... 12h|24h); 24-hour until it says otherwise. */
 void time_service_set_12h(bool twelve);

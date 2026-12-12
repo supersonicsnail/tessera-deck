@@ -10,7 +10,7 @@ The editor is laid out like the panel.
 
 | Area | What it does |
 |---|---|
-| Rail (left) | Switches between **Keys** and the T3 Code, mixer and status screens. The **+** at its foot opens *Rail …*. |
+| Rail (left) | Switches between **Keys** and the T3 Code, mixer, status and to-do screens. The **+** at its foot opens *Rail …*. |
 | Action list (right) | Four tabs: **Basics**, **Widgets**, **Ready-made** (Windows, browser, meetings, media) and **Apps** (your installed programs and app packs). The search looks in all of them. A button folds the list into a narrow strip; `/` opens it again. |
 | Deck (middle) | The **Profile** selector, the **Profile**, **Page**, **Panel** and **More** menus, the keys, and the page tabs with **＋** for a new page. |
 | Key settings | A click on a key opens its settings: beside the deck from 1280 px wide, below it on a narrower window. |
@@ -31,7 +31,7 @@ Nothing runs in the editor: keys run only when you press them on the panel, or w
 | **Profile** | New profile, *Profile from a template …*, Duplicate, *Profile settings …*, *Delete this profile* |
 | **Page** | New page, *Page from a template …*, Duplicate, *Page settings …*, *Delete this page* |
 | **Panel** | *Display …*, *Panel firmware and updates …*, *Rail …*, *Key colors …* |
-| **More** | *Getting started*, *T3 Code …*, *Plugins …*, *Automatic actions …*, *Export to a file*, *Import from a file …*, *Restore a backup …*, *Host log …*, *Save diagnostics* |
+| **More** | *Getting started*, *T3 Code …*, *To-do …*, *Plugins …*, *Automatic actions …*, *Export to a file*, *Import from a file …*, *Restore a backup …*, *Host log …*, *Save diagnostics* |
 
 **Program settings** in the top bar holds only what the PC does: starting the host at sign-in, Windows notifications, switching profiles by program, and the calendar for the Next meeting widget.
 
@@ -128,9 +128,9 @@ To keep the panel on the profile it shows, hold **Home** for about half a second
 
 ### The rail and the panel's screens
 
-The rail on the left of the panel switches between your keys, your **T3 Code** threads, a sound **mixer** and the PC's **status**.
+The rail on the left of the panel switches between your keys, your **T3 Code** threads, a sound **mixer**, the PC's **status** and your **to-do** list.
 
-- To choose the screens and shortcuts, open **Panel → Rail …** (or **+** in the editor's rail). Turn the T3 Code, mixer and status screens on or off, put them in order and add up to three shortcuts. The panel has room for seven places; the preview shows which are free. Press *Apply*.
+- To choose the screens and shortcuts, open **Panel → Rail …** (or **+** in the editor's rail). Turn the T3 Code, mixer, status and to-do screens on or off, put them in order and add up to three shortcuts. The panel has room for seven places; the preview shows which are free. Press *Apply*.
 - A shortcut opens a page of any profile, or runs steps like a key without leaving the screen you are on (copy the steps from one of your keys and give it a name). It can use any icon from the library. After a page shortcut, a tap on Keys takes you back. Step shortcuts need panel firmware 0.6.3 or later.
 - To set what a screen shows, click that screen in the editor's rail.
 
@@ -181,6 +181,26 @@ To connect Tessera to T3 Code, once:
 4. The browser then shows a Tessera page with an address that starts with `http://127.0.0.1`. Copy it, paste it into the editor and press *Finish*.
 
 The editor then lists the threads the panel shows. The sign-in is stored sealed for your Windows account (on Linux, in the system keyring) in `host/t3.local.json`, never in a profile or an export. *Sign out* removes it; another address signs you out too. When T3 Code no longer accepts the sign-in, the panel and the editor say so: sign in again.
+
+### The to-do screen
+
+The to-do screen shows your [Google Tasks](https://tasks.google.com) list *My Tasks*. Tap a task to tick it off: it is crossed out, moves to the foot of the list a moment later, and is ticked in Google Tasks too. Tap it again to untick it. *Clear done* removes the ticked tasks, as Clear does in Google's app. A tick you make in Google's app shows on the panel within half a minute.
+
+- **Important tasks** come first. Google's API does not show the star from Google's app, so start a task's name with `!` or `⭐` (or `★`) to mark it; the panel shows a star instead.
+- **Due days** come next, the earliest first: *Today* in amber, *Yesterday* and older ones in red, then *Tomorrow*, the weekday for the coming week, or the date. Google Tasks keeps the day a task is due, not the time.
+- **Eight tasks** fit on the screen. With more, the arrows at the top (or a swipe up or down) turn the page. The panel shows up to 40.
+- **The panel keeps the list.** With the PC off or Tessera not running, the panel still shows its last list and takes your ticks. The header says how many wait for the PC; they reach Google when the PC is back. They also survive a restart of the panel.
+
+To connect Tessera to Google Tasks, once. Google lets an app like Tessera in only with a client of its own, so you make one in Google Cloud (free, about ten minutes):
+
+1. Open [console.cloud.google.com](https://console.cloud.google.com), sign in with the Google account that has your tasks, and create a project, for example *Tessera*.
+2. Open **APIs & Services → Library**, search for **Google Tasks API** and press *Enable*.
+3. Open **APIs & Services → OAuth consent screen** (on newer consoles *Google Auth Platform*). Choose **External**, give it a name such as *Tessera* and your e-mail address, and save. Under **Audience**, press **Publish app** so it is *In production*. An app left in *Testing* signs you out every seven days. You don't need Google's verification for your own account; the sign-in only warns that Google has not checked the app, and you continue past it.
+4. Open **APIs & Services → Credentials → Create credentials → OAuth client ID**, choose **Desktop app**, and press *Create*. Keep the window with the *Client ID* and *Client secret* open.
+5. In the editor, open **More → To-do …**. Paste the client ID and the client secret and press *Save*.
+6. Press *Sign in with Google …*. Your browser opens Google's sign-in: choose your account, continue past the warning (*Advanced → Go to Tessera*), and allow Tessera to see and edit your tasks. The browser then says *Signed in to Google Tasks*; close that tab.
+
+The editor then lists what the panel shows, and adds the To-do button to the panel's rail if there is room (otherwise turn it on under **Panel → Rail …**). The client secret and the sign-in are stored sealed for your Windows account (on Linux, in the system keyring) in `host/todo.local.json`, never in a profile or an export. *Sign out* removes the sign-in and withdraws it at Google too. When Google no longer accepts it, the panel and the editor say so: sign in again.
 
 ### Display settings
 

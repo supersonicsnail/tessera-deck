@@ -956,5 +956,68 @@ class DrawPath(PanelCase):
         self.assertAlive()
 
 
+TODO_LIST = json.dumps({'i': 0, 'n': 1, 'ack': 0, 'at': '14:32', 'items': [
+    {'id': '0000000a', 't': 'Water the plants'}, {'id': '0000000b', 't': 'Pay the bill', 's': 1},
+    {'id': '0000000c', 't': 'Send the photos', 'x': 1}]}, separators=(',', ':'))
+
+
+@needs_panel
+class TodoScreen(PanelCase):
+    """The to-do screen (host/todo_service.py on the host side): the list and its ticks are kept on the panel's flash,
+    survive a restart, and go to the host again until it acknowledges them."""
+
+    def setUp(self):
+        super().setUp()
+        self.assertTrue(self.link.info().get('todoMax'))
+        self.assertEqual(self.link.request('AD_TODO ' + TODO_LIST, 'AD_TODO '), 'AD_TODO OK')
+        self.assertEqual(self.link.request('AD_VIEW todo', 'AD_VIEW '), 'AD_VIEW OK')
+        self.panel.sleep(200)
+
+    def saved(self, predicate):
+        path = self.panel.dir / 'store' / 'todo.json'
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            try:
+                data = json.loads(path.read_text('utf-8'))
+                if predicate(data):
+                    return data
+            except (OSError, ValueError):
+                pass
+            self.panel.sleep(200)
+        self.fail(f'todo.json never held what was expected: {path.read_text("utf-8") if path.exists() else "missing"}')
+
+    def test_a_tick_survives_a_restart_and_is_sent_until_acknowledged(self):
+        self.assertEqual(json.loads(self.panel.ui_text()['text'])['view'], 'todo')
+        self.panel.tap_text('Water the plants')
+        self.assertEqual(self.link.json('todo'), {'type': 'todo', 'do': 'done', 'id': '0000000a', 'n': 1})
+        self.saved(lambda data: data['ops'] == [{'n': 1, 'do': 'd', 'id': '0000000a'}] and len(data['items']) == 3)
+        self.panel.restart()
+        self.panel.wait_booted()
+        self.link.send('AD_VIEW todo')
+        self.panel.sleep(300)
+        self.assertIsNotNone(self.panel.find('Water the plants'), self.panel.texts())  # the PC never said a word
+        # A new link: the host's list says it has nothing (ack 0), so the panel sends its tick again.
+        self.assertEqual(self.link.request('AD_TODO ' + TODO_LIST, 'AD_TODO '), 'AD_TODO OK')
+        self.assertEqual(self.link.json('todo'), {'type': 'todo', 'do': 'done', 'id': '0000000a', 'n': 1})
+        acknowledged = json.loads(TODO_LIST)
+        acknowledged.update(ack=1)
+        acknowledged['items'][0]['x'] = 1
+        self.assertEqual(self.link.request('AD_TODO ' + json.dumps(acknowledged), 'AD_TODO '), 'AD_TODO OK')
+        self.saved(lambda data: data['ops'] == [] and data['seq'] == 1)
+        self.assertAlive(boots=2)
+
+    def test_clear_done_and_a_list_kept_while_the_pc_has_none(self):
+        self.panel.tap_text('Clear done')
+        self.assertEqual(self.link.json('todo'), {'type': 'todo', 'do': 'clear', 'n': 1})
+        self.panel.sleep(200)
+        self.assertIsNone(self.panel.find('Send the photos'))
+        keep = json.dumps({'i': 0, 'n': 1, 'keep': 1, 'ack': 1, 'e': 'Not signed in to Google Tasks', 'auth': 1})
+        self.assertEqual(self.link.request('AD_TODO ' + keep, 'AD_TODO '), 'AD_TODO OK')
+        self.panel.sleep(200)
+        self.assertIsNotNone(self.panel.find('Water the plants'))
+        self.assertIsNotNone(self.panel.find('Sign-in needed on the PC'))
+        self.assertAlive()
+
+
 if __name__ == '__main__':
     unittest.main()

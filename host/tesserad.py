@@ -36,6 +36,7 @@ from substitution import ENV_REFERENCE, check_web_url, expand_environment, subst
 from pc_state import PcState
 import remote_devices
 from t3_service import T3Service
+from todo_service import TodoService
 T3_ACTIONS = ('open', 'close', 'answer', 'reply', 'stop')  # taps on the panel's T3 screen
 from system_audio import MediaReader, control_audio, control_media, read_audio
 from host_runtime import (DEFAULT_PORT, InstanceLock, SuspendableRLock, _espressif_ports, _installed_ports,
@@ -252,6 +253,8 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
         self.notices = collections.deque(maxlen=5)
         # The T3 screen: T3 Code's threads, read on their own thread so a slow server never delays a key
         self.t3 = T3Service(Path(args.profiles).parent, log=self.log, notify=self.notify)
+        # The to-do screen: Google Tasks, read on its own thread too
+        self.todo = TodoService(Path(args.profiles).parent, log=self.log)
         self.stats_scan_at = 0.0
         self.assets = Assets(args.profiles)
         self.port = args.port
@@ -322,7 +325,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                  'foreground': self.foreground.get('exe', ''), 'auto_profile': self.auto_profile,
                  'firmware': self.device_info.get('firmwareVersion'), 'protocol': self.device_info.get('protocol'), 'board': self.device_info.get('boardId'), 'reset': self.device_info.get('reset'),
                  'stats_max': cockpit.stats_limit(self.device_info) if self.device_info else None,  # None: no panel yet
-                 'agents': self.agents, 't3': self.t3_status(), 'mixer': self.cockpit_mixer,
+                 'agents': self.agents, 't3': self.t3_status(), 'todo': self.todo.status(), 'mixer': self.cockpit_mixer,
                  'remote_devices': [{'id': item['id'], 'name': item['name']} for item in remote_devices.known()], 'stats': self.stats.display, 'sensor_hint': self.stats.hint, 'vars': self.custom_vars,
                  'notices': list(self.notices), 'variables': self.variables(),
                  'plugins': self.plugins.status(self.config.get('plugins')) if self.plugins else [],
@@ -958,6 +961,8 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                         elif message.get('type') == 't3' and message.get('do') in T3_ACTIONS and isinstance(message.get('id', ''), str):
                             self.last_activity = time.monotonic()
                             self.t3.act({key: message[key] for key in ('do', 'id', 'a', 'r') if key in message})
+                        elif message.get('type') == 'todo':
+                            self.todo.act(message)
                         elif message.get('type') == 'info' and message.get('bootId') != self.device_info.get('bootId'):
                             # It restarted on the same link: connect again, which logs the restart and sets it up anew.
                             # Not when the line is left over from the old link and compared with the new one.
@@ -1204,11 +1209,15 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
             self.connection_failed.clear()
 
     def attach_t3(self):
-        """Give the T3 screen the panel's line, if its firmware has the T3 screen (t3Max in get_info)."""
+        """Give the T3 and to-do screens the panel's line, if its firmware has them (t3Max, todoMax in get_info)."""
         if self.panel is not None and self.device_info.get('t3Max'):
             self.t3.attach(self.panel.send_line)
         else:
             self.t3.detach()
+        if self.panel is not None and self.device_info.get('todoMax'):
+            self.todo.attach(self.panel.send_line)
+        else:
+            self.todo.detach()
 
     def t3_status(self):
         state = self.t3.state
@@ -1222,6 +1231,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
             if panel is self.panel:
                 self.connection_failed.set()
                 self.t3.detach()
+                self.todo.detach()
                 return True
         return False
 
@@ -1315,6 +1325,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                                      self.api.remove_grant, log=self.log)
         self.pc.start()
         self.t3.start()
+        self.todo.start()
         # Standalone Deck host: the USB owner only handles buttons and assets.
         startup_fired = False
         retry_at, connect_error = 0.0, None  # triggers, timers and plugins keep running while no panel is connected
@@ -1407,6 +1418,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                 self.plugins.stop_all()
             self.api.stop()
             self.t3.stop(wait=2)
+            self.todo.stop(wait=2)
             self.pc.stop()
             self.live.flush()
             self.publish_runtime(False, 'The host has stopped', force=True)
