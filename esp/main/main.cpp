@@ -937,7 +937,7 @@ static void usb_console_task(void *)
             host_link_flush();
         }
         if (!overflow && strcmp(line, "FQ_TRACE") == 0) {  /* speed tests: the frames shown since the last FQ_TRACE */
-            constexpr size_t kTraceJson = 256 * 40;
+            constexpr size_t kTraceJson = 256 * 64;
             char *json = static_cast<char *>(heap_caps_malloc(kTraceJson, MALLOC_CAP_SPIRAM));
             if (json) {
                 bsp_display_trace_json(json, kTraceJson);

@@ -303,6 +303,7 @@ typedef struct {
     const uint8_t *data;
     int32_t w, h, stride;
     bool flip_y;        /* the order it was made in: each column runs the way the stripes do */
+    bool flip_x;        /* ... and the columns are in the panel's order: rotation 90 keeps the last first */
 } picture_t;
 /* Made and forgotten in the LVGL task between frames, read by the drawing threads during one: no lock needed. */
 static picture_t s_pictures[PICTURES];
@@ -326,7 +327,7 @@ static const picture_t *picture_at(const void *src, int32_t *row, int32_t *col)
 /* Column `col` of a turned picture: its pixels for rows 0..h-1, in the stripes' order. */
 static inline const uint16_t *picture_column(const picture_t *pic, int32_t col)
 {
-    return (const uint16_t *)pic->data + (size_t)col * (size_t)pic->h;
+    return (const uint16_t *)pic->data + (size_t)(pic->flip_x ? pic->w - 1 - col : col) * (size_t)pic->h;
 }
 
 bool turned_picture_make(void *data, int32_t w, int32_t h, int32_t stride)
@@ -338,11 +339,12 @@ bool turned_picture_make(void *data, int32_t w, int32_t h, int32_t stride)
     if (!columns) {
         return false;
     }
-    const bool flip_y = s_turned.flip_y;
+    const bool flip_y = s_turned.flip_y, flip_x = s_turned.flip_x;
     for (int32_t y = 0; y < h; ++y) {
         const uint16_t *line = (const uint16_t *)((const uint8_t *)data + (size_t)y * (size_t)stride);
-        uint16_t *to = columns + (flip_y ? h - 1 - y : y);
-        for (int32_t x = 0; x < w; ++x, to += h) {
+        uint16_t *to = columns + (flip_y ? h - 1 - y : y) + (flip_x ? (size_t)(w - 1) * (size_t)h : 0);
+        const ptrdiff_t next = flip_x ? -h : h;
+        for (int32_t x = 0; x < w; ++x, to += next) {
             *to = line[x];
         }
     }
@@ -351,7 +353,7 @@ bool turned_picture_make(void *data, int32_t w, int32_t h, int32_t stride)
     bool kept = false;
     for (int i = 0; i < PICTURES && !kept; ++i) {
         if (!s_pictures[i].data) {
-            s_pictures[i] = (picture_t){.data = data, .w = w, .h = h, .stride = stride, .flip_y = flip_y};
+            s_pictures[i] = (picture_t){.data = data, .w = w, .h = h, .stride = stride, .flip_y = flip_y, .flip_x = flip_x};
             kept = true;
         }
     }
@@ -359,7 +361,7 @@ bool turned_picture_make(void *data, int32_t w, int32_t h, int32_t stride)
         uint16_t *lines = heap_caps_malloc((size_t)w * (size_t)h * 2, MALLOC_CAP_SPIRAM);
         if (lines) {
             for (int32_t x = 0; x < w; ++x) {
-                const uint16_t *from = (const uint16_t *)data + (size_t)x * (size_t)h;
+                const uint16_t *from = (const uint16_t *)data + (size_t)(flip_x ? w - 1 - x : x) * (size_t)h;
                 for (int32_t y = 0; y < h; ++y) {
                     lines[(size_t)y * (size_t)w + (size_t)x] = from[flip_y ? h - 1 - y : y];
                 }
@@ -380,7 +382,8 @@ bool turned_picture_begin(void *data, int32_t w, int32_t h, int32_t stride)
     }
     for (int i = 0; i < PICTURES; ++i) {
         if (!s_pictures[i].data) {
-            s_pictures[i] = (picture_t){.data = data, .w = w, .h = h, .stride = stride, .flip_y = s_turned.flip_y};
+            s_pictures[i] = (picture_t){.data = data, .w = w, .h = h, .stride = stride, .flip_y = s_turned.flip_y,
+                                        .flip_x = s_turned.flip_x};
             return true;
         }
     }
@@ -399,7 +402,7 @@ void turned_picture_put(void *data, const void *band, int32_t band_stride, int32
     /* A column at a time: each takes `rows` pixels in a row, so the picture (in PSRAM) is written in runs. */
     for (int32_t x = 0; x < pic->w; ++x) {
         const uint8_t *from = (const uint8_t *)band + (size_t)x * 2;
-        uint16_t *column = (uint16_t *)pic->data + (size_t)x * (size_t)pic->h;
+        uint16_t *column = (uint16_t *)(uintptr_t)picture_column(pic, x);
         if (pic->flip_y) {
             uint16_t *to = column + (pic->h - 1 - y0);
             for (int32_t y = 0; y < rows; ++y, from += band_stride) {
@@ -412,6 +415,16 @@ void turned_picture_put(void *data, const void *band, int32_t band_stride, int32
             }
         }
     }
+}
+
+bool turned_picture_known(const void *data)
+{
+    for (int i = 0; i < PICTURES; ++i) {
+        if (data && s_pictures[i].data == data) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void turned_picture_forget(const void *data)

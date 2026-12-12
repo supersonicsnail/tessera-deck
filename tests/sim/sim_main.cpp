@@ -141,6 +141,14 @@ static std::string handle(const std::string &line) {
             bsp_display_unlock();
         }
         reply = std::string("{\"ok\":true,\"turned\":") + (bsp_display_draws_turned() ? "true" : "false") + "}";
+    } else if (!strcmp(cmd->valuestring, "glide")) {
+        // Swipe frames put together from the pictures (default), or drawn by LVGL: for pixel comparisons between the two.
+        const cJSON *on = cJSON_GetObjectItemCaseSensitive(request, "on");
+        if (cJSON_IsBool(on) && bsp_display_lock(2000)) {
+            bsp_display_allow_glide(cJSON_IsTrue(on));
+            bsp_display_unlock();
+        }
+        reply = "{\"ok\":true}";
     } else if (!strcmp(cmd->valuestring, "redraw_bench")) {
         reply = "{\"ok\":true,\"bench\":" + sim_redraw_bench(static_cast<int>(number("count", 5))) + ",\"instr\":" +
                 std::to_string(sim_instructions()) + "}";

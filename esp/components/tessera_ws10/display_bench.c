@@ -400,6 +400,44 @@ int bsp_display_bench_copy(char *json, size_t size)
         used += snprintf(json + used, size - (size_t)used, ",\"dma2d%d_keys\":%.2f,\"dma2d%d_full\":%.2f", burst,
                          best == INT64_MAX ? -1.0 : best / 1000.0, burst, best_full == INT64_MAX ? -1.0 : best_full / 1000.0);
     }
+    /* Two DMA2D handles at once, each half of the keys window: do two channels share PSRAM better than one? */
+    {
+        const async_memcpy_dma2d_config_t config = {.backlog = 4, .dma_burst_size = 128};
+        async_memcpy_dma2d_handle_t two[2] = {NULL, NULL};
+        SemaphoreHandle_t both = xSemaphoreCreateCounting(4, 0);
+        if (both && esp_async_memcpy_install_dma2d(&config, &two[0]) == ESP_OK &&
+            esp_async_memcpy_install_dma2d(&config, &two[1]) == ESP_OK) {
+            int64_t best = INT64_MAX;
+            for (int run = 0; run < RUNS; ++run) {
+                const int64_t start = esp_timer_get_time();
+                bool ok = true;
+                for (int half = 0; half < 2; ++half) {
+                    const async_memcpy_dma2d_trans_desc_t window = {
+                        .src_buffer = src, .src_stride = 706, .src_height = 1120, .src_y = (uint32_t)half * 560,
+                        .dst_buffer = dst, .dst_stride = PANEL_W, .dst_height = PANEL_H, .dst_x = 76,
+                        .dst_y = 132 + (uint32_t)half * 560,
+                        .copy_width = 706, .copy_height = 560, .pixel_format = ESP_COLOR_FOURCC_RGB16,
+                    };
+                    ok = ok && esp_async_memcpy_dma2d(two[half], &window, dma2d_isr, both) == ESP_OK;
+                }
+                ok = ok && xSemaphoreTake(both, pdMS_TO_TICKS(500)) == pdTRUE && xSemaphoreTake(both, pdMS_TO_TICKS(500)) == pdTRUE;
+                if (ok) {
+                    best = BENCH_MIN(best, esp_timer_get_time() - start);
+                }
+            }
+            used += snprintf(json + used, size - (size_t)used, ",\"dma2d128x2_keys\":%.2f", best == INT64_MAX ? -1.0 : best / 1000.0);
+        } else {
+            used += snprintf(json + used, size - (size_t)used, ",\"dma2d128x2_keys\":\"no second channel\"");
+        }
+        for (int i = 0; i < 2; ++i) {
+            if (two[i]) {
+                esp_async_memcpy_uninstall_dma2d(two[i]);
+            }
+        }
+        if (both) {
+            vSemaphoreDelete(both);
+        }
+    }
     /* Correct? The last copy's first row, checked by the CPU. */
     esp_cache_msync(dst, FRAME_BYTES, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
     used += snprintf(json + used, size - (size_t)used, ",\"same\":%s", memcmp(dst, src, PANEL_W * 2) ? "false" : "true");

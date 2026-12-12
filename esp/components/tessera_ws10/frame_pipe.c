@@ -33,6 +33,7 @@
 #include "esp_lcd_mipi_dsi.h"
 #include "esp_lcd_panel_ops.h"
 #include "driver/ppa.h"
+#include "esp_private/async_memcpy_dma2d.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "lvgl_private.h"  /* the display's list of invalidated areas, read at the start of each frame */
@@ -59,6 +60,12 @@ static const char *TAG = "frame";
 /* Tile columns when the UI gives no cuts: this wide (landscape). */
 #define TILE_DEFAULT_W  160
 #define TILE_CUTS_MAX   24
+/* Rows of the background tile the glide fills its gaps from (the box height wide). */
+#define GLIDE_TILE_ROWS 64
+/* DMA2D bursts for the glide's copies: 128 bytes copy a swipe's 1.6 MB in 11.5 ms, 64 bytes in 17 (FQ_COPY). */
+#ifndef GLIDE_DMA2D_BURST
+#define GLIDE_DMA2D_BURST 128
+#endif
 /* Frames the trace keeps between two reads (FQ_TRACE): over four seconds at 60 Hz. */
 #define TRACE_LEN         256
 
@@ -76,7 +83,7 @@ typedef struct {
     bool in_frame;                   /* a stripe of the current frame has already been flushed */
     lv_area_t changed[MAX_AREAS];    /* panel areas the frame on the glass changed; the back buffer lacks them */
     int changed_n;                   /* -1: the whole screen */
-    lv_area_t drawing[MAX_AREAS];    /* panel areas the frame being drawn covers */
+    lv_area_t drawing[MAX_AREAS + 1];/* panel areas the frame being drawn covers (+1: the glide's box) */
     int drawing_n;
     frame_pipe_stats_t stats;
     volatile bool dry_run;           /* speed tests: draw, but keep the frame buffers out of it */
@@ -98,11 +105,24 @@ typedef struct {
     uint32_t frame_start_us;         /* when the frame being drawn started, 0: not started by the pacer */
     uint32_t frame_scan;
     uint64_t frame_px0;
+    uint32_t frame_lag_us, frame_wait_us;
     volatile int32_t showing;        /* trace entry of the frame waiting for its swap, -1: none */
     volatile int32_t shown_slot;     /* ... set by the interrupt once it is on the glass, with shown_scan */
     int16_t xcuts[TILE_CUTS_MAX], ycuts[TILE_CUTS_MAX];
     int nx, ny;
     uint32_t buffer_px;              /* pixels a draw buffer holds */
+
+    /* The glide (frame_pipe_set_glide): an area of the screen put together by the PPA from turned pictures. */
+    frame_pipe_glide_t glide;
+    bool glide_on;
+    bool glide_due;                  /* this frame puts the glide's box together */
+    lv_area_t glide_panel;           /* the box, turned to the panel */
+    uint16_t *glide_tile;            /* GLIDE_TILE_ROWS x fb_w pixels of the background, PSRAM */
+    uint16_t glide_tile_bg;
+    int32_t glide_tile_h;            /* the row length the tile was filled for (0: not yet) */
+    async_memcpy_dma2d_handle_t dma2d;
+    SemaphoreHandle_t glide_done;
+    int glide_pending;               /* copies issued and not yet waited for */
     volatile uint32_t shown_scan;
 } pipe_t;
 
@@ -158,9 +178,32 @@ static IRAM_ATTR bool on_scan_done(esp_lcd_panel_handle_t panel, esp_lcd_dpi_pan
 
 /* --------------------------------------------------------------------------------------------------- helpers */
 
-/* Copy one panel area from the front buffer into the back buffer with the PPA (no turn). */
+static void glide_wait(pipe_t *pipe, int n);
+static bool on_glide_copied(async_memcpy_dma2d_handle_t mcp, async_memcpy_dma2d_event_data_t *event, void *arg);
+
+/* Copy one panel area from the front buffer into the back buffer: by the DMA2D (about twice the PPA's speed, FQ_COPY),
+ * not waited for (end_frame waits, or the caller), or else by the PPA. */
 static void copy_from_front(pipe_t *pipe, const lv_area_t *area)
 {
+    if (pipe->dma2d) {
+        const async_memcpy_dma2d_trans_desc_t copy = {
+            .src_buffer = pipe->fb[!pipe->back], .src_stride = (uint32_t)pipe->fb_w, .src_height = (uint32_t)pipe->fb_h,
+            .src_x = (uint32_t)area->x1, .src_y = (uint32_t)area->y1,
+            .dst_buffer = pipe->fb[pipe->back], .dst_stride = (uint32_t)pipe->fb_w, .dst_height = (uint32_t)pipe->fb_h,
+            .dst_x = (uint32_t)area->x1, .dst_y = (uint32_t)area->y1,
+            .copy_width = (uint32_t)lv_area_get_width(area), .copy_height = (uint32_t)lv_area_get_height(area),
+            .pixel_format = ESP_COLOR_FOURCC_RGB16,
+        };
+        esp_err_t err;
+        while ((err = esp_async_memcpy_dma2d(pipe->dma2d, &copy, on_glide_copied, pipe)) == ESP_ERR_INVALID_STATE) {
+            glide_wait(pipe, 1);
+        }
+        if (err == ESP_OK) {
+            ++pipe->glide_pending;
+            pipe->stats.synced_px += (uint64_t)lv_area_get_size(area);
+            return;
+        }
+    }
     const ppa_srm_oper_config_t op = {
         .in = {
             .buffer = pipe->fb[!pipe->back],
@@ -211,12 +254,191 @@ static void sync_ahead(pipe_t *pipe)
     lv_area_t step = *owed;
     step.y2 = LV_MIN(owed->y2, owed->y1 + SYNC_STEP_ROWS - 1);
     copy_from_front(pipe, &step);
+    glide_wait(pipe, -1);  /* done before anything else may draw there */
     pipe->stats.synced_ahead_px += (uint64_t)lv_area_get_size(&step);
     if (step.y2 == owed->y2) {
         --pipe->changed_n;
     } else {
         owed->y1 = step.y2 + 1;
     }
+}
+
+/* ------------------------------------------------------------------------------------------------------ glide */
+
+/* Waits for `n` of the glide's copies (all of them: -1). */
+static void glide_wait(pipe_t *pipe, int n)
+{
+    for (; pipe->glide_pending > 0 && n != 0; --n) {
+        if (xSemaphoreTake(pipe->glide_done, pdMS_TO_TICKS(PPA_TIMEOUT_MS)) != pdTRUE) {
+            ++pipe->stats.ppa_timeouts;
+            pipe->glide_pending = 0;
+            return;
+        }
+        --pipe->glide_pending;
+    }
+}
+
+/* Copies by the DMA2D finished (its interrupt): one give each. */
+static IRAM_ATTR bool on_glide_copied(async_memcpy_dma2d_handle_t mcp, async_memcpy_dma2d_event_data_t *event, void *arg)
+{
+    (void)mcp;
+    (void)event;
+    BaseType_t woken = pdFALSE;
+    xSemaphoreGiveFromISR(((pipe_t *)arg)->glide_done, &woken);
+    return woken == pdTRUE;
+}
+
+/* One DMA2D copy into the back buffer at panel (x, y): rows `row`.. of `src` (pixels `stride` a row, `height` rows),
+ * whole rows of it. Not waited for: end_frame does, before the swap. */
+static void glide_copy(pipe_t *pipe, const void *src, int32_t stride, int32_t height, int32_t row, int32_t rows,
+                       int32_t x, int32_t y)
+{
+    const async_memcpy_dma2d_trans_desc_t copy = {
+        .src_buffer = src, .src_stride = (uint32_t)stride, .src_height = (uint32_t)height, .src_y = (uint32_t)row,
+        .dst_buffer = pipe->fb[pipe->back], .dst_stride = (uint32_t)pipe->fb_w, .dst_height = (uint32_t)pipe->fb_h,
+        .dst_x = (uint32_t)x, .dst_y = (uint32_t)y,
+        .copy_width = (uint32_t)stride, .copy_height = (uint32_t)rows,
+        .pixel_format = ESP_COLOR_FOURCC_RGB16,
+    };
+    esp_err_t err;
+    while ((err = esp_async_memcpy_dma2d(pipe->dma2d, &copy, on_glide_copied, pipe)) == ESP_ERR_INVALID_STATE) {
+        glide_wait(pipe, 1);  /* the queue is full: one done makes room */
+    }
+    if (err != ESP_OK) {
+        ++pipe->stats.ppa_errors;
+        return;
+    }
+    ++pipe->glide_pending;
+    pipe->stats.glide_px += (uint64_t)stride * (uint64_t)rows;
+}
+
+/* Landscape columns x1..x2 of the box: the first panel row they take (they take the rows after it too). */
+static int32_t glide_row(const pipe_t *pipe, int32_t x1, int32_t x2)
+{
+    lv_area_t a = {x1, pipe->glide.box.y1, x2, pipe->glide.box.y2};
+    lv_display_rotate_area(pipe->display, &a);
+    return a.y1;
+}
+
+/* Landscape columns x1..x2 of the box in the background colour, from a tile of it. */
+static void glide_fill(pipe_t *pipe, int32_t x1, int32_t x2)
+{
+    if (x1 > x2) {
+        return;
+    }
+    const int32_t h = lv_area_get_height(&pipe->glide.box);
+    if (pipe->glide_tile_bg != pipe->glide.bg || pipe->glide_tile_h != h) {
+        for (int32_t i = 0; i < h * GLIDE_TILE_ROWS; ++i) {
+            pipe->glide_tile[i] = pipe->glide.bg;
+        }
+        /* (the DMA2D copy writes its source back from the cache itself) */
+        pipe->glide_tile_bg = pipe->glide.bg;
+        pipe->glide_tile_h = h;
+    }
+    int32_t y = glide_row(pipe, x1, x2);
+    for (int32_t left = x2 - x1 + 1; left > 0; left -= GLIDE_TILE_ROWS) {
+        const int32_t rows = LV_MIN(left, GLIDE_TILE_ROWS);
+        glide_copy(pipe, pipe->glide_tile, h, GLIDE_TILE_ROWS, 0, rows, pipe->glide_panel.x1, y);
+        y += rows;
+    }
+}
+
+/* The box into the back buffer: the parts of the pictures inside it, the background between and beside them. */
+static void glide_compose(pipe_t *pipe)
+{
+    const frame_pipe_glide_t *g = &pipe->glide;
+    /* A turned picture holds its columns (landscape x) as rows of panel pixels, in the panel's order: rotation 90
+     * puts the last column first (turned_draw.c). So a run of columns is a run of rows, one 2D copy. */
+    const bool last_first = lv_display_get_rotation(pipe->display) == LV_DISPLAY_ROTATION_90;
+    int32_t open_from = g->box.x1;  /* left to right, as the UI's own drawing of it */
+    for (int i = 0; i < g->n; ++i) {
+        const frame_pipe_glide_pic_t *pic = &g->pic[i];
+        const int32_t x1 = LV_MAX(pic->x, g->box.x1), x2 = LV_MIN(pic->x + pic->w - 1, g->box.x2);
+        if (x1 > x2) {
+            continue;
+        }
+        glide_fill(pipe, open_from, x1 - 1);
+        const int32_t c1 = x1 - pic->x, c2 = x2 - pic->x;
+        glide_copy(pipe, pic->data, pic->h, pic->w, last_first ? pic->w - 1 - c2 : c1, c2 - c1 + 1,
+                   pipe->glide_panel.x1, glide_row(pipe, x1, x2));
+        open_from = x2 + 1;
+    }
+    glide_fill(pipe, open_from, g->box.x2);
+    ++pipe->stats.glide_frames;
+}
+
+/* Whether anything is drawn over the glide's object inside its box: later siblings of it and of every parent, and the
+ * top and system layers. Then LVGL draws it all as usual. */
+static bool glide_covered(const pipe_t *pipe)
+{
+    const lv_area_t *box = &pipe->glide.box;
+    for (lv_obj_t *obj = pipe->glide.under; obj && lv_obj_get_parent(obj); obj = lv_obj_get_parent(obj)) {
+        lv_obj_t *parent = lv_obj_get_parent(obj);
+        const uint32_t n = lv_obj_get_child_count(parent);
+        for (uint32_t i = (uint32_t)lv_obj_get_index(obj) + 1; i < n; ++i) {
+            lv_obj_t *above = lv_obj_get_child(parent, (int32_t)i);
+            lv_area_t at;
+            lv_obj_get_coords(above, &at);
+            if (!lv_obj_is_hidden(above) && lv_area_is_on(&at, box)) {
+                return true;
+            }
+        }
+    }
+    lv_obj_t *layers[2] = {lv_display_get_layer_top(pipe->display), lv_display_get_layer_sys(pipe->display)};
+    for (int l = 0; l < 2; ++l) {
+        for (uint32_t i = 0; layers[l] && i < lv_obj_get_child_count(layers[l]); ++i) {
+            lv_obj_t *above = lv_obj_get_child(layers[l], (int32_t)i);
+            lv_area_t at;
+            lv_obj_get_coords(above, &at);
+            if (!lv_obj_is_hidden(above) && lv_area_is_on(&at, box)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/* Takes the glide's box out of what LVGL draws this frame. False (nothing changed) when no area reaches it, the result
+ * would not fit LVGL's list, or something is drawn over it. */
+static bool glide_take(pipe_t *pipe, lv_display_t *display)
+{
+    if (!pipe->glide_on || pipe->dry_run || !pipe->glide_tile || !pipe->dma2d || lv_obj_is_hidden(pipe->glide.under)) {
+        return false;
+    }
+    const lv_area_t *box = &pipe->glide.box;
+    lv_area_t out[LV_INV_BUF_SIZE];
+    int n = 0;
+    bool hit = false;
+    for (uint32_t i = 0; i < display->inv_p; ++i) {
+        if (display->inv_area_joined[i]) {
+            continue;
+        }
+        lv_area_t parts[4];
+        const int8_t c = lv_area_diff(parts, &display->inv_areas[i], box);
+        if (c < 0) {
+            if (n == LV_INV_BUF_SIZE) {
+                return false;
+            }
+            out[n++] = display->inv_areas[i];
+            continue;
+        }
+        hit = true;
+        for (int k = 0; k < c; ++k) {
+            if (n == LV_INV_BUF_SIZE) {
+                return false;
+            }
+            out[n++] = parts[k];
+        }
+    }
+    if (!hit || glide_covered(pipe)) {
+        return false;
+    }
+    memcpy(display->inv_areas, out, sizeof(lv_area_t) * (size_t)n);
+    memset(display->inv_area_joined, 0, sizeof(display->inv_area_joined));
+    display->inv_p = (uint16_t)n;
+    pipe->glide_panel = *box;
+    lv_display_rotate_area(display, &pipe->glide_panel);
+    return true;
 }
 
 /* The first stripe of a frame: wait until the back buffer is off the glass, then bring it up to date. */
@@ -235,7 +457,8 @@ static void begin_frame(pipe_t *pipe, lv_display_t *display)
             pipe->swap_pending = false;  /* the panel stopped: draw on rather than freeze */
             ++pipe->stats.scan_timeouts;
         }
-        pipe->stats.scan_wait_us += (uint64_t)(esp_timer_get_time() - started);
+        pipe->frame_wait_us = (uint32_t)(esp_timer_get_time() - started);
+        pipe->stats.scan_wait_us += pipe->frame_wait_us;
     }
 
     /* The areas this frame draws, turned to the panel's orientation. */
@@ -247,6 +470,9 @@ static void begin_frame(pipe_t *pipe, lv_display_t *display)
         lv_area_t area = display->inv_areas[i];
         lv_display_rotate_area(display, &area);
         pipe->drawing[pipe->drawing_n++] = area;
+    }
+    if (pipe->glide_due) {
+        pipe->drawing[pipe->drawing_n++] = pipe->glide_panel;
     }
 
     if (pipe->changed_n < 0) {
@@ -288,11 +514,15 @@ static void begin_frame(pipe_t *pipe, lv_display_t *display)
         }
     }
     pipe->changed_n = 0;
+    if (pipe->glide_due) {
+        glide_compose(pipe);
+    }
 }
 
 /* After the last stripe: show the back buffer from the next scan on. */
 static void end_frame(pipe_t *pipe)
 {
+    glide_wait(pipe, -1);  /* the glide's copies are in place */
     /* Only the rows this frame touched need a cache write-back (the PPA wrote them by DMA, so it is cheap). */
     int32_t top = pipe->fb_h, bottom = 0;
     for (int i = 0; i < pipe->drawing_n; ++i) {
@@ -311,6 +541,9 @@ static void end_frame(pipe_t *pipe)
     entry->paced_scan = pipe->frame_scan;
     entry->shown_scan = 0;
     entry->px = (uint32_t)(pipe->stats.flushed_px - pipe->frame_px0);
+    entry->lag_us = (uint16_t)LV_MIN(pipe->frame_lag_us, 65535u);
+    entry->wait_us = (uint16_t)LV_MIN(pipe->frame_wait_us, 65535u);
+    pipe->frame_lag_us = pipe->frame_wait_us = 0;
     pipe->frame_start_us = 0;
     pipe->showing = -1;
     esp_lcd_panel_draw_bitmap(pipe->panel, 0, top, pipe->fb_w, bottom, pipe->fb[pipe->back]);
@@ -322,8 +555,13 @@ static void end_frame(pipe_t *pipe)
     pipe->swap_pending = true;
     pipe->trace_head = pipe->trace_head + 1;
 
+    if (pipe->drawing_n > MAX_AREAS) {  /* the glide's box on top of LVGL's own limit: fold it into the last */
+        lv_area_join(&pipe->drawing[MAX_AREAS - 1], &pipe->drawing[MAX_AREAS - 1], &pipe->drawing[MAX_AREAS]);
+        pipe->drawing_n = MAX_AREAS;
+    }
     memcpy(pipe->changed, pipe->drawing, sizeof(lv_area_t) * (size_t)pipe->drawing_n);
-    pipe->changed_n = pipe->drawing_n;  /* at most MAX_AREAS, LVGL's own limit */
+    pipe->changed_n = pipe->drawing_n;
+    pipe->glide_due = false;
     pipe->back = !pipe->back;
     pipe->in_frame = false;
     ++pipe->stats.frames;
@@ -400,10 +638,19 @@ static void cut_into_tiles(pipe_t *pipe, lv_display_t *display)
     display->inv_p = (uint16_t)out;
 }
 
-/* Before LVGL draws anything of a frame: its areas cut into tiles. */
+/* Before LVGL draws anything of a frame: the glide's box taken out, the rest cut into tiles. A frame with nothing
+ * else to draw is the glide alone: LVGL then flushes nothing, so it is put together and shown here. */
 static void render_start(lv_event_t *event)
 {
-    cut_into_tiles(&s_pipe, lv_event_get_target(event));
+    pipe_t *pipe = &s_pipe;
+    lv_display_t *display = lv_event_get_target(event);
+    pipe->glide_due = glide_take(pipe, display);
+    cut_into_tiles(pipe, display);
+    if (pipe->glide_due && display->inv_p == 0) {
+        pipe->in_frame = true;
+        begin_frame(pipe, display);
+        end_frame(pipe);
+    }
 }
 
 /* ------------------------------------------------------------------------------------------------- LVGL hooks */
@@ -510,6 +757,13 @@ static void pace(lv_timer_t *timer)
         }
         return;
     }
+    /* A glide frame is only copies into the back buffer, so it cannot start before that buffer leaves the glass. Begun
+     * while the last frame still waits for its swap, it would wait for it and end past the next end of scan, and so
+     * would every frame after it (each begun as the one before ends). So it waits here for the swap and begins at the
+     * start of a scan, with the whole scan ahead of it. Frames LVGL draws start at once: they draw while they wait. */
+    if (new_scan && pipe->swap_pending && pipe->glide_on) {
+        return;
+    }
     if (new_scan && scans - pipe->paced_scan > 1 && pipe->paced_scan) {
         pipe->stats.scans_missed += scans - pipe->paced_scan - 1;
     }
@@ -540,6 +794,7 @@ static void pace(lv_timer_t *timer)
         if (!refresh->paused) {
             pipe->frame_start_us = (uint32_t)now;
             pipe->frame_scan = new_scan ? scans : 0;
+            pipe->frame_lag_us = new_scan ? (uint32_t)now - pipe->scan_at_us : 0;
             lv_display_refr_timer(refresh);
             pipe->frame_start_us = 0;  /* nothing was flushed: no frame */
         } else {
@@ -652,6 +907,13 @@ esp_err_t frame_pipe_start(esp_lcd_panel_handle_t panel, int32_t panel_w, int32_
     pace_start(pipe, display);
     pipe->stats.stripe_lines = stripe_lines;
     pipe->buffer_px = (uint32_t)(buffer_bytes / sizeof(uint16_t));
+    /* The glide: a background tile in PSRAM and the DMA2D. Without either there is no glide (LVGL draws it all). */
+    pipe->glide_done = xSemaphoreCreateCounting(64, 0);
+    const async_memcpy_dma2d_config_t dma2d_config = {.backlog = 8, .dma_burst_size = GLIDE_DMA2D_BURST};
+    if (pipe->glide_done && esp_async_memcpy_install_dma2d(&dma2d_config, &pipe->dma2d) == ESP_OK) {
+        pipe->glide_tile = heap_caps_aligned_calloc(64, (size_t)pipe->fb_w * GLIDE_TILE_ROWS, sizeof(uint16_t),
+                                                    MALLOC_CAP_SPIRAM);
+    }
     pipe->stats.draw_internal = internal;
     ESP_LOGI(TAG, "two frame buffers, %u-line stripes in %s, %s", (unsigned)stripe_lines,
              internal ? "internal RAM" : "PSRAM", turned_draw_on() ? "drawn turned" : "turned by the PPA");
@@ -687,6 +949,19 @@ int frame_pipe_trace_take(frame_pipe_trace_t *out, int max)
     }
     pipe->trace_read = head;
     return n;
+}
+
+void frame_pipe_set_glide(const frame_pipe_glide_t *glide)
+{
+    pipe_t *pipe = &s_pipe;
+    pipe->glide_on = glide && glide->under && glide->n >= 0 && glide->n <= 2 &&
+                     lv_area_get_height(&glide->box) <= pipe->fb_w;
+    for (int i = 0; pipe->glide_on && i < glide->n; ++i) {
+        pipe->glide_on = glide->pic[i].data && glide->pic[i].h == lv_area_get_height(&glide->box);
+    }
+    if (pipe->glide_on) {
+        pipe->glide = *glide;
+    }
 }
 
 void frame_pipe_set_tile_cuts(const int16_t *xs, int nx, const int16_t *ys, int ny)
