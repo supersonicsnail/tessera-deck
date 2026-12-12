@@ -163,15 +163,15 @@ Which way should I build it?""" + ''.join(f"\n\nNote {n}: more detail so the mes
 
 
 def t3_scenes(panel, link, heartbeat):
-    """The T3 Code screen: the list of threads, an opened question, scrolling, quick replies and a sent answer."""
+    """The T3 Code screen: the list of threads, an opened question, scrolling, a sent answer and T3's suggestion."""
     def lanes(threads, **extra):
         line = t3_link.lanes_payload(threads, T3_PROJECTS, T3_ACTIVITY)
         if extra:
             line = json.dumps(dict(json.loads(line), **extra), separators=(',', ':'))
         return send(link, 'AD_T3 ' + line, wait='AD_T3')
 
-    def opened(thread, request, text):
-        send(link, 'AD_T3_DETAIL ' + t3_link.detail_payload(thread, T3_PROJECTS, request), wait='AD_T3_DETAIL')
+    def opened(thread, request, text, suggestion=''):
+        send(link, 'AD_T3_DETAIL ' + t3_link.detail_payload(thread, T3_PROJECTS, request, suggestion), wait='AD_T3_DETAIL')
         for line in t3_link.text_payloads(thread['threadId'], text):
             send(link, 'AD_T3_TEXT ' + line, wait='AD_T3_TEXT')
         panel.sleep(60)
@@ -214,7 +214,18 @@ def t3_scenes(panel, link, heartbeat):
         panel.tap((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
         opened(T3_THREADS[1], None, 'Running the touch tests now. 12 of 40 pass; the rest wait for the GT9271 '
                'register map, which I am reading from the Goodix datasheet.')
-        yield 't3-working', 'a working thread: quick replies and Stop'
+        yield 't3-working', 'a working thread: nothing offered on the right, only Stop'
+        panel.tap(*_back_button(panel))
+        panel.sleep(60)
+    panel.sleep(100)
+    done = next((t for t in T3_THREADS if t.get('_state') == 'done'), None)
+    box = panel.find(done['title']) if done else None
+    if box:
+        send(link, heartbeat)
+        panel.tap((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+        opened(done, None, 'Merged the nightly build fix. CI is green on Windows and Linux.',
+               suggestion='Now tag a release candidate and run the release dry run')
+        yield 't3-suggested', "a finished thread: T3's suggested next message and Send"
         panel.tap(*_back_button(panel))
         panel.sleep(60)
 

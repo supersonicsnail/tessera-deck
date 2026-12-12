@@ -1003,8 +1003,9 @@ struct FastT3Label {
     lv_color_t color{};
     lv_text_align_t align=LV_TEXT_ALIGN_LEFT;
     bool draw=false,hid=false;
+    char fitted[200]{};  /* the text, cut to one line with an ellipsis when it is wider than the label */
 };
-struct FastT3Lane {FastT3Label item[4]{};};
+struct FastT3Lane {FastT3Label item[6]{};};  /* name, line, state word, time, Settle and Snooze icons */
 FastT3Lane t3_fast[DECK_T3_MAX]{};
 void sync_fast_t3_item(FastT3Label& fl,lv_obj_t *obj,lv_text_align_t align) {
     fl.obj=obj;fl.align=align;fl.draw=false;fl.hid=false;
@@ -1013,8 +1014,20 @@ void sync_fast_t3_item(FastT3Label& fl,lv_obj_t *obj,lv_text_align_t align) {
     fl.color=lv_obj_get_style_text_color(obj,LV_PART_MAIN);
     const char *txt=lv_label_get_text(obj);
     if(!lv_obj_is_hidden(obj)&&txt&&txt[0]){
+        /* A text wider than the label is cut here, once, to whole characters and an ellipsis on one line; the fast
+         * draw then covers long titles too, instead of LVGL's dot mode laying the label out on every frame. */
         const int32_t w=lv_obj_get_style_width(obj,LV_PART_MAIN),h=lv_obj_get_style_height(obj,LV_PART_MAIN);
-        lv_point_t sz;lv_text_get_size(&sz,txt,fl.font,0,0,w,LV_TEXT_FLAG_NONE);
+        lv_point_t sz;lv_text_get_size(&sz,txt,fl.font,0,0,LV_COORD_MAX,LV_TEXT_FLAG_NONE);
+        size_t keep=strnlen(txt,sizeof(fl.fitted)-4);
+        if(sz.x<=w&&keep==strlen(txt))snprintf(fl.fitted,sizeof(fl.fitted),"%s",txt);
+        else for(;;){
+            while(keep>0&&(static_cast<uint8_t>(txt[keep])&0xC0)==0x80)--keep;  /* never half a character */
+            while(keep>0&&txt[keep-1]==' ')--keep;
+            snprintf(fl.fitted,sizeof(fl.fitted),"%.*s\xE2\x80\xA6",static_cast<int>(keep),txt);
+            lv_text_get_size(&sz,fl.fitted,fl.font,0,0,LV_COORD_MAX,LV_TEXT_FLAG_NONE);
+            if(sz.x<=w||keep==0)break;
+            --keep;
+        }
         fl.draw=sz.x<=w&&sz.y<=h;
     }
 }
@@ -1035,7 +1048,7 @@ void fast_t3_draw(lv_event_t *event) {
     for(auto& fl:lane->item){
         if(!fl.draw||!fl.obj||fl.obj->hidden)continue;
         if(lv_area_is_on(&clip,&fl.obj->coords)){
-            dsc.align=fl.align;dsc.color=fl.color;dsc.font=fl.font;dsc.text=lv_label_get_text(fl.obj);
+            dsc.align=fl.align;dsc.color=fl.color;dsc.font=fl.font;dsc.text=fl.fitted;
             lv_draw_label(layer,&dsc,&fl.obj->coords);
         }
         fl.obj->hidden=1;fl.hid=true;
@@ -1077,9 +1090,62 @@ bool update_t3(const deck_t3_lane_t *list,int count,const char *problem,bool aut
     return true;
 }
 void open_t3(const deck_t3_lane_t& lane);
+/* Settle and Snooze on each row, as in T3 Code's sidebar. The host passes them to T3 (t3_thread_organize); the
+ * thread then leaves the list at the next update. Snooze first asks how long, in a small card over the list. */
+constexpr int T3RowSettle=1,T3RowSnooze=2;
+lv_obj_t *t3_snooze_card=nullptr;int t3_snooze_lane=-1;
+const char *const T3SnoozeKeys[3]={"1h","3h","morning"};
+const char *const T3SnoozeWords[3]={"1 hour","3 hours","Tomorrow, 9:00"};
+lv_obj_t *t3_row_object(int index);
+void t3_row_line(const char *what,const char *id,const char *rest) {
+    char line[112];snprintf(line,sizeof(line),"{\"type\":\"t3\",\"do\":\"%s\",\"id\":\"%s\"%s}",what,id,rest);deck_model_queue_line(line);
+}
+void t3_close_snooze() {if(t3_snooze_card){lv_obj_delete(t3_snooze_card);t3_snooze_card=nullptr;}t3_snooze_lane=-1;}
+void t3_put_away(int index,const char *what,const char *rest) {
+    /* The row fades until the host's next list drops it; a host that refuses brings it back with a notice. */
+    t3_row_line(what,t3_shown[index].id,rest);
+    if(auto *row=t3_row_object(index)){lv_obj_set_style_opa(row,LV_OPA_40,0);lv_obj_remove_flag(row,LV_OBJ_FLAG_CLICKABLE);}
+}
+void t3_snooze_pressed(lv_event_t *event) {
+    const int choice=static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(event)));
+    const int index=t3_snooze_lane;t3_close_snooze();
+    if(choice<0||choice>=3||index<0||index>=t3_count||deck_model_locked()||!deck_model_host_linked(HostTimeoutMs))return;
+    char rest[24];snprintf(rest,sizeof(rest),",\"for\":\"%s\"",T3SnoozeKeys[choice]);t3_put_away(index,"snooze",rest);
+}
+void t3_open_snooze(int index) {
+    t3_close_snooze();t3_snooze_lane=index;
+    const int W=sc(330),ButtonH=sc(58),Gap=sc(10),H=sc(56)+4*(ButtonH+Gap)+sc(8);
+    auto *card=t3_snooze_card=box(t3_area,ContentW-W-sc(12),LV_CLAMP(0,index*(LaneH+sc(10))+LaneH/2-H/2,lv_obj_get_height(t3_area)-H),W,H,sc(18),RailBg);
+    lv_obj_set_style_border_width(card,2,0);lv_obj_set_style_border_color(card,lv_color_hex(Line),0);
+    lv_obj_add_flag(card,LV_OBJ_FLAG_CLICKABLE);  /* a tap on the card's edge is not a tap on the row under it */
+    label(card,"Snooze until",sc(18),sc(16),W-sc(36),fit(&fq_font_dejavu_bold_20),Muted);
+    for(int i=0;i<4;++i){
+        auto *button=lv_button_create(card);flat(button,i<3?Card:RailBg);
+        lv_obj_set_pos(button,sc(14),sc(56)+i*(ButtonH+Gap));lv_obj_set_size(button,W-sc(28),ButtonH);lv_obj_set_style_radius(button,sc(14),0);
+        lv_obj_set_style_border_width(button,i<3?2:0,0);lv_obj_set_style_border_color(button,lv_color_hex(Line),0);
+        lv_obj_set_style_bg_color(button,lv_color_hex(RailOn),LV_STATE_PRESSED);
+        auto *caption=label(button,i<3?T3SnoozeWords[i]:"Cancel",0,0,W-sc(28),fit(&fq_font_dejavu_bold_20),i<3?Text:Muted);
+        lv_obj_set_style_text_align(caption,LV_TEXT_ALIGN_CENTER,0);lv_obj_center(caption);lv_obj_set_clickable(caption,false);
+        lv_obj_add_event_cb(button,t3_snooze_pressed,LV_EVENT_CLICKED,reinterpret_cast<void*>(static_cast<intptr_t>(i<3?i:-1)));
+    }
+}
+void t3_row_action(int index,int action) {
+    if(index<0||index>=t3_count||deck_model_locked()||!deck_model_host_linked(HostTimeoutMs))return;
+    if(action==T3RowSettle){t3_close_snooze();t3_put_away(index,"settle","");}
+    else if(action==T3RowSnooze){if(t3_snooze_lane==index)t3_close_snooze();else t3_open_snooze(index);}
+}
+lv_obj_t *t3_rows[DECK_T3_MAX]{};
+constexpr int T3ActW=72;
+int t3_action_x(int a) {return ContentW-sc(16)-(2-a)*sc(T3ActW)-(1-a)*sc(12);}  /* a row's Settle (0) and Snooze (1) */
+lv_obj_t *t3_row_object(int index) {return index>=0&&index<DECK_T3_MAX?t3_rows[index]:nullptr;}
 void t3_lane_pressed(lv_event_t *event) {
     const int index=slot_of(event);
     if(index<0||index>=t3_count||deck_model_locked())return;
+    lv_point_t point{};if(lv_indev_t *indev=lv_indev_active())lv_indev_get_point(indev,&point);
+    lv_area_t row;lv_obj_get_coords(t3_rows[index],&row);
+    const int local=point.x-row.x1;  /* Settle and Snooze take a little more than their icons' width */
+    for(int a=0;a<2;++a)if(local>=t3_action_x(a)-sc(6)&&local<t3_action_x(a)+sc(T3ActW)+sc(6)){t3_row_action(index,a==0?T3RowSettle:T3RowSnooze);return;}
+    t3_close_snooze();
     open_t3(t3_shown[index]);
 }
 void build_t3() {
@@ -1089,13 +1155,14 @@ void build_t3() {
     int waiting=0;for(int i=0;i<count;++i)waiting+=list[i].state==DECK_T3_WAITING;
     if(!update_t3(list,count,problem,auth)){
         lv_display_t *display=lv_obj_get_display(t3_area);lv_display_enable_invalidation(display,false);  /* marked once, as a page of keys */
+        t3_snooze_card=nullptr;t3_snooze_lane=-1;memset(t3_rows,0,sizeof(t3_rows));  /* lv_obj_clean deletes them */
         lv_obj_clean(t3_area);t3_count=count;snprintf(t3_problem_shown,sizeof(t3_problem_shown),"%s",problem);t3_auth_shown=auth;
         memset(t3_name_label,0,sizeof(t3_name_label));memset(t3_text_label,0,sizeof(t3_text_label));memset(t3_at_label,0,sizeof(t3_at_label));
         for(auto& f:t3_fast)f=FastT3Lane{};
-        const int Gap=sc(10),RightW=sc(190),TextX=sc(48),TextW=ContentW-TextX-RightW-sc(20);
+        const int Gap=sc(10),RightW=sc(190),TextX=sc(48),ActW=sc(T3ActW),ActsW=2*ActW+sc(12)+sc(16),TextW=ContentW-TextX-RightW-ActsW-sc(20);
         for(int i=0;i<count;++i){
             const auto& lane=t3_shown[i]=list[i];const uint32_t color=t3_color(lane.state);
-            auto *button=lv_button_create(t3_area);flat(button,Card);lv_obj_set_pos(button,0,i*(LaneH+Gap));lv_obj_set_size(button,ContentW,LaneH);
+            auto *button=t3_rows[i]=lv_button_create(t3_area);flat(button,Card);lv_obj_set_pos(button,0,i*(LaneH+Gap));lv_obj_set_size(button,ContentW,LaneH);
             bsp_display_cull_children(button);
             lv_obj_set_style_radius(button,sc(18),0);lv_obj_set_style_bg_color(button,lv_color_hex(RailOn),LV_STATE_PRESSED);
             if(lane.state==DECK_T3_WAITING){lv_obj_set_style_border_width(button,2,0);lv_obj_set_style_border_color(button,lv_color_hex(Amber),0);}
@@ -1106,11 +1173,16 @@ void build_t3() {
             t3_name_label[i]=label(button,lane.name,TextX,top,TextW,name_font,lane.state==DECK_T3_IDLE||lane.state==DECK_T3_STOPPED?Soft:Text);
             char line[sizeof(lane.project)+sizeof(lane.text)+8];t3_lane_line(lane,line,sizeof(line));
             t3_text_label[i]=label(button,line,TextX,top+name_h+sc(6),TextW,line_font,Muted);
-            auto *word=label(button,t3_word(lane.state),ContentW-RightW-sc(20),top,RightW,fit(&fq_font_dejavu_bold_20),color);
+            auto *word=label(button,t3_word(lane.state),ContentW-RightW-ActsW-sc(20),top,RightW,fit(&fq_font_dejavu_bold_20),color);
             lv_obj_set_style_text_align(word,LV_TEXT_ALIGN_RIGHT,0);lv_obj_set_y(word,top+ascent(t3_name_label[i])-ascent(word));
-            t3_at_label[i]=label(button,lane.at,ContentW-RightW-sc(20),top+name_h+sc(6),RightW,line_font,Dim);
-            lv_obj_set_style_text_align(t3_at_label[i],LV_TEXT_ALIGN_RIGHT,0);
+            t3_at_label[i]=label(button,lane.at,ContentW-RightW-ActsW-sc(20),top+name_h+sc(6),RightW,line_font,Dim);
+            /* Settle (a tick) and Snooze (a clock) at the row's right end, each a finger wide. They are icons drawn
+             * with the row, not buttons of their own: t3_lane_pressed tells them apart by where the finger lifted. */
+            lv_obj_t *icons[2];
+            for(int a=0;a<2;++a)icons[a]=glyph(button,a==0?"lc:e06c":"lc:e087",t3_action_x(a)+ActW/2,LaneH/2,sc(30),Soft);
             for(auto *child:{t3_name_label[i],t3_text_label[i],word,t3_at_label[i]})lv_obj_set_clickable(child,false);
+            sync_fast_t3_item(t3_fast[i].item[4],icons[0],LV_TEXT_ALIGN_CENTER);
+            sync_fast_t3_item(t3_fast[i].item[5],icons[1],LV_TEXT_ALIGN_CENTER);
             sync_fast_t3_item(t3_fast[i].item[0],t3_name_label[i],LV_TEXT_ALIGN_LEFT);
             sync_fast_t3_item(t3_fast[i].item[1],t3_text_label[i],LV_TEXT_ALIGN_LEFT);
             sync_fast_t3_item(t3_fast[i].item[2],word,LV_TEXT_ALIGN_RIGHT);
@@ -1270,10 +1342,10 @@ void build_t3_side() {
             if(!t3_picks[t3_question]){lv_obj_add_state(next,LV_STATE_DISABLED);lv_obj_set_style_opa(next,LV_OPA_40,LV_STATE_DISABLED);}
             y+=sc(6)+ButtonH+Gap;
         }
-    } else {
-        if(state==DECK_T3_WAITING)words("It waits for you, but asks nothing the panel can answer. Reply, or answer in T3 Code.",Soft,3);
-        heading("Reply",Muted);
-        for(int i=0;i<t3_info.reply_count;++i){t3_button(t3_side,t3_info.replies[i],y,ButtonH,1,T3Reply<<8|i);y+=ButtonH+Gap;}
+    } else if(t3_info.reply_count){
+        /* T3's own suggested next message (its "Suggest next prompt"): read it, tap Send. Nothing else is offered. */
+        heading("Suggested next message",Muted);words(t3_info.replies[0],Text,5);
+        t3_button(t3_side,"Send",y,ButtonH,0,T3Reply<<8);y+=ButtonH+Gap;
     }
     /* Stop sits at the bottom, when the column leaves room for it. */
     if(!t3_sent&&t3_has_info&&(state==DECK_T3_WORKING||state==DECK_T3_WAITING)&&y<=T3BodyH-ButtonH)t3_button(t3_side,"Stop the thread",T3BodyH-ButtonH,ButtonH,2,T3Stop<<8);
