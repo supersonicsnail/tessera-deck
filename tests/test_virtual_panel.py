@@ -220,13 +220,15 @@ class Touch(PanelCase):
 
     def test_frames_are_paced_by_the_panel(self):
         """Frames start right after an end of scan, at most one a scan (frame_pipe.c, pacing), instead of on LVGL's
-        15 ms timer, which drifts against the scan and makes motion uneven. A pressed key pulses while the PC works."""
+        15 ms timer, which drifts against the scan and makes motion uneven. The key's green "done" fade (200 ms) is the
+        motion measured."""
         self.panel.tap_text('Build')
-        self.link.json('deck_event')
+        event = self.link.json('deck_event')
         self.panel.stats(reset=True)
-        self.panel.sleep(800)
+        self.link.send(f'AD_FEEDBACK ok {event["button"]}')
+        self.panel.sleep(300)
         stats = self.panel.stats()
-        self.assertGreater(stats['frames'], 10, stats)
+        self.assertGreater(stats['frames'], 8, stats)
         self.assertLessEqual(stats['frames'], stats['scans'] + 1, stats)
         # A free-running timer would start frames anywhere in the scan (median about half a scan, ~7 ms).
         self.assertLess(stats['start_after_scan_us']['p50'], 3000, stats)

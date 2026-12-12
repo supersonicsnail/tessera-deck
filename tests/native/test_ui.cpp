@@ -153,10 +153,12 @@ static void test_dimmed_touch_only_wakes(){
     tap(key_x(1),key_y(1));assert(deck_model_last_event_id()==before+1&&deck_model_wake_sequence()==wake+1);
 }
 static void test_pending_key_times_out(){
-    /* A pressed key pulses until the host confirms; with no answer the pulse stops after ten seconds. */
+    /* A pressed key keeps its pressed colour, still (no pulse), until the host confirms; with no answer it goes back
+     * after ten seconds. */
     keep_host(1000);tap(key_x(2),key_y(2));
-    auto* tile=lv_obj_get_parent(find(lv_screen_active(),"Reopen tab"));assert(tile&&lv_anim_get(tile,nullptr));
-    keep_host(5000);assert(lv_anim_get(tile,nullptr));
+    auto* tile=lv_obj_get_parent(find(lv_screen_active(),"Reopen tab"));assert(tile&&bg_is(tile,ui_palette::PressedBg));
+    assert(!lv_anim_get(tile,nullptr));
+    keep_host(5000);assert(bg_is(tile,ui_palette::PressedBg)&&!lv_anim_get(tile,nullptr));
     keep_host(6000);assert(!lv_anim_get(tile,nullptr)&&lv_obj_get_style_bg_opa(tile,LV_PART_MAIN)==LV_OPA_COVER);
     assert(lv_color_eq(lv_obj_get_style_bg_color(tile,LV_PART_MAIN),lv_color_hex(ui_palette::Card)));
 }
@@ -291,9 +293,10 @@ static void test_feedback_after_page_change(){
     keep_host(1000);ui_show_view(0);updates();tap(key_x(1),key_y(1));
     deck_button_t other{};other.id=1;strcpy(other.label,"Other page");other.color=0xA3B2BC;
     assert(deck_model_replace_buttons(&other,1));updates();auto* tile=lv_obj_get_parent(find(lv_screen_active(),"Other page"));
-    deck_model_request_feedback(1,DECK_FEEDBACK_OK);updates();assert(tile&&!bg_is(tile,ui_palette::OkBg));
-    /* Feedback nobody pressed for (the control API) still shows. */
-    deck_model_request_feedback(1,DECK_FEEDBACK_OK);updates();assert(bg_is(tile,ui_palette::OkBg));
+    deck_model_request_feedback(1,DECK_FEEDBACK_OK);step();assert(tile&&!bg_is(tile,ui_palette::OkBg));updates();
+    /* Feedback nobody pressed for (the control API) still shows: green at once, faded back to the key's colour soon after. */
+    deck_model_request_feedback(1,DECK_FEEDBACK_OK);step();assert(bg_is(tile,ui_palette::OkBg));
+    updates();assert(!bg_is(tile,ui_palette::OkBg));
     assert(deck_model_replace_buttons(before,before_count));keep_host(1000);
 }
 static void test_host_disconnect_reconnect(){
