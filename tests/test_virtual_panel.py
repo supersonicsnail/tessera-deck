@@ -716,7 +716,7 @@ T3_LANES = json.dumps({'t3': [
 T3_QUESTION = json.dumps({'id': '0000000a', 'n': 'Pick the scroll approach', 'p': 'tessera-deck', 's': 'w',
                           'q': [{'h': 'Scrolling', 't': 'How should long messages scroll?', 'o': ['Snapshot', 'Label']},
                                 {'h': 'Fonts', 't': 'Which sizes?', 'o': ['24', '30', '34'], 'm': 1}],
-                          'r': ['Continue', 'Looks good, carry on', 'Stop and summarize where you are']})
+                          'r': ['Now open a pull request']})
 T3_LONG = '\n\n'.join(f'Paragraph {n}: ' + 'words that wrap over the card ' * 8 for n in range(30))
 
 
@@ -775,19 +775,20 @@ class T3Screen(PanelCase):
         self.assertIsNotNone(self.panel.find('Port the touch driver'))
         self.assertAlive()
 
-    def test_reply_and_stop_on_a_working_thread(self):
+    def test_send_the_suggestion_on_a_finished_thread(self):
         self.link.send('AD_VIEW t3')
         self.panel.sleep(200)
         self.panel.tap_text('Port the touch driver')
         self.link.json('t3')
         detail = json.loads(T3_QUESTION)
-        detail.update(id='0000000b', n='Port the touch driver', s='r')
+        detail.update(id='0000000b', n='Port the touch driver', s='d')
         del detail['q']
         self.link.request('AD_T3_DETAIL ' + json.dumps(detail), 'AD_T3_DETAIL ')
         self.panel.sleep(200)
+        self.assertIsNotNone(self.panel.find('Now open a pull request'))
         self.link.heartbeat()
-        self.panel.tap_text('Looks good, carry on')
-        self.assertEqual(self.link.json('t3'), {'type': 't3', 'do': 'reply', 'id': '0000000b', 'r': 1})
+        self.panel.tap_text('Send')
+        self.assertEqual(self.link.json('t3'), {'type': 't3', 'do': 'reply', 'id': '0000000b', 'r': 0})
         self.link.request('AD_T3_DETAIL ' + json.dumps(dict(detail, n='Port the touch driver (2)')), 'AD_T3_DETAIL ')
         self.panel.sleep(200)  # the same state and no questions: the column keeps saying it was sent
         self.assertIsNotNone(self.panel.find('Sent'))

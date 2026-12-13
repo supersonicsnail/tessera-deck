@@ -30,7 +30,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 import secrets_store
 
@@ -43,7 +43,8 @@ MAX_QUESTIONS = 3           # DECK_T3_QUESTIONS_MAX
 MAX_OPTIONS = 4             # DECK_T3_OPTIONS_MAX
 TEXT_CHUNK = 700            # characters of message text per AD_T3_TEXT line (escaping can grow it)
 TEXT_MAX = 6000             # the longest message the panel scrolls through; longer ones end with a note
-QUICK_REPLIES = ('Continue', 'Looks good, carry on', 'Stop and summarize where you are')
+SNOOZES = {'1h': 3600, '3h': 3 * 3600}  # and 'morning': the next 9:00 on the host's clock
+MORNING_HOUR = 9
 LIST_EVERY = 2.0            # seconds between thread-list polls
 WAITING_EVERY = 3.0         # seconds between pending-question checks of one working thread
 WORKING = ('running', 'starting', 'preparing', 'queued')
@@ -275,6 +276,8 @@ def pick_threads(threads: list[dict], waiting: set[str], now: float) -> list[dic
         if thread.get('parentThreadId') or thread.get('archived'):
             continue  # subagents and delegates belong to their parent's lane
         state = thread_state(thread, thread['threadId'] in waiting)
+        if thread.get('snoozed') or (thread.get('settled') and state not in ('waiting', 'working')):
+            continue  # put away in T3 Code, or from the panel's Settle and Snooze; T3 settles a working one at its turn's end
         if state not in ('waiting', 'working') and now - _when(thread.get('updatedAt', '')) > RECENT_SECONDS:
             continue
         shown.append((state, thread))
@@ -305,11 +308,24 @@ def lanes_payload(threads: list[dict], projects: dict, activity: dict) -> str:
     return line
 
 
-def detail_payload(thread: dict, projects: dict, request: dict | None) -> str:
-    """AD_T3_DETAIL: the opened thread, its waiting question(s) and the quick replies."""
+def snooze_until(choice: str, now: float) -> str | None:
+    """The ISO time a panel snooze choice ends: '1h', '3h' or 'morning' (the next 9:00 here). None: unknown."""
+    if choice in SNOOZES:
+        end = now + SNOOZES[choice]
+    elif choice == 'morning':
+        local = datetime.fromtimestamp(now).astimezone()
+        morning = local.replace(hour=MORNING_HOUR, minute=0, second=0, microsecond=0)
+        end = (morning if morning > local else morning + timedelta(days=1)).timestamp()
+    else:
+        return None
+    return datetime.fromtimestamp(end, timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+
+
+def detail_payload(thread: dict, projects: dict, request: dict | None, suggestion: str = '') -> str:
+    """AD_T3_DETAIL: the opened thread, its waiting question(s) and T3's suggested next message, if it has one."""
     payload = {'id': handle(thread['threadId']), 'n': _clip(thread.get('title') or 'Untitled', 60),
                'p': _clip(projects.get(thread.get('projectId'), ''), 24), 's': STATES[thread['_state']],
-               'r': list(QUICK_REPLIES)}
+               'r': [_clip(suggestion, 150)] if suggestion.strip() else []}
     questions = []
     for question in (request or {}).get('questions', [])[:MAX_QUESTIONS]:
         questions.append({'h': _clip(question.get('header', ''), 16), 't': _clip(question.get('question', ''), 140),
@@ -324,6 +340,7 @@ def detail_payload(thread: dict, projects: dict, request: dict | None) -> str:
         if len(line) <= MAX_LINE:
             break
         payload['n'], payload['p'] = _clip(payload['n'], title), _clip(payload['p'], min(title, 24))
+        payload['r'] = [_clip(reply, title) for reply in payload['r']]
         for question in questions:
             question['t'], question['h'] = _clip(question['t'], text), _clip(question['h'], min(text, 16))
             question['o'] = [_clip(option, label) for option in question['o']]
@@ -401,6 +418,8 @@ class T3Link:
         self.shown: list[dict] = []
         self.opened = ''                             # the thread the panel has open
         self.opened_key = None
+        self.suggestions: dict[str, str] = {}       # thread id -> T3's suggested next message (T3 app link)
+        self.offered = ''                            # the suggestion the opened thread's detail showed
         self.last_line = ''
         self.listed_at = 0.0
         self.problem = ''
@@ -487,13 +506,15 @@ class T3Link:
         if not thread:
             self.opened = ''
             return
-        key = (thread.get('updatedAt'), thread['_state'])
+        suggestion = self.suggestions.get(thread['threadId'], '') if thread['_state'] not in ('working', 'waiting') else ''
+        key = (thread.get('updatedAt'), thread['_state'], suggestion)
         if not force and key == self.opened_key:
             return
         self.opened_key = key
         tid = thread['threadId']
         request = self._request(tid) if thread['_state'] == 'waiting' else None
-        self.send('AD_T3_DETAIL', detail_payload(thread, self.projects, request))
+        self.offered = suggestion
+        self.send('AD_T3_DETAIL', detail_payload(thread, self.projects, request, suggestion))
         data = self.client.call('t3_thread_read', {'threadId': tid, 'limit': 6, 'maxCharsPerItem': TEXT_MAX})
         for line in text_payloads(tid, latest_text(data.get('items', []))):
             self.send('AD_T3_TEXT', line)
@@ -529,11 +550,18 @@ class T3Link:
                 self.waiting.discard(tid)
                 self.checked[tid] = 0
             elif what == 'reply':
-                index = message.get('r')
-                text = QUICK_REPLIES[index] if type(index) is int and 0 <= index < len(QUICK_REPLIES) else str(message.get('t', '')).strip()
+                # 'r': 0 is the suggestion the panel was shown (the full text, not the panel's shortened button)
+                text = self.offered.strip() if message.get('r') == 0 and tid == self.opened else str(message.get('t', '')).strip()
                 if not text:
                     return 'Nothing to send'
                 self.client.call('t3_thread_send', {'threadId': tid, 'message': text[:4000], 'mode': 'auto'})
+            elif what == 'settle':
+                self.client.call('t3_thread_organize', {'threadId': tid, 'action': 'settle'})
+            elif what == 'snooze':
+                until = snooze_until(str(message.get('for', '')), self.clock())
+                if not until:
+                    return 'Unknown snooze time'
+                self.client.call('t3_thread_organize', {'threadId': tid, 'action': 'snooze', 'snoozedUntil': until})
             elif what == 'stop':
                 self.client.call('t3_thread_interrupt', {'threadId': tid, 'reason': 'Stopped from the Tessera panel'})
             else:

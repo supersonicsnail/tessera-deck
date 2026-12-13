@@ -319,7 +319,7 @@ static const char* const T3Lanes=R"({"t3":[
  {"id":"0000000b","n":"Port the touch driver","p":"tessera-deck","s":"r","x":"Running tests","at":"11:02"},
  {"id":"0000000c","n":"Nightly build","p":"tessera-deck","s":"d","x":"Merged","at":"09:40"}]})";
 static const char* const T3Question=R"({"id":"0000000a","n":"Pick the scroll approach","p":"tessera-deck","s":"w",
- "q":[{"h":"Scrolling","t":"How should long messages scroll?","o":["Snapshot","Label","Pages"]}],"r":["Continue","Looks good"]})";
+ "q":[{"h":"Scrolling","t":"How should long messages scroll?","o":["Snapshot","Label","Pages"]}],"r":["Now open a pull request"]})";
 static void press(const char* text){auto* found=find(lv_screen_active(),text);if(!found)fprintf(stderr,"no label %s\n",text);assert(found);lv_area_t area;lv_obj_get_coords(found,&area);tap((area.x1+area.x2)/2,(area.y1+area.y2)/2);}
 static void t3_back(){press(LV_SYMBOL_LEFT);}  /* the opened thread's Back button (the keys' one is on a hidden screen) */
 static void test_t3_lanes(){
@@ -333,6 +333,22 @@ static void test_t3_lanes(){
     assert(!deck_model_t3_from_json(R"({"t3":[{"id":"a\"b","n":"x"}]})"));
     assert(!deck_model_t3_from_json(R"({"t3":[{"id":"0000000A","n":"x"}]})"));
     assert(!deck_model_t3_from_json(R"({"t3":[{"id":"00000001"},{"id":"00000002"},{"id":"00000003"},{"id":"00000004"},{"id":"00000005"},{"id":"00000006"},{"id":"00000007"}]})"));
+}
+static void row_action(const char* name,int which){  /* which: 0 Settle, 1 Snooze: icons at the row's right end */
+    auto* row=lv_obj_get_parent(find(lv_screen_active(),name));lv_area_t area;lv_obj_get_coords(row,&area);
+    tap(area.x2-16-(which?36:72+12+36),(area.y1+area.y2)/2);
+}
+static void test_t3_settle_and_snooze(){
+    /* Each row has Settle and Snooze; Snooze asks how long first. Both go to the host; the row fades meanwhile. */
+    keep_host(1000);while(!taken().empty()){}
+    row_action("Nightly build",0);
+    assert(taken()==R"({"type":"t3","do":"settle","id":"0000000c"})"&&taken().empty());
+    assert(lv_obj_get_style_opa(lv_obj_get_parent(find(lv_screen_active(),"Nightly build")),LV_PART_MAIN)<LV_OPA_COVER);
+    row_action("Port the touch driver",1);assert(taken().empty()&&visible("Snooze until")&&visible("Tomorrow, 9:00"));
+    capture("t3-snooze.ppm");
+    press("3 hours");assert(taken()==R"({"type":"t3","do":"snooze","id":"0000000b","for":"3h"})"&&!visible("Snooze until"));
+    row_action("Pick the scroll approach",1);press("Cancel");assert(taken().empty()&&!visible("Snooze until"));
+    assert(deck_model_t3_from_json(R"({"t3":[]})"));updates();assert(deck_model_t3_from_json(T3Lanes));updates();  /* fresh rows */
 }
 static void test_t3_words_change_in_place(){
     /* New words from a working thread change only its labels: the lanes stay, so a tap on one is not lost. */
@@ -356,10 +372,16 @@ static void test_t3_open_answer_close(){
     capture("t3-question.ppm");
     press("Label");assert(taken()==R"({"type":"t3","do":"answer","id":"0000000a","a":[1]})"&&taken().empty());
     assert(visible("Sent")&&!visible("Stop the thread"));  /* once sent, the column waits for the thread to move on */
-    /* The thread moved on: a new state brings the replies back. */
-    std::string working=T3Question;working.replace(working.find(R"("s":"w")"),7,R"("s":"r")");
-    assert(deck_model_t3_detail_from_json(working.c_str()));updates();
-    press("Looks good");assert(taken()==R"({"type":"t3","do":"reply","id":"0000000a","r":1})");
+    /* The thread finished: T3's suggested next message shows, with Send; there are no canned replies. */
+    std::string done=T3Question;done.replace(done.find(R"("s":"w")"),7,R"("s":"d")");
+    assert(deck_model_t3_detail_from_json(done.c_str()));updates();
+    assert(visible("Suggested next message")&&visible("Now open a pull request")&&!visible("Continue")&&!visible("Reply"));
+    press("Send");assert(taken()==R"({"type":"t3","do":"reply","id":"0000000a","r":0})");
+    /* No suggestion: the column is empty. */
+    std::string bare=done;bare.replace(bare.find(R"(,"r":["Now open a pull request"])"),strlen(R"(,"r":["Now open a pull request"])"),"");
+    assert(deck_model_t3_detail_from_json(bare.c_str()));updates();
+    assert(!visible("Suggested next message")&&!visible("Send"));
+    assert(!deck_model_t3_detail_from_json(R"({"id":"0000000a","n":"x","s":"d","r":["one","two"]})"));  /* one suggestion at most */
     t3_back();assert(taken()==R"({"type":"t3","do":"close","id":"0000000a"})"&&view_is("t3"));
     assert(visible("Port the touch driver")&&deck_model_t3_text("0000000a",text,sizeof(text),&version)<0);
     /* Without the PC nobody would hear an answer: nothing is sent. */
@@ -862,7 +884,7 @@ int main(int argc,char** argv){
      {"live update in place",test_live_update_in_place},{"wide keys",test_wide_keys},{"deep nesting refused",test_deep_nesting_refused},{"long labels stay inside",test_long_labels_stay_inside},
      {"confirm key",test_confirm_key},{"swipe goes back",test_swipe_goes_back},{"feedback queue",test_feedback_queue},
      {"feedback after a page change",test_feedback_after_page_change},
-     {"host disconnect and reconnect",test_host_disconnect_reconnect},{"T3 lanes",test_t3_lanes},{"T3 words change in place",test_t3_words_change_in_place},
+     {"host disconnect and reconnect",test_host_disconnect_reconnect},{"T3 lanes",test_t3_lanes},{"T3 words change in place",test_t3_words_change_in_place},{"T3 settle and snooze",test_t3_settle_and_snooze},
      {"T3 open, answer and close",test_t3_open_answer_close},{"mixer",test_mixer},{"rail shortcuts",test_rail_shortcuts},
      {"rail back after a shortcut",test_rail_back_after_shortcut},{"panel lock",test_panel_lock},{"lock covers T3 and mixer",test_lock_covers_t3_and_mixer},{"about sheet",test_about_sheet},
      {"status screen",test_status_screen},{"image cache",test_image_cache},{"image upload with acknowledgements",test_image_upload_ack},{"key styling",test_key_styling},

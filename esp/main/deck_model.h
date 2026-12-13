@@ -195,7 +195,7 @@ bool deck_model_host_linked(int64_t timeout_ms);
 #define DECK_T3_MAX 6              /* lanes; sent to the host as t3Max in get_info */
 #define DECK_T3_QUESTIONS_MAX 3
 #define DECK_T3_OPTIONS_MAX 4
-#define DECK_T3_REPLIES_MAX 3
+#define DECK_T3_REPLIES_MAX 1      /* T3's suggested next message, when it has one */
 #define DECK_T3_TEXT_MAX 24576     /* bytes of the opened thread's latest message (PSRAM, allocated on first use) */
 typedef enum { DECK_T3_IDLE = 0, DECK_T3_WORKING, DECK_T3_WAITING, DECK_T3_DONE, DECK_T3_FAILED, DECK_T3_STOPPED } deck_t3_state_t;
 typedef struct {
@@ -220,7 +220,7 @@ typedef struct {
     uint8_t state;
     deck_t3_question_t questions[DECK_T3_QUESTIONS_MAX];
     uint8_t question_count;
-    char replies[DECK_T3_REPLIES_MAX][64];
+    char replies[DECK_T3_REPLIES_MAX][256];
     uint8_t reply_count;
 } deck_t3_detail_t;
 bool deck_model_t3_from_json(const char *json_text);         /* {"t3":[{id,n,p,s,x,at}],"e":"problem","auth":1} */

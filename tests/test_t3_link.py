@@ -23,9 +23,9 @@ def stamp(seconds_ago: float) -> str:
     return datetime.fromtimestamp(NOW - seconds_ago, timezone.utc).isoformat().replace('+00:00', 'Z')
 
 
-def thread(tid, title, status, ago=10, project='p1', parent=None):
+def thread(tid, title, status, ago=10, project='p1', parent=None, **extra):
     return {'threadId': tid, 'projectId': project, 'title': title, 'status': status, 'updatedAt': stamp(ago),
-            'parentThreadId': parent, 'archived': False}
+            'parentThreadId': parent, 'archived': False, **extra}
 
 
 REQUEST_ID = 'runtime-request:provider:claudeAgent:' + 'x' * 260
@@ -89,6 +89,15 @@ class LanesTest(unittest.TestCase):
         self.assertEqual(lanes[2]['p'], 'Background Setup')
         self.assertTrue(all(len(lane['id']) == 8 for lane in lanes))
 
+    def test_settled_and_snoozed_threads_are_left_out_but_a_settled_one_still_working_stays(self):
+        fake = FakeT3([thread('a', 'Settled done', 'completed', settled=True),
+                       thread('b', 'Snoozed', 'completed', snoozed=True),
+                       thread('c', 'Settled, still working', 'running', settled=True),
+                       thread('d', 'Plain done', 'completed')])
+        link, sent = link_with(fake)
+        link.tick()
+        self.assertEqual([lane['n'] for lane in sent[-1][1]['t3']], ['Settled, still working', 'Plain done'])
+
     def test_at_most_six_lanes_and_every_line_fits_the_panel(self):
         fake = FakeT3([thread(f't{i}', 'é' * 200, 'running', ago=i) for i in range(10)],
                       texts={f't{i}': '中' * 500 for i in range(10)})
@@ -138,11 +147,11 @@ class DetailTest(unittest.TestCase):
         self.link.tick()
         self.tag = t3_link.handle('d')
 
-    def test_open_sends_the_question_options_quick_replies_and_text_in_pieces(self):
+    def test_open_sends_the_question_options_no_replies_and_text_in_pieces(self):
         self.assertEqual(self.link.act({'do': 'open', 'id': self.tag}), '')
         detail = next(p for c, p in self.sent if c == 'AD_T3_DETAIL')
         self.assertEqual(detail['q'], [{'h': 'Port', 't': 'Which port should the panel use?', 'o': ['5000', '5001']}])
-        self.assertEqual(detail['r'], list(t3_link.QUICK_REPLIES))
+        self.assertEqual(detail['r'], [])  # no canned replies; only T3's own suggestion, when it has one
         self.assertNotIn(REQUEST_ID, json.dumps(detail))  # the panel never holds T3's long ids
         pieces = [p for c, p in self.sent if c == 'AD_T3_TEXT']
         self.assertGreater(len(pieces), 1)
@@ -165,9 +174,10 @@ class DetailTest(unittest.TestCase):
         self.assertEqual(self.link.act({'do': 'answer', 'id': self.tag, 'a': [7]}), 'no option picked for question 1')
         self.assertIn('d', self.fake.pending)
 
-    def test_quick_reply_stop_and_unknown_thread(self):
-        self.assertEqual(self.link.act({'do': 'reply', 'id': self.tag, 'r': 0}), '')
-        self.assertEqual(self.fake.calls[-1], ('t3_thread_send', {'threadId': 'd', 'message': 'Continue', 'mode': 'auto'}))
+    def test_reply_stop_and_unknown_thread(self):
+        self.assertEqual(self.link.act({'do': 'reply', 'id': self.tag, 'r': 0}), 'Nothing to send')  # nothing offered
+        self.assertEqual(self.link.act({'do': 'reply', 'id': self.tag, 't': 'Carry on'}), '')
+        self.assertEqual(self.fake.calls[-1], ('t3_thread_send', {'threadId': 'd', 'message': 'Carry on', 'mode': 'auto'}))
         self.assertEqual(self.link.act({'do': 'stop', 'id': self.tag}), '')
         self.assertEqual(self.fake.calls[-1][0], 't3_thread_interrupt')
         self.assertEqual(self.link.act({'do': 'stop', 'id': 'ffffffff'}), 'That thread is gone')
@@ -184,6 +194,36 @@ class DetailTest(unittest.TestCase):
         line = t3_link.detail_payload(dict(thread('d', wide, 'running'), _state='waiting'), {'p1': wide}, request)
         self.assertLessEqual(len(line), t3_link.MAX_LINE)
         self.assertEqual(len(json.loads(line)['q']), 3)
+
+    def test_settle_and_snooze_go_to_t3(self):
+        self.assertEqual(self.link.act({'do': 'settle', 'id': self.tag}), '')
+        self.assertEqual(self.fake.calls[-1], ('t3_thread_organize', {'threadId': 'd', 'action': 'settle'}))
+        self.assertEqual(self.link.act({'do': 'snooze', 'id': self.tag, 'for': '3h'}), '')
+        tool, arguments = self.fake.calls[-1]
+        self.assertEqual((tool, arguments['action']), ('t3_thread_organize', 'snooze'))
+        self.assertEqual(arguments['snoozedUntil'], t3_link.snooze_until('3h', NOW))
+        self.assertEqual(self.link.act({'do': 'snooze', 'id': self.tag, 'for': 'forever'}), 'Unknown snooze time')
+
+    def test_snooze_times(self):
+        from datetime import datetime
+        self.assertEqual(datetime.fromisoformat(t3_link.snooze_until('1h', NOW).replace('Z', '+00:00')).timestamp(), NOW + 3600)
+        morning = datetime.fromisoformat(t3_link.snooze_until('morning', NOW).replace('Z', '+00:00')).astimezone()
+        self.assertEqual((morning.hour, morning.minute), (t3_link.MORNING_HOUR, 0))
+        self.assertTrue(0 < morning.timestamp() - NOW <= 24 * 3600)
+        self.assertIsNone(t3_link.snooze_until('', NOW))
+
+    def test_the_suggestion_is_offered_after_a_turn_and_sent_in_full(self):
+        fake = FakeT3([thread('s', 'Finished', 'completed')], texts={'s': 'All done.'})
+        link, sent = link_with(fake)
+        link.tick()
+        full = 'Now open a pull request for this and run the Windows checks ' * 2
+        link.suggestions['s'] = full
+        link.act({'do': 'open', 'id': t3_link.handle('s')})
+        detail = [p for c, p in sent if c == 'AD_T3_DETAIL'][-1]
+        self.assertEqual(len(detail['r']), 1)
+        self.assertTrue(full.startswith(detail['r'][0].rstrip('…')))
+        self.assertEqual(link.act({'do': 'reply', 'id': t3_link.handle('s'), 'r': 0}), '')
+        self.assertEqual(fake.calls[-1][1]['message'], full.strip())
 
     def test_start_uses_the_project_defaults(self):
         self.assertEqual(self.link.start('p1', 'Fix the clock date size'), '')
