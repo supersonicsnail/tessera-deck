@@ -119,6 +119,13 @@ bool time_service_set_from_host(int year, int month, int day, int hour, int minu
     return true;
 }
 
+int time_service_today(void)
+{
+    struct tm tm_now = {0};
+    if (!local_time(&tm_now)) return 0;
+    return (tm_now.tm_year + 1900) * 10000 + (tm_now.tm_mon + 1) * 100 + tm_now.tm_mday;
+}
+
 const char *time_service_date_text(void)
 {
     static const char *weekdays[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};

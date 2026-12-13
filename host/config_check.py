@@ -500,10 +500,10 @@ def _check_panel(panel, pages=(), profiles=None):
         raise ValueError('panel may only set agents, apps, mic, remote, stats, screens and shortcuts')
     if any(not isinstance(panel.get(key, {}), dict) for key in ('wifi', 'homeassistant')):
         raise ValueError('panel.wifi and panel.homeassistant must be objects')
-    screens = panel.get('screens', list(cockpit.SCREENS))
+    screens = panel.get('screens', list(cockpit.DEFAULT_SCREENS))
     known = (*cockpit.SCREENS, *cockpit.OLD_SCREENS)  # an older file still says agents for the T3 screen
     if not isinstance(screens, list) or len(set(screens)) != len(screens) or any(item not in known for item in screens):
-        raise ValueError('panel.screens must list keys, t3, mixer or status once each')
+        raise ValueError('panel.screens must list keys, t3, mixer, status or todo once each')
     shortcuts = panel.get('shortcuts', [])
     if not isinstance(shortcuts, list) or len(shortcuts) > cockpit.MAX_SHORTCUTS:
         raise ValueError(f'panel.shortcuts holds at most {cockpit.MAX_SHORTCUTS} shortcuts')

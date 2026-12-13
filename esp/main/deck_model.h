@@ -235,6 +235,36 @@ bool deck_model_t3_text_from_json(const char *json_text);    /* {id,i,n,t}: piec
 /* Copies the opened thread's message once all its pieces arrived and returns its length; -1 while pieces are missing
  * or nothing is open. A copy, because the console task writes the next message into the same buffer. */
 int deck_model_t3_text(const char *id, char *out, size_t size, uint32_t *version);  /* -1 too when it is another thread's */
+/* The to-do screen (host/todo_service.py): the PC syncs Google Tasks and sends the list as AD_TODO pieces. The panel
+ * keeps the list, and every tick made on it, in /store/todo.json, so the screen works while the PC is off. A tick is an
+ * op with a sequence number; the panel sends it to the PC ({"type":"todo","do":"done|undo|clear","id":..,"n":seq}) and
+ * keeps it until a list arrives whose "ack" is at least its number, sending the rest again whenever a list arrives that
+ * has not seen them. The list shown is the PC's with the ops still waiting applied on top. */
+#define DECK_TODO_MAX 40
+#define DECK_TODO_OPS_MAX 32
+#define DECK_TODO_TITLE_MAX 128   /* bytes of UTF-8; the host sends at most 100 characters */
+typedef struct {
+    char id[9];          /* the host's short handle: eight hex digits */
+    char title[DECK_TODO_TITLE_MAX];
+    int32_t due;         /* the day it is due as yyyymmdd (Google Tasks keeps no time), 0 for none */
+    bool important;      /* the title started with ! or a star in Google Tasks */
+    bool done;
+    bool waiting;        /* a tick on the panel the PC has not confirmed yet */
+} deck_todo_t;
+/* One piece: {"i":0,"n":2,"ack":7,"at":"14:32","e":"problem","auth":1,"items":[{id,t,d:20261214,s:1,x:1}]}. Pieces come
+ * in order; the list changes when the last one arrives. {"i":0,"n":1,"keep":1,"ack":..,"e":..} keeps the panel's list
+ * (the PC has none from Google) and changes only the rest. */
+bool deck_model_todo_from_json(const char *json_text);
+int deck_model_todo(deck_todo_t *out, int max_out);  /* the PC's order; done ones still there until cleared */
+/* "" while Google Tasks answers; needs_sign_in when the PC has no sign-in. synced: HH:MM of the PC's last good read. */
+void deck_model_todo_status(char *problem, size_t problem_size, bool *needs_sign_in, char *synced, size_t synced_size);
+int deck_model_todo_waiting(void);                   /* ticks the PC has not confirmed */
+uint32_t deck_model_todo_version(void);
+bool deck_model_todo_toggle(const char *id);         /* a tap on the panel: done <-> not done */
+bool deck_model_todo_clear_done(void);               /* the Clear done button: false when nothing is done */
+/* Saving and restoring (main.cpp writes the file off the console task): a malloc'd JSON text the caller frees. */
+char *deck_model_todo_save_json(uint32_t *version);
+bool deck_model_todo_restore(const char *json_text);
 typedef struct {
     char id[DECK_ID_MAX + 1]; /* the host's audio target: speaker, mic or app:NAME.exe */
     char name[16];
@@ -260,7 +290,7 @@ uint32_t deck_model_stats_version(void);
 /* The rail (protocol 4): which screens have a button, and the shortcuts to a page of a profile. */
 #define DECK_RAIL_MAX 7
 typedef struct {
-    uint8_t kind;                      /* 0 keys, 1 T3, 2 mixer, 3 status, 4 page shortcut, 5 action shortcut */
+    uint8_t kind;                      /* 0 keys, 1 T3, 2 mixer, 3 status, 4 page shortcut, 5 action shortcut, 6 to-do */
     char icon[DECK_ICON_NAME_MAX + 1]; /* shortcut icon, a Lucide name like lc:e0e8 */
     char profile[DECK_CONTEXT_TEXT_MAX + 1];
     char page[DECK_CONTEXT_TEXT_MAX + 1];
@@ -268,7 +298,7 @@ typedef struct {
 bool deck_model_rail_from_json(const char *json_text);  /* {"rail":[{"k":"keys"},{"k":"page","i":"lc:e0e8","p":"Chrome","g":"main"}]} */
 int deck_model_rail(deck_rail_item_t *out, int max_out);
 uint32_t deck_model_rail_version(void);
-/* The host can bring one of the four screens to the front (AD_VIEW). */
+/* The host can bring one of the screens to the front (AD_VIEW): 0 keys, 1 T3, 2 mixer, 3 status, 4 to-do. */
 void deck_model_request_view(int view);
 int deck_model_take_view_request(void); /* -1 when nothing is pending */
 /* A touch the host must hear about (a T3 button, a fader): one ready JSON line, sent by the USB console. */

@@ -1283,6 +1283,7 @@ void deck_model_queue_line(const char *line)
     model_unlock();
 }
 
+static bool todo_next_resend(char *out, size_t size);
 bool deck_model_take_line(char *out, size_t size)
 {
     bool found = false;
@@ -1292,6 +1293,10 @@ bool deck_model_take_line(char *out, size_t size)
         s_line_head = (s_line_head + 1) % DECK_LINE_QUEUE;
         --s_line_count;
         found = true;
+    } else if (out && size >= DECK_LINE_MAX) {
+        /* To-do ticks the PC has not seen go out one at a time behind the touches, so a long list of them made
+           while the PC was off never pushes a touch out of the queue. */
+        found = todo_next_resend(out, size);
     }
     model_unlock();
     return found;
@@ -1350,14 +1355,14 @@ bool deck_model_rail_from_json(const char *json_text)
     if (!json) return false;
     deck_rail_item_t parsed[DECK_RAIL_MAX];
     memset(parsed, 0, sizeof(parsed));
-    static const char *const kinds[] = {"keys", "t3", "mixer", "status", "page", "act", "agents"};
+    static const char *const kinds[] = {"keys", "t3", "mixer", "status", "page", "act", "todo", "agents"};
     int count = 0;
     bool valid = true;
     for (const cJSON *item = list->child; item; item = item->next) {
         const char *kind = text_of(item, "k");
         int found = -1;
-        for (int i = 0; i < 7; ++i) if (!strcmp(kind, kinds[i])) found = i;
-        if (found == 6) found = 1;  /* "agents": an older host's name for the screen the T3 screen replaced */
+        for (int i = 0; i < 8; ++i) if (!strcmp(kind, kinds[i])) found = i;
+        if (found == 7) found = 1;  /* "agents": an older host's name for the screen the T3 screen replaced */
         if (found < 0) { valid = false; break; }
         parsed[count].kind = (uint8_t)found;
         if (found == 5) {  /* a shortcut that runs steps on the PC: only its icon is drawn */
@@ -1393,3 +1398,295 @@ int deck_model_rail(deck_rail_item_t *out, int max_out)
 }
 
 uint32_t deck_model_rail_version(void) { return s_rail_version; }
+
+/* ---- The to-do screen (host/todo_service.py) ------------------------------------------------------ */
+typedef struct {
+    uint32_t seq;
+    char kind;    /* 'd' done, 'u' not done, 'c' clear the done ones */
+    char id[9];
+} todo_op_t;
+EXT_RAM_BSS_ATTR static deck_todo_t s_todo[DECK_TODO_MAX];
+EXT_RAM_BSS_ATTR static deck_todo_t s_todo_stage[DECK_TODO_MAX];  /* the pieces of the next list as they arrive */
+EXT_RAM_BSS_ATTR static deck_todo_t s_todo_scratch[DECK_TODO_MAX];  /* used only under the lock */
+static int s_todo_count, s_todo_stage_count, s_todo_stage_next = -1, s_todo_stage_pieces;
+static todo_op_t s_todo_ops[DECK_TODO_OPS_MAX];
+static int s_todo_op_count;
+static uint32_t s_todo_seq;       /* the last op's number; kept in the file, so numbers only grow */
+static uint32_t s_todo_sent;      /* ops up to this number went to the PC since it last said what it has */
+static uint32_t s_todo_version = 1;
+static char s_todo_problem[96], s_todo_synced[8];
+static bool s_todo_auth;
+
+static int32_t todo_due_of(const cJSON *item)
+{
+    const cJSON *value = cJSON_GetObjectItemCaseSensitive(item, "d");
+    if (!cJSON_IsNumber(value)) return 0;
+    const double due = value->valuedouble;
+    const int day = (int)due % 100, month = (int)due / 100 % 100;
+    return due >= 19700101 && due <= 99991231 && month >= 1 && month <= 12 && day >= 1 && day <= 31 ? (int32_t)due : 0;
+}
+
+static bool todo_flag(const cJSON *item, const char *key)
+{
+    const cJSON *value = cJSON_GetObjectItemCaseSensitive(item, key);
+    return cJSON_IsTrue(value) || (cJSON_IsNumber(value) && value->valueint == 1);
+}
+
+/* Items of a list or of the saved file into `out`; -1 when one is not an item. */
+static int todo_items_of(const cJSON *list, deck_todo_t *out, int room)
+{
+    if (!cJSON_IsArray(list) || cJSON_GetArraySize(list) > room) return -1;
+    int count = 0;
+    for (const cJSON *item = list->child; item; item = item->next) {
+        const char *id = text_of(item, "id");
+        if (!t3_id_is_safe(id)) return -1;
+        deck_todo_t *todo = &out[count++];
+        memset(todo, 0, sizeof(*todo));
+        copy_text(todo->id, sizeof(todo->id), id);
+        copy_text(todo->title, sizeof(todo->title), text_of(item, "t"));
+        todo->due = todo_due_of(item);
+        todo->important = todo_flag(item, "s");
+        todo->done = todo_flag(item, "x");
+    }
+    return count;
+}
+
+/* Ops up to `ack` reached Google: they go. The rest are sent again, from the first. */
+static void todo_acknowledge(uint32_t ack)
+{
+    int kept = 0;
+    for (int i = 0; i < s_todo_op_count; ++i)
+        if (s_todo_ops[i].seq > ack) s_todo_ops[kept++] = s_todo_ops[i];
+    s_todo_op_count = kept;
+    s_todo_sent = ack;
+}
+
+bool deck_model_todo_from_json(const char *json_text)
+{
+    cJSON *json = json_text ? cJSON_Parse(json_text) : NULL;
+    if (!json) return false;
+    const cJSON *index = cJSON_GetObjectItemCaseSensitive(json, "i"), *pieces = cJSON_GetObjectItemCaseSensitive(json, "n");
+    const cJSON *ack = cJSON_GetObjectItemCaseSensitive(json, "ack");
+    bool valid = cJSON_IsNumber(index) && cJSON_IsNumber(pieces) && pieces->valueint >= 1 && pieces->valueint <= 16
+                 && index->valueint >= 0 && index->valueint < pieces->valueint && (!ack || cJSON_IsNumber(ack));
+    model_lock();
+    if (valid && todo_flag(json, "keep") && pieces->valueint == 1) {
+        /* The PC has no list from Google (no sign-in, or Google unreachable): the panel keeps its own, and hears why. */
+        copy_text(s_todo_problem, sizeof(s_todo_problem), text_of(json, "e"));
+        s_todo_auth = todo_flag(json, "auth");
+        todo_acknowledge(ack && ack->valuedouble > 0 ? (uint32_t)ack->valuedouble : 0);
+        ++s_todo_version;
+        model_unlock();
+        cJSON_Delete(json);
+        return true;
+    }
+    if (valid && index->valueint == 0) {
+        s_todo_stage_count = 0;
+        s_todo_stage_pieces = pieces->valueint;
+        s_todo_stage_next = 0;
+    }
+    /* A piece out of order (one was lost): the whole list waits for the PC's next one. */
+    valid = valid && index->valueint == s_todo_stage_next && pieces->valueint == s_todo_stage_pieces;
+    const int got = valid ? todo_items_of(cJSON_GetObjectItemCaseSensitive(json, "items"), &s_todo_stage[s_todo_stage_count],
+                                          DECK_TODO_MAX - s_todo_stage_count) : -1;
+    if (got < 0) {
+        s_todo_stage_next = -1;
+        model_unlock();
+        cJSON_Delete(json);
+        return false;
+    }
+    s_todo_stage_count += got;
+    ++s_todo_stage_next;
+    if (s_todo_stage_next == s_todo_stage_pieces) {
+        memcpy(s_todo, s_todo_stage, sizeof(deck_todo_t) * (size_t)s_todo_stage_count);
+        s_todo_count = s_todo_stage_count;
+        s_todo_stage_next = -1;
+        copy_text(s_todo_problem, sizeof(s_todo_problem), text_of(json, "e"));
+        copy_text(s_todo_synced, sizeof(s_todo_synced), text_of(json, "at"));
+        s_todo_auth = todo_flag(json, "auth");
+        todo_acknowledge(ack && ack->valuedouble > 0 ? (uint32_t)ack->valuedouble : 0);
+        ++s_todo_version;
+    }
+    model_unlock();
+    cJSON_Delete(json);
+    return true;
+}
+
+static bool todo_next_resend(char *out, size_t size)
+{
+    for (int i = 0; i < s_todo_op_count; ++i) {
+        const todo_op_t *op = &s_todo_ops[i];
+        if (op->seq <= s_todo_sent) continue;
+        s_todo_sent = op->seq;
+        if (op->kind == 'c') snprintf(out, size, "{\"type\":\"todo\",\"do\":\"clear\",\"n\":%lu}", (unsigned long)op->seq);
+        else snprintf(out, size, "{\"type\":\"todo\",\"do\":\"%s\",\"id\":\"%s\",\"n\":%lu}", op->kind == 'd' ? "done" : "undo",
+                      op->id, (unsigned long)op->seq);
+        return true;
+    }
+    return false;
+}
+
+/* The PC's list with the waiting ops applied in order. Called with the lock held. */
+static int todo_shown(deck_todo_t *out, int max_out)
+{
+    int count = s_todo_count < max_out ? s_todo_count : max_out;
+    memcpy(out, s_todo, sizeof(deck_todo_t) * (size_t)count);
+    for (int k = 0; k < s_todo_op_count; ++k) {
+        const todo_op_t *op = &s_todo_ops[k];
+        if (op->kind == 'c') {
+            int kept = 0;
+            for (int i = 0; i < count; ++i) if (!out[i].done) out[kept++] = out[i];
+            count = kept;
+            continue;
+        }
+        for (int i = 0; i < count; ++i)
+            if (!strcmp(out[i].id, op->id)) { out[i].done = op->kind == 'd'; out[i].waiting = true; }
+    }
+    return count;
+}
+
+int deck_model_todo(deck_todo_t *out, int max_out)
+{
+    if (!out || max_out <= 0) return 0;
+    model_lock();
+    const int count = todo_shown(out, max_out);
+    model_unlock();
+    return count;
+}
+
+void deck_model_todo_status(char *problem, size_t problem_size, bool *needs_sign_in, char *synced, size_t synced_size)
+{
+    model_lock();
+    if (problem && problem_size) copy_text(problem, problem_size, s_todo_problem);
+    if (synced && synced_size) copy_text(synced, synced_size, s_todo_synced);
+    if (needs_sign_in) *needs_sign_in = s_todo_auth;
+    model_unlock();
+}
+
+int deck_model_todo_waiting(void)
+{
+    model_lock();
+    const int count = s_todo_op_count;
+    model_unlock();
+    return count;
+}
+
+uint32_t deck_model_todo_version(void) { return s_todo_version; }
+
+/* Called with the lock held. An op for the same item since the last clear is replaced: only where it ends up matters. */
+static bool todo_add_op(char kind, const char *id)
+{
+    if (kind != 'c') {
+        for (int i = s_todo_op_count - 1; i >= 0 && s_todo_ops[i].kind != 'c'; --i) {
+            if (strcmp(s_todo_ops[i].id, id)) continue;
+            memmove(&s_todo_ops[i], &s_todo_ops[i + 1], sizeof(todo_op_t) * (size_t)(s_todo_op_count - i - 1));
+            --s_todo_op_count;
+            break;
+        }
+    }
+    if (s_todo_op_count == DECK_TODO_OPS_MAX) return false;
+    todo_op_t *op = &s_todo_ops[s_todo_op_count++];
+    memset(op, 0, sizeof(*op));
+    op->seq = ++s_todo_seq;
+    op->kind = kind;
+    if (id) copy_text(op->id, sizeof(op->id), id);
+    ++s_todo_version;
+    return true;
+}
+
+bool deck_model_todo_toggle(const char *id)
+{
+    if (!id || !t3_id_is_safe(id)) return false;
+    model_lock();
+    deck_todo_t *shown = s_todo_scratch;
+    const int count = todo_shown(shown, DECK_TODO_MAX);
+    bool ok = false;
+    for (int i = 0; i < count; ++i)
+        if (!strcmp(shown[i].id, id)) { ok = todo_add_op(shown[i].done ? 'u' : 'd', id); break; }  /* false: the log is full */
+    model_unlock();
+    return ok;
+}
+
+bool deck_model_todo_clear_done(void)
+{
+    model_lock();
+    deck_todo_t *shown = s_todo_scratch;
+    const int count = todo_shown(shown, DECK_TODO_MAX);
+    bool any = false;
+    for (int i = 0; i < count; ++i) any = any || shown[i].done;
+    const bool ok = any && todo_add_op('c', NULL);
+    model_unlock();
+    return ok;
+}
+
+char *deck_model_todo_save_json(uint32_t *version)
+{
+    cJSON *json = cJSON_CreateObject();
+    if (!json) return NULL;
+    model_lock();
+    if (version) *version = s_todo_version;
+    cJSON *items = cJSON_AddArrayToObject(json, "items");
+    for (int i = 0; i < s_todo_count; ++i) {
+        cJSON *item = cJSON_CreateObject();
+        cJSON_AddStringToObject(item, "id", s_todo[i].id);
+        cJSON_AddStringToObject(item, "t", s_todo[i].title);
+        if (s_todo[i].due) cJSON_AddNumberToObject(item, "d", s_todo[i].due);
+        if (s_todo[i].important) cJSON_AddNumberToObject(item, "s", 1);
+        if (s_todo[i].done) cJSON_AddNumberToObject(item, "x", 1);
+        cJSON_AddItemToArray(items, item);
+    }
+    cJSON *ops = cJSON_AddArrayToObject(json, "ops");
+    for (int i = 0; i < s_todo_op_count; ++i) {
+        cJSON *op = cJSON_CreateObject();
+        cJSON_AddNumberToObject(op, "n", s_todo_ops[i].seq);
+        const char kind[2] = {s_todo_ops[i].kind, 0};
+        cJSON_AddStringToObject(op, "do", kind);
+        if (s_todo_ops[i].kind != 'c') cJSON_AddStringToObject(op, "id", s_todo_ops[i].id);
+        cJSON_AddItemToArray(ops, op);
+    }
+    cJSON_AddNumberToObject(json, "seq", s_todo_seq);
+    cJSON_AddStringToObject(json, "at", s_todo_synced);
+    model_unlock();
+    char *text = cJSON_PrintUnformatted(json);
+    cJSON_Delete(json);
+    return text;
+}
+
+bool deck_model_todo_restore(const char *json_text)
+{
+    cJSON *json = json_text ? cJSON_Parse(json_text) : NULL;
+    if (!json) return false;
+    deck_todo_t *items = s_todo_stage;  /* once, at boot, before any list arrives */
+    const int count = todo_items_of(cJSON_GetObjectItemCaseSensitive(json, "items"), items, DECK_TODO_MAX);
+    const cJSON *ops = cJSON_GetObjectItemCaseSensitive(json, "ops"), *seq = cJSON_GetObjectItemCaseSensitive(json, "seq");
+    todo_op_t parsed[DECK_TODO_OPS_MAX];
+    int op_count = 0;
+    bool valid = count >= 0 && cJSON_IsArray(ops) && cJSON_GetArraySize(ops) <= DECK_TODO_OPS_MAX && cJSON_IsNumber(seq)
+                 && seq->valuedouble >= 0;
+    for (const cJSON *item = valid ? ops->child : NULL; item && valid; item = item->next) {
+        const cJSON *n = cJSON_GetObjectItemCaseSensitive(item, "n");
+        const char *kind = text_of(item, "do"), *id = text_of(item, "id");
+        valid = cJSON_IsNumber(n) && n->valuedouble >= 1 && n->valuedouble <= seq->valuedouble && strlen(kind) == 1
+                && (kind[0] == 'c' || ((kind[0] == 'd' || kind[0] == 'u') && t3_id_is_safe(id)));
+        if (!valid) break;
+        memset(&parsed[op_count], 0, sizeof(parsed[op_count]));
+        parsed[op_count].seq = (uint32_t)n->valuedouble;
+        parsed[op_count].kind = kind[0];
+        if (kind[0] != 'c') copy_text(parsed[op_count].id, sizeof(parsed[op_count].id), id);
+        ++op_count;
+    }
+    if (valid) {
+        model_lock();
+        memcpy(s_todo, items, sizeof(deck_todo_t) * (size_t)count);
+        s_todo_count = count;
+        memcpy(s_todo_ops, parsed, sizeof(todo_op_t) * (size_t)op_count);
+        s_todo_op_count = op_count;
+        s_todo_seq = (uint32_t)seq->valuedouble;
+        s_todo_sent = 0;
+        copy_text(s_todo_synced, sizeof(s_todo_synced), text_of(json, "at"));
+        ++s_todo_version;
+        model_unlock();
+    }
+    cJSON_Delete(json);
+    return valid;
+}

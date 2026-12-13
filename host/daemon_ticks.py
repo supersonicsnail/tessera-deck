@@ -281,7 +281,8 @@ class BackgroundMixin:
         self.cockpit_at = now
         choice = self.config.get('panel', {})
         version = tuple(int(part) for part in re.findall(r'\d+', str(self.device_info.get('firmwareVersion') or ''))[:3])
-        self.rail_items = cockpit.rail_items(choice, self.config['profiles'], actions=version >= (0, 6, 3))
+        self.rail_items = cockpit.rail_items(choice, self.config['profiles'], actions=version >= (0, 6, 3),
+                                             todo=bool(self.device_info.get('todoMax')))
         lines = {'AD_RAIL': cockpit.rail_payload(self.rail_items),
                  'AD_STATS': cockpit.stats_payload(self.stats.display, self.stats.raw, cockpit.saved_stats(choice),
                                                    cockpit.stats_limit(self.device_info))}

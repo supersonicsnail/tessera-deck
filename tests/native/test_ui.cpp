@@ -35,6 +35,8 @@ static const char *clock_text="14:32",*clock_meridiem="";
 extern "C" const char* time_service_time_text(){return clock_text;}
 extern "C" const char* time_service_meridiem(){return clock_meridiem;}
 extern "C" const char* time_service_date_text(){return "Tue 20 Oct 2026";}
+static int today_ymd=20261020;
+extern "C" int time_service_today(){return today_ymd;}
 static void flush(lv_display_t* display,const lv_area_t* area,uint8_t* data){++flushes;const auto* source=reinterpret_cast<const uint32_t*>(data);int offset=0;for(int y=area->y1;y<=area->y2;++y)for(int x=area->x1;x<=area->x2;++x){const uint32_t v=source[offset++];const int at=(y*width+x)*3;pixels[at]=v&255;pixels[at+1]=(v>>8)&255;pixels[at+2]=(v>>16)&255;}lv_display_flush_ready(display);}
 static void step(uint32_t ms=40){lv_timer_handler();tick+=ms;lv_tick_inc(ms);}
 static void updates(){for(int i=0;i<6;++i)step();lv_refr_now(nullptr);}
@@ -863,6 +865,74 @@ static void test_screen_type(){
     assert(deck_model_set_grid(six));const deck_grid_t only_six[]={six};deck_model_offer_grids(only_six,1);
     assert(deck_model_replace_buttons(saved,saved_count));updates();
 }
+static void test_todo(){
+    /* To-do: the list comes from the PC in pieces, the panel sorts it, a tap ticks an item and tells the PC, and every
+       tick waits on the panel (saved with the list) until a list from the PC says Google has it. */
+    while(!taken().empty()){}
+    assert(deck_model_rail_from_json(R"({"rail":[{"k":"keys"},{"k":"t3"},{"k":"status"},{"k":"todo"}]})"));updates();
+    tap(rail_x(),rail_y(3));assert(view_is("todo")&&visible("No list yet"));
+    assert(taken().empty());
+    capture("todo-empty.ppm");
+    assert(deck_model_todo_from_json(R"({"i":0,"n":2,"items":[{"id":"00000001","t":"Water the plants","d":20261020},
+ {"id":"00000002","t":"Book the dentist","d":20261017},{"id":"00000003","t":"Read chapter 4"}]})"));
+    updates();assert(!visible("Water the plants"));  /* the list waits for its last piece */
+    assert(deck_model_todo_from_json(R"({"i":1,"n":2,"at":"14:32","items":[{"id":"00000004","t":"Pay the electricity bill","d":20261021,"s":1},
+ {"id":"00000005","t":"Send the photos","x":1},{"id":"00000006","t":"Plan the weekend trip","d":20261024}]})"));updates();
+    assert(visible("Water the plants")&&visible("Today")&&visible("Late · 17 Oct")&&visible("Tomorrow")&&visible("Sat"));
+    assert(visible("5 left · 1 late")&&visible("Clear done"));
+    /* Important first, then by day, the done one at the foot. */
+    auto row_y=[](const char* text){lv_area_t area;lv_obj_get_coords(find(lv_screen_active(),text),&area);return area.y1;};
+    assert(row_y("Pay the electricity bill")<row_y("Book the dentist")&&row_y("Book the dentist")<row_y("Water the plants")
+           &&row_y("Water the plants")<row_y("Plan the weekend trip")&&row_y("Plan the weekend trip")<row_y("Read chapter 4")
+           &&row_y("Read chapter 4")<row_y("Send the photos"));
+    capture("todo.ppm");
+    /* A tick crosses it out where it is, tells the PC, and settles at the foot. */
+    const int before=row_y("Water the plants");
+    press("Water the plants");assert(taken()==R"({"type":"todo","do":"done","id":"00000001","n":1})");
+    assert(row_y("Water the plants")==before&&deck_model_todo_waiting()==1);
+    assert(lv_obj_get_style_text_decor(find(lv_screen_active(),"Water the plants"),LV_PART_MAIN)==LV_TEXT_DECOR_STRIKETHROUGH);
+    for(int i=0;i<40;++i)step();updates();
+    assert(row_y("Water the plants")>row_y("Read chapter 4")&&visible("1 change saved until the PC is back"));  /* no PC here */
+    deck_model_note_host();updates();assert(visible("4 left · 1 late"));  /* the PC back */
+    capture("todo-ticked.ppm");
+    /* A list that has not seen the tick keeps it and sends it again; one that has (ack) lets it go. */
+    assert(deck_model_todo_from_json(R"({"i":0,"n":1,"ack":0,"items":[{"id":"00000001","t":"Water the plants","d":20261020}]})"));
+    assert(taken()==R"({"type":"todo","do":"done","id":"00000001","n":1})"&&taken().empty());
+    deck_todo_t list[DECK_TODO_MAX];assert(deck_model_todo(list,DECK_TODO_MAX)==1&&list[0].done&&list[0].waiting);
+    /* Saved and restored, ticks and all (the panel restarting with the PC away). */
+    uint32_t version=0;char* saved=deck_model_todo_save_json(&version);assert(saved&&version==deck_model_todo_version());
+    assert(deck_model_todo_from_json(R"({"i":0,"n":1,"ack":1,"items":[{"id":"00000001","t":"Water the plants","x":1}]})"));
+    assert(deck_model_todo_waiting()==0);
+    assert(deck_model_todo_restore(saved));free(saved);
+    assert(deck_model_todo_waiting()==1&&deck_model_todo(list,DECK_TODO_MAX)==1&&list[0].done);
+    assert(taken()==R"({"type":"todo","do":"done","id":"00000001","n":1})");
+    assert(!deck_model_todo_restore(R"({"items":[{"id":"x"}],"ops":[],"seq":0})"));
+    /* Unticking goes back as undo; the op for the same item is replaced, not added. */
+    updates();press("Water the plants");assert(taken()==R"({"type":"todo","do":"undo","id":"00000001","n":2})");
+    assert(deck_model_todo_waiting()==1);
+    /* Clear done hides the done ones at once and tells the PC. */
+    assert(deck_model_todo_from_json(R"({"i":0,"n":1,"ack":2,"items":[{"id":"00000001","t":"Water the plants"},{"id":"00000005","t":"Send the photos","x":1}]})"));
+    updates();assert(visible("Send the photos")&&visible("Clear done"));
+    press("Clear done");assert(taken()==R"({"type":"todo","do":"clear","n":3})");updates();
+    assert(!visible("Send the photos")&&!visible("Clear done"));
+    assert(deck_model_todo_from_json(R"({"i":0,"n":1,"ack":3,"items":[{"id":"00000001","t":"Water the plants"}]})"));
+    /* More than a page: arrows and a swipe up turn it. */
+    std::string many=R"({"i":0,"n":1,"ack":3,"items":[)";
+    for(int i=1;i<=12;++i){char item[96];snprintf(item,sizeof(item),R"(%s{"id":"%08x","t":"Item %d"})",i>1?",":"",i,i);many+=item;}
+    many+="]}";assert(deck_model_todo_from_json(many.c_str()));updates();
+    assert(visible("1 / 2")&&visible("Item 8")&&!visible("Item 9"));
+    drag(700,600,700,250);assert(visible("2 / 2")&&visible("Item 9")&&!visible("Item 1")&&taken().empty());
+    capture("todo-page2.ppm");
+    drag(700,250,700,600);assert(visible("1 / 2"));
+    /* Bad pieces are refused: an id that could break the JSON, a piece out of order. */
+    assert(!deck_model_todo_from_json(R"({"i":0,"n":1,"items":[{"id":"a\"b","t":"x"}]})"));
+    assert(!deck_model_todo_from_json(R"({"i":1,"n":2,"items":[]})"));
+    /* Signed out: the empty list says where to sign in. */
+    assert(deck_model_todo_from_json(R"({"i":0,"n":1,"auth":1,"e":"Not signed in","items":[]})"));updates();
+    assert(visible("Sign in to Google Tasks")&&visible("Sign-in needed on the PC"));
+    capture("todo-signin.ppm");
+    assert(deck_model_rail_from_json(R"({"rail":[{"k":"keys"},{"k":"t3"},{"k":"mixer"},{"k":"status"}]})"));ui_show_view(0);updates();
+}
 int main(int argc,char** argv){
     output=argc>1?argv[1]:".";std::filesystem::create_directories(output);
     alignas(64)static uint32_t buffer[1280*800];
@@ -891,7 +961,7 @@ int main(int argc,char** argv){
      {"tap after a layout swap",test_tap_after_layout_swap},{"image fills its key",test_image_fills_its_key},
      {"ambient clock",test_ambient_clock},{"icon pack",test_icon_pack},{"boot screen",test_boot_screen},{"notice banner",test_notice_banner},
      {"touch across a screen change",test_touch_across_screen_change},
-     {"grid cases",test_grid_cases},{"layout grid",test_layout_grid},{"grid switch",test_grid_switch},{"screen type",test_screen_type}};
+     {"grid cases",test_grid_cases},{"layout grid",test_layout_grid},{"grid switch",test_grid_switch},{"screen type",test_screen_type},{"to-do",test_todo}};
     for(const auto& test:tests){printf("- %s\n",test.name);fflush(stdout);test.run();}
     capture("deck.ppm");puts("Standalone Deck model, context and render checks passed.");
 }

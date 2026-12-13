@@ -53,16 +53,21 @@ def _line(payload: dict) -> str:
     return json.dumps(payload, ensure_ascii=True, separators=(',', ':'))
 
 
-SCREENS = ('keys', 't3', 'mixer', 'status')
+SCREENS = ('keys', 't3', 'mixer', 'status', 'todo')  # todo: the to-do list (todo_service.py), on firmware with todoMax
+# A rail nobody chose: the to-do list joins when it is set up (the editor adds it on signing in), so three shortcuts
+# still fit beside the four screens.
+DEFAULT_SCREENS = SCREENS[:4]
 OLD_SCREENS = {'agents': 't3'}  # the agents screen became the T3 screen (2026-12): a saved choice keeps its place
 MAX_SHORTCUTS = 3
 MAX_RAIL = 7
 
 
-def rail_items(choice: dict, profiles: dict, actions: bool = True) -> list[dict]:
-    """The rail's buttons: the chosen screens (Keys is always there) and shortcuts to pages that still exist."""
-    screens = [OLD_SCREENS.get(name, name) for name in choice.get('screens', SCREENS)]
-    screens = [name for index, name in enumerate(screens) if name in SCREENS and name not in screens[:index]]
+def rail_items(choice: dict, profiles: dict, actions: bool = True, todo: bool = True) -> list[dict]:
+    """The rail's buttons: the chosen screens (Keys is always there) and shortcuts to pages that still exist.
+    todo=False for a panel without the to-do screen: its firmware refuses a rail that names one."""
+    screens = [OLD_SCREENS.get(name, name) for name in choice.get('screens', DEFAULT_SCREENS)]
+    screens = [name for index, name in enumerate(screens) if name in SCREENS and name not in screens[:index]
+               and (todo or name != 'todo')]
     if 'keys' not in screens:
         screens.insert(0, 'keys')
     items = [{'k': name} for name in screens]

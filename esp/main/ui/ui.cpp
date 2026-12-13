@@ -17,6 +17,7 @@
 #include "time_service.h"
 #include "ui_palette.h"
 #include <Arduino.h>
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -90,10 +91,12 @@ constexpr int64_t HostTimeoutMs=3500;
  * actions confirm late, so the highlight only gives up after this long. */
 constexpr uint32_t PendingMs=10000;
 
-enum View {ViewKeys=0,ViewT3,ViewMixer,ViewStatus,ViewCount};
-const char *const ViewIcons[ViewCount]={"lc:e0ff","lc:e1bb","lc:e162","lc:e038"};
-const char *const ViewNames[ViewCount]={"keys","t3","mixer","status"};
-const char *const ViewCaptions[ViewCount]={"Keys","T3","Mixer","PC"};
+enum View {ViewKeys=0,ViewT3,ViewMixer,ViewStatus,ViewTodo,ViewCount};
+const char *const ViewIcons[ViewCount]={"lc:e0ff","lc:e1bb","lc:e162","lc:e038","lc:e4c3"};
+const char *const ViewNames[ViewCount]={"keys","t3","mixer","status","todo"};
+const char *const ViewCaptions[ViewCount]={"Keys","T3","Mixer","PC","To-do"};
+/* The screen a rail entry shows: kinds 0-3 are the first four screens, 6 the to-do list; -1 for a shortcut. */
+int view_of(uint8_t kind) {return kind<4?kind:kind==6?ViewTodo:-1;}
 lv_obj_t *screen=nullptr,*views[ViewCount]{},*rail_items=nullptr,*rail_btn[DECK_RAIL_MAX]{},*rail_gl[DECK_RAIL_MAX]{};
 deck_rail_item_t rail_list[DECK_RAIL_MAX]{};
 int rail_count=0,rail_t3=-1;uint32_t rail_version=0;
@@ -178,6 +181,16 @@ struct StatHistory {char name[sizeof(deck_stat_t::name)];uint8_t level[StatSampl
 StatHistory stat_history[DECK_STATS_MAX]{};uint8_t stat_now[DECK_STATS_MAX]{};uint32_t stat_sampled=0;
 int stat_count=-1;
 uint32_t stats_version=0;
+
+/* To-do: eight rows to a page, built once and filled in place, so a tick redraws one row. */
+constexpr int TodoRows=8;
+int TodoRowH=79,TodoGap=10,TodoClearW=212,TodoUpX=0;  /* set by build_todo */
+lv_obj_t *todo_area=nullptr,*todo_summary=nullptr,*todo_title=nullptr,*todo_clear=nullptr,*todo_up=nullptr,*todo_down=nullptr,*todo_page_label=nullptr,*todo_empty=nullptr;
+lv_obj_t *todo_row[TodoRows]{},*todo_ring[TodoRows]{},*todo_tick[TodoRows]{},*todo_star[TodoRows]{},*todo_text[TodoRows]{},*todo_due[TodoRows]{};
+lv_obj_t *todo_empty_icon=nullptr,*todo_empty_title=nullptr,*todo_empty_hint=nullptr;
+deck_todo_t todo_list[DECK_TODO_MAX]{};
+int todo_order[DECK_TODO_MAX]{},todo_count=0,todo_page=0;
+uint32_t todo_version=0;int todo_today=-1;bool todo_dirty=true,todo_linked=false;
 
 /* Shared styles: LVGL keeps one copy for all objects instead of the same local properties on each one.
  * An added style still wins over the theme; a local property (a key's own color) wins over both. */
@@ -1626,6 +1639,207 @@ void sync_stats() {
     stats_version=deck_model_stats_version();
 }
 
+/* ---- To-do -------------------------------------------------------------------------------------- */
+/* Days since 1970-01-01 of a yyyymmdd day (H. Hinnant's days_from_civil). */
+int days_of(int32_t ymd) {
+    int y=ymd/10000;const int m=ymd/100%100,d=ymd%100;y-=m<=2;
+    const int era=(y>=0?y:y-399)/400,yoe=y-era*400,doy=(153*(m+(m>2?-3:9))+2)/5+d-1,doe=yoe*365+yoe/4-yoe/100+doy;
+    return era*146097+doe-719468;
+}
+const char *const MonthNames[12]={"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"};
+const char *const DayNames[7]={"Sun","Mon","Tue","Wed","Thu","Fri","Sat"};
+/* When it is due, in words, and its colour: late red, today amber. Without a clock only the date. */
+uint32_t todo_due_text(int32_t due,int32_t today,char *out,size_t size) {
+    out[0]=0;if(!due)return Muted;
+    const int month=static_cast<int>(due/100%100),day=static_cast<int>(due%100),year=static_cast<int>(due/10000);
+    char date[24];
+    if(today&&due/10000!=today/10000)snprintf(date,sizeof(date),"%d %s %d",day,MonthNames[month-1],year);
+    else snprintf(date,sizeof(date),"%d %s",day,MonthNames[month-1]);
+    if(!today){snprintf(out,size,"%s",date);return Muted;}
+    const int diff=days_of(due)-days_of(today);
+    if(diff<-1){snprintf(out,size,"Late · %s",date);return Red;}
+    if(diff==-1){snprintf(out,size,"Yesterday");return Red;}
+    if(diff==0){snprintf(out,size,"Today");return Amber;}
+    if(diff==1){snprintf(out,size,"Tomorrow");return Soft;}
+    if(diff<7){snprintf(out,size,"%s",DayNames[((days_of(due)%7)+11)%7]);return Muted;}  /* 1970-01-01 was a Thursday */
+    snprintf(out,size,"%s",date);return Muted;
+}
+/* Open ones first: important, then by the day they are due (none last), then Google's order. Done ones at the foot. */
+void todo_sort() {
+    for(int i=0;i<todo_count;++i)todo_order[i]=i;
+    std::stable_sort(todo_order,todo_order+todo_count,[](int a,int b){
+        const auto &x=todo_list[a],&y=todo_list[b];
+        if(x.done!=y.done)return !x.done;
+        if(x.done)return false;
+        if(x.important!=y.important)return x.important;
+        const int32_t dx=x.due?x.due:99999999,dy=y.due?y.due:99999999;
+        return dx<dy;
+    });
+}
+/* A tick crosses the item out where it is; it moves to the foot a moment later, so the row does not jump from under
+   the finger. */
+constexpr uint32_t TodoSettleMs=1200;
+uint32_t todo_settle_at=0;bool todo_settling=false;
+char todo_order_ids[DECK_TODO_MAX][9]{};
+bool todo_keep_order() {
+    int kept[DECK_TODO_MAX]{};
+    for(int k=0;k<todo_count;++k){
+        int found=-1;
+        for(int i=0;i<todo_count&&found<0;++i)if(!strcmp(todo_list[i].id,todo_order_ids[k]))found=i;
+        if(found<0)return false;  /* the list changed under it: sort afresh */
+        kept[k]=found;
+    }
+    memcpy(todo_order,kept,sizeof(int)*static_cast<size_t>(todo_count));
+    return true;
+}
+void todo_fill_row(int r,const deck_todo_t *item) {
+    lv_obj_set_hidden(todo_row[r],!item);
+    if(!item)return;
+    set_color(todo_ring[r],LV_STYLE_BG_COLOR,item->done?Accent:Card);
+    set_color(todo_ring[r],LV_STYLE_BORDER_COLOR,item->waiting?Amber:item->done?Accent:Line);  /* amber: not in Google yet */
+    lv_obj_set_hidden(todo_tick[r],!item->done);
+    lv_obj_set_hidden(todo_star[r],!item->important);
+    const int x=sc(84)+(item->important?sc(40):0);
+    if(lv_obj_get_x_aligned(todo_text[r])!=x){lv_obj_set_x(todo_text[r],x);lv_obj_set_width(todo_text[r],ContentW-x-sc(250));}
+    set_text(todo_text[r],item->title);
+    set_color(todo_text[r],LV_STYLE_TEXT_COLOR,item->done?Muted:Text);
+    const lv_text_decor_t decor=item->done?LV_TEXT_DECOR_STRIKETHROUGH:LV_TEXT_DECOR_NONE;
+    if(lv_obj_get_style_text_decor(todo_text[r],LV_PART_MAIN)!=decor)lv_obj_set_style_text_decor(todo_text[r],decor,0);
+    char due[32];const uint32_t color=todo_due_text(item->done?0:item->due,todo_today>0?todo_today:0,due,sizeof(due));
+    set_text(todo_due[r],due);set_color(todo_due[r],LV_STYLE_TEXT_COLOR,color);
+    set_color(todo_star[r],LV_STYLE_TEXT_COLOR,item->done?Muted:Amber);
+}
+/* An arrow with nothing further that way fades into the row colour (not LVGL's disabled state: the theme greys it
+   lighter). A tap on it still shakes the list. */
+void todo_arrow_look(lv_obj_t *arrow,bool live) {
+    set_color(arrow,LV_STYLE_BG_COLOR,live?RailOn:Card);
+    set_color(lv_obj_get_child(arrow,0),LV_STYLE_TEXT_COLOR,live?Soft:Line);
+}
+void sync_todo() {
+    todo_version=deck_model_todo_version();todo_dirty=false;
+    const int today=time_service_today();todo_today=today;
+    todo_count=deck_model_todo(todo_list,DECK_TODO_MAX);
+    const bool hold=todo_settling&&static_cast<int32_t>(millis()-todo_settle_at)<0;
+    if(!hold||!todo_keep_order())todo_sort();
+    if(!hold)todo_settling=false;
+    for(int k=0;k<todo_count;++k)memcpy(todo_order_ids[k],todo_list[todo_order[k]].id,sizeof(todo_order_ids[k]));
+    const int pages=LV_MAX(1,(todo_count+TodoRows-1)/TodoRows);
+    todo_page=LV_CLAMP(0,todo_page,pages-1);
+    for(int r=0;r<TodoRows;++r){const int k=todo_page*TodoRows+r;todo_fill_row(r,k<todo_count?&todo_list[todo_order[k]]:nullptr);}
+    /* The header: how many are left and late, and what has not reached Google yet. */
+    char problem[96],synced[8];bool auth=false;deck_model_todo_status(problem,sizeof(problem),&auth,synced,sizeof(synced));
+    int open=0,late=0,done=0;
+    for(int i=0;i<todo_count;++i){
+        if(todo_list[i].done){++done;continue;}
+        ++open;if(today>0&&todo_list[i].due&&todo_list[i].due<today)++late;
+    }
+    const int waiting=deck_model_todo_waiting();
+    const bool linked=todo_linked=deck_model_host_linked(HostTimeoutMs);
+    char summary[96];int used=0;
+    if(todo_count)used=snprintf(summary,sizeof(summary),open?"%d left":"All done",open);else summary[0]=0;
+    if(late&&used>=0&&used<static_cast<int>(sizeof(summary)))used+=snprintf(summary+used,sizeof(summary)-used," · %d late",late);
+    uint32_t tone=late?Red:Muted;
+    if(auth||problem[0]){snprintf(summary,sizeof(summary),"%s",auth?"Sign-in needed on the PC":"Google Tasks not answering");tone=Amber;}
+    else if(waiting&&!linked){snprintf(summary,sizeof(summary),"%d %s saved until the PC is back",waiting,waiting==1?"change":"changes");tone=Amber;}
+    set_text(todo_summary,summary);set_color(todo_summary,LV_STYLE_TEXT_COLOR,tone);
+    lv_obj_set_hidden(todo_clear,!done);
+    const int clear_x=pages>1?TodoUpX-sc(36)-TodoClearW:Pad+ContentW-TodoClearW;  /* left of the arrows when they show */
+    if(lv_obj_get_x_aligned(todo_clear)!=clear_x)lv_obj_set_x(todo_clear,clear_x);
+    lv_obj_set_hidden(todo_up,pages<2);lv_obj_set_hidden(todo_down,pages<2);lv_obj_set_hidden(todo_page_label,pages<2);
+    if(pages>1){
+        char page[16];snprintf(page,sizeof(page),"%d / %d",todo_page+1,pages);set_text(todo_page_label,page);
+        todo_arrow_look(todo_up,todo_page>0);todo_arrow_look(todo_down,todo_page<pages-1);
+    }
+    /* An empty list says why. */
+    lv_obj_set_hidden(todo_empty,todo_count>0);
+    if(!todo_count){
+        const bool trouble=auth||problem[0];
+        const char *title=auth?"Sign in to Google Tasks":problem[0]?"Google Tasks is not answering":synced[0]?"Nothing to do":"No list yet";
+        const char *hint=auth?"In the Tessera app on the PC, open Settings and choose Sign in under To-do":problem[0]?problem
+                             :synced[0]?"Tasks you add in Google Tasks show up here":"The list comes from Google Tasks through the Tessera app on the PC";
+        set_text(todo_empty_title,title);set_text(todo_empty_hint,hint);
+        set_color(todo_empty_title,LV_STYLE_TEXT_COLOR,trouble?Amber:Muted);set_color(todo_empty_icon,LV_STYLE_TEXT_COLOR,trouble?Amber:Line);
+    }
+}
+void todo_row_pressed(lv_event_t *event) {
+    const int k=todo_page*TodoRows+slot_of(event);
+    if(k<0||k>=todo_count||deck_model_locked())return;
+    if(!deck_model_todo_toggle(todo_list[todo_order[k]].id)){shake(todo_row[slot_of(event)],1);return;}  /* too many waiting */
+    todo_settling=true;todo_settle_at=millis()+TodoSettleMs;
+    sync_todo();
+}
+void todo_turn(int step) {
+    const int pages=LV_MAX(1,(todo_count+TodoRows-1)/TodoRows);
+    if(todo_page+step<0||todo_page+step>=pages){shake(todo_area,step);return;}
+    todo_page+=step;todo_settling=false;sync_todo();
+}
+void todo_swipe(lv_event_t *) {
+    auto *indev=lv_indev_active();if(!indev)return;
+    const lv_dir_t dir=lv_indev_get_gesture_dir(indev);
+    if(dir!=LV_DIR_TOP&&dir!=LV_DIR_BOTTOM)return;
+    lv_indev_wait_release(indev);  /* no tick for the row the swipe began on */
+    if(!deck_model_locked())todo_turn(dir==LV_DIR_TOP?1:-1);
+}
+lv_obj_t *todo_pill(lv_obj_t *parent,int w,int h,const char *icon,const char *text) {
+    auto *button=lv_button_create(parent);flat(button,RailOn);lv_obj_set_size(button,w,h);lv_obj_set_style_radius(button,h/2,0);
+    lv_obj_set_style_bg_color(button,lv_color_hex(Line),LV_STATE_PRESSED);lv_obj_set_ext_click_area(button,sc(16));  /* about 80 px for a finger */lv_obj_set_style_opa(button,LV_OPA_40,LV_STATE_DISABLED);
+    if(text){
+        auto *words=label(button,text,0,0,LV_SIZE_CONTENT,fit(&fq_font_dejavu_20),Soft);lv_obj_center(words);lv_obj_set_clickable(words,false);
+    }else glyph(button,icon,w/2,h/2,sc(26),Soft);
+    return button;
+}
+void build_todo(lv_obj_t *view) {
+    const int bh=sc(38),by=Top+(HeadH-bh)/2-sc(2);
+    const lv_font_t *title_font=fit(&fq_font_dejavu_bold_28);
+    const int title_y=by+bh/2-lv_font_get_line_height(title_font)/2;
+    todo_title=label(view,"To-do",Pad,title_y,LV_SIZE_CONTENT,title_font,Text);
+    lv_point_t size;lv_text_get_size(&size,"To-do",title_font,0,0,LV_COORD_MAX,LV_TEXT_FLAG_NONE);
+    todo_summary=label(view,"",Pad+size.x+sc(20),0,ContentW/2,fit(&fq_font_dejavu_20),Muted);
+    lv_obj_set_y(todo_summary,title_y+ascent(todo_title)-ascent(todo_summary));  /* on the title's baseline */
+    /* Right to left: page down, the page, page up, Clear done. */
+    const int ArrowW=sc(64),PageW=sc(84),ClearW=sc(170);
+    int x=Pad+ContentW-ArrowW;
+    todo_down=todo_pill(view,ArrowW,bh,"lc:e06d",nullptr);lv_obj_set_pos(todo_down,x,by);
+    x-=PageW;todo_page_label=label(view,"",x,0,PageW,fit(&fq_font_dejavu_20),Muted);lv_obj_set_style_text_align(todo_page_label,LV_TEXT_ALIGN_CENTER,0);
+    lv_obj_set_y(todo_page_label,by+(bh-lv_font_get_line_height(fit(&fq_font_dejavu_20)))/2);
+    x-=ArrowW;todo_up=todo_pill(view,ArrowW,bh,"lc:e070",nullptr);lv_obj_set_pos(todo_up,x,by);TodoUpX=x;TodoClearW=ClearW;
+    lv_obj_add_event_cb(todo_up,[](lv_event_t *){if(!deck_model_locked())todo_turn(-1);},LV_EVENT_CLICKED,nullptr);
+    lv_obj_add_event_cb(todo_down,[](lv_event_t *){if(!deck_model_locked())todo_turn(1);},LV_EVENT_CLICKED,nullptr);
+    todo_clear=todo_pill(view,ClearW,bh,nullptr,"Clear done");lv_obj_set_pos(todo_clear,Pad+ContentW-ClearW,by);  /* left of the arrows when they show */
+    lv_obj_add_event_cb(todo_clear,[](lv_event_t *){
+        if(deck_model_locked())return;
+        if(!deck_model_todo_clear_done()){shake(todo_clear,1);return;}  /* too many waiting */
+        todo_settling=false;sync_todo();},LV_EVENT_CLICKED,nullptr);
+    /* The rows: the whole row is the tick's target. */
+    const int AreaH=H-Top-HeadH-Top;
+    TodoGap=sc(8);TodoRowH=(AreaH-(TodoRows-1)*TodoGap)/TodoRows;
+    todo_area=clear_box(view,Pad,Top+HeadH,ContentW,AreaH);lv_obj_set_clickable(todo_area,true);
+    lv_obj_set_gesture_bubble(todo_area,false);lv_obj_add_event_cb(todo_area,todo_swipe,LV_EVENT_GESTURE,nullptr);
+    const lv_font_t *text_font=fit(&fq_font_dejavu_24),*due_font=fit(&fq_font_dejavu_20);
+    const int ring=sc(36),mid=TodoRowH/2;
+    for(int r=0;r<TodoRows;++r){
+        auto *row=todo_row[r]=lv_button_create(todo_area);flat(row,Card);lv_obj_set_pos(row,0,r*(TodoRowH+TodoGap));lv_obj_set_size(row,ContentW,TodoRowH);
+        lv_obj_set_style_radius(row,sc(16),0);lv_obj_set_style_bg_color(row,lv_color_hex(RailOn),LV_STATE_PRESSED);
+        lv_obj_add_event_cb(row,todo_row_pressed,LV_EVENT_CLICKED,slot_data(r));
+        auto *circle=todo_ring[r]=box(row,sc(28),mid-ring/2,ring,ring,ring/2,Card);lv_obj_set_style_border_width(circle,3,0);
+        lv_obj_set_style_border_color(circle,lv_color_hex(Line),0);lv_obj_set_clickable(circle,false);
+        todo_tick[r]=glyph(circle,"lc:e06c",ring/2-3,ring/2-3,sc(24),Bg);
+        todo_star[r]=glyph(row,"lc:e176",sc(84)+sc(14),mid,sc(26),Amber);
+        const int text_y=mid-lv_font_get_line_height(text_font)/2;
+        todo_text[r]=label(row,"",sc(84),text_y,ContentW-sc(84)-sc(250),text_font,Text);
+        lv_label_set_long_mode(todo_text[r],LV_LABEL_LONG_DOT);lv_obj_set_height(todo_text[r],lv_font_get_line_height(text_font));
+        todo_due[r]=label(row,"",ContentW-sc(28)-sc(200),0,sc(200),due_font,Muted);lv_obj_set_style_text_align(todo_due[r],LV_TEXT_ALIGN_RIGHT,0);
+        lv_obj_set_y(todo_due[r],text_y+ascent(todo_text[r])-ascent(todo_due[r]));  /* on the title's baseline */
+        for(auto *child:{todo_text[r],todo_due[r]})lv_obj_set_clickable(child,false);
+        lv_obj_set_hidden(row,true);
+        bsp_display_cull_children(row);
+    }
+    todo_empty=clear_box(todo_area,0,0,ContentW,AreaH);lv_obj_set_clickable(todo_empty,false);
+    todo_empty_icon=glyph(todo_empty,ViewIcons[ViewTodo],ContentW/2,sc(150),sc(72),Line);
+    todo_empty_title=label(todo_empty,"",0,sc(210),ContentW,fit(&fq_font_dejavu_bold_24),Muted);lv_obj_set_style_text_align(todo_empty_title,LV_TEXT_ALIGN_CENTER,0);
+    todo_empty_hint=label(todo_empty,"",sc(60),sc(252),ContentW-sc(120),fit(&fq_font_dejavu_20),Dim);lv_obj_set_style_text_align(todo_empty_hint,LV_TEXT_ALIGN_CENTER,0);
+}
+
 /* ---- Rail and frame ------------------------------------------------------------------------------ */
 /* The rail: one button per entry the host chose (screens and shortcuts to a page), at most seven. */
 /* Local styles set only when they differ: each set marks the widget for redraw, even with the same value, and a view
@@ -1646,7 +1860,7 @@ void refresh_rail() {
     int active=-1;
     for(int i=0;i<rail_count&&active<0;++i)
         if(rail_list[i].kind==4&&view==ViewKeys&&!strcmp(rail_list[i].profile,context.profile)&&!strcmp(rail_list[i].page,context.page))active=i;
-    for(int i=0;i<rail_count&&active<0;++i)if(rail_list[i].kind<4&&rail_list[i].kind==view)active=i;
+    for(int i=0;i<rail_count&&active<0;++i)if(view_of(rail_list[i].kind)==view)active=i;
     for(int i=0;i<rail_count;++i) {
         set_bg_opa(rail_btn[i],i==active?LV_OPA_COVER:LV_OPA_TRANSP);
         if(rail_gl[i])set_text_color(rail_gl[i],i==active?Text:Dim);
@@ -1670,6 +1884,7 @@ void set_view(int next) {
     if(view==ViewKeys&&before!=ViewKeys&&!drag.on&&fresh){
         lv_area_t box;lv_obj_get_coords(keys_area,&box);bsp_display_show_picture(K->area,&box,lv_color_hex(Bg),shown_picture,box.x1);}
     if(view==ViewT3&&!t3_open_id[0]&&(t3_dirty||t3_version!=deck_model_t3_version()))build_t3();
+    if(view==ViewTodo&&before!=ViewTodo){todo_page=0;todo_settling=false;sync_todo();}  /* back on the first page */
     refresh_rail();
     lv_obj_update_layout(views[view]);
     update_tile_cuts();
@@ -1685,16 +1900,17 @@ void flash_rail(int index) {
 void rail_pressed(lv_event_t *event) {
     const int index=slot_of(event);
     if(index<0||index>=rail_count||deck_model_locked())return;
-    if(rail_list[index].kind>=4&&!deck_model_host_linked(HostTimeoutMs))return;  /* nobody on the PC would act on it */
+    const int screen_of=view_of(rail_list[index].kind);
+    if(screen_of<0&&!deck_model_host_linked(HostTimeoutMs))return;  /* nobody on the PC would act on it */
     char line[40];
     snprintf(line,sizeof(line),"{\"type\":\"rail\",\"i\":%d}",index);
-    if(rail_list[index].kind<4) {
+    if(screen_of>=0) {
         /* Which screen shows: the host reads the mixer often only for its screen, and counts the tap as activity. */
-        char shown[32];snprintf(shown,sizeof(shown),"{\"type\":\"view\",\"v\":%d}",rail_list[index].kind);deck_model_queue_line(shown);
+        char shown[32];snprintf(shown,sizeof(shown),"{\"type\":\"view\",\"v\":%d}",screen_of);deck_model_queue_line(shown);
         /* Keys while the keys already show: back to the page before a shortcut (or the first page). Without
            this the tap changed nothing after a shortcut, and the keys button seemed dead. */
-        if(rail_list[index].kind==ViewKeys&&view==ViewKeys)deck_model_queue_line(line);
-        set_view(rail_list[index].kind);return;
+        if(screen_of==ViewKeys&&view==ViewKeys)deck_model_queue_line(line);
+        set_view(screen_of);return;
     }
     deck_model_queue_line(line);
     if(rail_list[index].kind==5){flash_rail(index);return;}  /* runs steps on the PC: the screen stays */
@@ -1717,12 +1933,13 @@ void build_rail() {
     for(int i=0;i<count;++i) {
         auto *button=rail_btn[i]=lv_button_create(rail_items);flat(button,RailOn);
         lv_obj_set_pos(button,x,RailTop+i*rail_pitch);lv_obj_set_size(button,width,rail_button_h);lv_obj_set_style_radius(button,sc(16),0);
-        const char *icon=rail_list[i].kind<4?ViewIcons[rail_list[i].kind]:rail_list[i].icon;
+        const int screen_of=view_of(rail_list[i].kind);
+        const char *icon=screen_of>=0?ViewIcons[screen_of]:rail_list[i].icon;
         rail_gl[i]=glyph(button,icon,width/2,icon_y,sc(28),Dim);
         if(!rail_gl[i])rail_gl[i]=glyph(button,ViewIcons[0],width/2,icon_y,sc(28),Dim);
         if(captions){
             char caption[40];
-            if(rail_list[i].kind<4)snprintf(caption,sizeof(caption),"%s",ViewCaptions[rail_list[i].kind]);
+            if(screen_of>=0)snprintf(caption,sizeof(caption),"%s",ViewCaptions[screen_of]);
             else if(rail_list[i].kind==4)title_case(rail_list[i].page,caption,sizeof(caption));
             else snprintf(caption,sizeof(caption),"Run");
             auto *name=label(button,caption,sc(2),icon_y+sc(20),width-sc(4),&fq_font_dejavu_16,Dim);
@@ -2130,6 +2347,9 @@ void update(lv_timer_t*) {
     if(faders_version!=deck_model_faders_version())sync_faders();
     if(stats_version!=deck_model_stats_version())sync_stats();
     sample_stats();
+    /* The to-do list follows while it shows, and at midnight (late and today move); a tick settles to its place. */
+    if(todo_version!=deck_model_todo_version())todo_dirty=true;
+    if(view==ViewTodo&&(todo_dirty||time_service_today()!=todo_today||deck_model_host_linked(HostTimeoutMs)!=todo_linked||(todo_settling&&static_cast<int32_t>(millis()-todo_settle_at)>=0)))sync_todo();
     const bool keys_seen=view==ViewKeys&&deck_model_screen()==DECK_SCREEN_DECK&&!deck_model_dimmed();
     if(keys_seen&&!drag.on)for(auto& image:K->images)if(image.image&&image.image->frames.size()>1&&static_cast<int32_t>(millis()-image.due)>=0){image.frame=(image.frame+1)%image.image->frames.size();image_frame(image);shown_changed_now();}
     keep_ahead(keys_seen);
@@ -2258,6 +2478,8 @@ extern "C" void ui_init(void) {
     head(views[ViewStatus],"This PC",&stats_summary);
     stats_area=clear_box(views[ViewStatus],Pad,Top+HeadH,ContentW,H-Top-HeadH);
     lv_obj_set_flex_flow(stats_area,LV_FLEX_FLOW_ROW_WRAP);lv_obj_set_style_pad_column(stats_area,StatGap,0);lv_obj_set_style_pad_row(stats_area,StatGap,0);
+    /* To-do: the list lives on the panel too, so it works and takes ticks with the PC away (no offline card). */
+    build_todo(views[ViewTodo]);
     /* Rail */
     auto *rail=box(screen,0,0,Rail,H,0,RailBg);
     logo=clear_box(rail,0,sc(8),Rail,sc(68));make_logo(logo,(Rail-sc(46))/2,sc(12));lv_obj_set_clickable(logo,true);
@@ -2277,10 +2499,10 @@ extern "C" void ui_init(void) {
     for(lv_indev_t *indev=lv_indev_get_next(nullptr);indev;indev=lv_indev_get_next(indev)){
         lv_indev_add_event_cb(indev,wake_touch,LV_EVENT_PRESSED,nullptr);lv_indev_add_event_cb(indev,touch_started,LV_EVENT_PRESSED,nullptr);}
     build_ambient();
-    build_keys();build_rail();update_context();build_t3();sync_faders();sync_stats();set_view(ViewKeys);
+    build_keys();build_rail();update_context();build_t3();sync_faders();sync_stats();sync_todo();set_view(ViewKeys);
     for(auto *area:{t3_area,t3_side,mixer_area,stats_area})add_offline_card(area);
     /* The widgets with many children side by side: each tile of a full redraw skips the ones it cannot touch. */
-    for(auto *parent:{screen,rail,rail_items,keys_area,t3_list,t3_area,mixer_area,stats_area})bsp_display_cull_children(parent);
+    for(auto *parent:{screen,rail,rail_items,keys_area,t3_list,t3_area,mixer_area,stats_area,todo_area})bsp_display_cull_children(parent);
     for(auto *view:views)bsp_display_cull_children(view);
     for(auto &page:key_pages)bsp_display_cull_children(page.area);
     {

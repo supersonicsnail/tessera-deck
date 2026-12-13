@@ -44,6 +44,8 @@ from action_preview import preview
 import html
 import t3_link
 from t3_service import T3Service
+from todo_service import TodoService
+import google_tasks
 from import_review import adapt_to_this_system, export_left_out, redact_secrets, review, strip_executable
 
 WEB = Path(__file__).with_name('editor')
@@ -54,7 +56,7 @@ def editor_build_id():
     digest = hashlib.sha256()
     files = [Path(__file__), ROOT / 'host/deck_control.py', ROOT / 'host/deck_assets.py',
              ROOT / 'host/tesserad.py', ROOT / 'host/config_check.py', ROOT / 'host/panel_serial.py',
-             ROOT / 'host/input_common.py', ROOT / 'host/desktop.py', ROOT / 'host/t3_link.py', ROOT / 'host/t3_service.py', ROOT / 'host/default_profile.py', ROOT / 'host/action_packs.json',
+             ROOT / 'host/input_common.py', ROOT / 'host/desktop.py', ROOT / 'host/t3_link.py', ROOT / 'host/t3_service.py', ROOT / 'host/todo_service.py', ROOT / 'host/google_tasks.py', ROOT / 'host/default_profile.py', ROOT / 'host/action_packs.json',
              *sorted((ROOT / 'host/platform_windows').glob('*.py')), *sorted((ROOT / 'host/platform_linux').glob('*.py')),
              WEB / 'index.html', WEB / 'style.css', WEB / 'streamdeck.css', WEB / 'cockpit.css', WEB / 'core.js', WEB / 'app.js', WEB / 'dialogs.js']
     for path in files:
@@ -200,6 +202,8 @@ class Editor:
         # The T3 Code sign-in runs here, so it answers at once and works while the host is stopped. It is never
         # started: the host's own T3Service sees the changed t3.local.json and signs in with it.
         self.t3 = T3Service(self.path.parent, log=lambda text: None)
+        # The Google Tasks sign-in for the to-do screen, the same way: the host's TodoService reads todo.local.json.
+        self.todo = TodoService(self.path.parent, log=lambda text: None)
 
     def _raw(self):
         # The file as it is on disk; empty when it is missing or locked, so a restore can still replace it.
@@ -322,7 +326,8 @@ class Editor:
         # The sign-in comes from the file, so it shows at once and while the host is stopped; lanes come from the host.
         t3 = {'connected': False, 'problem': '', 'waiting': 0, 'working': 0, 'lanes': [], **(result.get('t3') or {}),
               **self.t3_state()}
-        return dict(result, t3=t3, autostart=autostart_enabled(), host_version=self.version())
+        todo = {'items': [], 'problem': '', 'synced': '', **(result.get('todo') or {}), **self.todo_state()}
+        return dict(result, t3=t3, todo=todo, autostart=autostart_enabled(), host_version=self.version())
 
     def wifi_command(self, command, data):
         """The Wi-Fi window: the running host owns the panel, so these go to its control API (docs/WIFI.md)."""
@@ -366,6 +371,28 @@ class Editor:
         elif command == 't3-sign-out':
             self.t3.sign_out()
         return self.t3_state()
+
+    def todo_state(self):
+        return {'client_id': self.todo.client_id(), 'signed_in': self.todo.signed_in(), 'pending': self.todo.login_waiting()}
+
+    def todo_command(self, command, data):
+        """The To-do page: the user's Google client, the sign-in in the browser, and signing out."""
+        if command == 'todo-client':
+            self.todo.set_client(str(data.get('client_id', '')), str(data.get('client_secret', '')))
+        elif command == 'todo-sign-in':
+            if not self.port:
+                raise ValueError('Open the editor from Tessera to sign in')
+            address = self.todo.begin_login(f'http://127.0.0.1:{self.port}/todo-callback')
+            try:
+                self.open_url(address)  # the default browser, where the user is signed in to Google
+            except Exception:  # noqa: BLE001 - no browser: the page shows the address to open by hand
+                pass
+            return dict(self.todo_state(), address=address)
+        elif command == 'todo-cancel':
+            self.todo.cancel_login()
+        elif command == 'todo-sign-out':
+            self.todo.sign_out()
+        return self.todo_state()
 
     def programs(self):
         return {'programs': installed_programs()}
@@ -797,6 +824,8 @@ class Editor:
             return self.export_diagnostics()
         if command in ('t3', 't3-address', 't3-sign-in', 't3-finish', 't3-cancel', 't3-sign-out'):
             return self.t3_command(command, data)
+        if command in ('todo', 'todo-client', 'todo-sign-in', 'todo-cancel', 'todo-sign-out'):
+            return self.todo_command(command, data)
         if command == 'plugins':
             return self.plugin_list()
         if command == 'backups':
@@ -1013,6 +1042,8 @@ def make_server(editor, port=0, token=None):
                 return
             if self.path == '/t3-callback' or self.path.startswith('/t3-callback?'):
                 return self.t3_callback()
+            if self.path == '/todo-callback' or self.path.startswith('/todo-callback?'):
+                return self.todo_callback()
             if self.path.startswith('/api/image/'):
                 if not self.may_preview():
                     return self.json({'error': 'Invalid session'}, 401)
@@ -1080,6 +1111,25 @@ def make_server(editor, port=0, token=None):
                        'Tessera’s T3 Code page, then press <b>Finish</b>. You can close this tab afterwards.</p>')
                     + f'<p><textarea readonly rows="4" style="width:100%;font:13px monospace;background:#1b2228;color:#e8eef2;'
                       f'border:1px solid #3a4950;border-radius:6px;padding:8px">{address}</textarea></p></body>')
+            raw = body.encode('utf-8')
+            self.send_response(200)
+            self.headers_common()
+            self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.send_header('Content-Length', str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def todo_callback(self):
+            """Where Google sends the browser after the sign-in. The answer carries the state of the sign-in the editor
+            started (unguessable, checked by google_tasks.finish_login), so it is finished here, no copying needed."""
+            try:
+                editor.todo.finish_login(self.path.partition('?')[2])
+                title, message = 'Signed in to Google Tasks', 'Tessera can now show your tasks on the panel. You can close this tab.'
+            except (google_tasks.GoogleError, ValueError, OSError) as error:
+                title, message = 'The sign-in did not finish', f'{error}. Go back to Tessera and start it again.'
+            body = ('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
+                    '<title>Tessera · Google Tasks</title><body style="font:16px system-ui,sans-serif;max-width:40em;margin:3em auto;'
+                    f'padding:0 16px;background:#101418;color:#e8eef2"><h1>{html.escape(title)}</h1><p>{html.escape(message)}</p></body>')
             raw = body.encode('utf-8')
             self.send_response(200)
             self.headers_common()

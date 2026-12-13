@@ -329,6 +329,11 @@ body{background:#2b2b2b}
 .lane-done{border-left-color:#58e09b}.lane-failed{border-left-color:#ef5350}.lane-stopped{border-left-color:#7a8a92}
 .t3-card{flex-wrap:wrap}.t3-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.t3-card input[type=text]{width:320px;max-width:100%}
 .t3-steps a{color:#4dd0e1}.t3-steps{display:block}.t3-steps ol{margin:0 0 12px;padding-left:20px;line-height:1.6}.t3-steps input[type=text]{flex:1;width:auto;min-width:240px}
+.t3-card input[type=password]{width:240px;max-width:100%}
+.todo-item{display:flex;align-items:center;gap:12px;padding:12px 16px}.todo-item .todo-title{flex:1;overflow-wrap:anywhere}
+.todo-ring{flex:none;width:22px;height:22px;border-radius:50%;border:2px solid #3a4950;display:grid;place-items:center;font-size:13px;color:#0a0e10}
+.todo-item.done .todo-ring{background:#58e09b;border-color:#58e09b}.todo-item.done .todo-title{text-decoration:line-through;color:#8d9aa0}
+.todo-star{color:#ffb74d}.todo-due{white-space:nowrap;color:#8d9aa0}.todo-due.late{color:#ff7070}
 .t3-lane strong{overflow-wrap:anywhere}.t3-when{text-align:right;white-space:nowrap}.t3-when small{display:block}
 .screens-inner h3{margin:22px 0 4px;font-size:15px}
 .screen-check{display:flex;align-items:center;gap:8px;color:#c4d0d4;white-space:nowrap}
