@@ -13,6 +13,9 @@ WIDGETS = {
     'gpu': ('Graphics card', 'lc:e11d', 2),
     'ram': ('Memory', 'lc:e445', 2),
     'network': ('Network', 'lc:e046', 2),
+    'discord_volume': ('Discord volume', 'lc:e0f1', 3),
+    'mic_level': ('Mic level', 'lc:e118', 3),
+    'pc_volume': ('PC volume', 'lc:e1ab', 3),
     'volume': ('Volume', 'lc:e1ab', 2),
     't3': ('T3 Code', 'lc:e1bb', 3),  # was 'agents' before the T3 screen: see OLD_WIDGETS
     'calendar': ('Next meeting', 'lc:e304', 3),  # filled by calendar_feed from the address in Program settings
@@ -67,6 +70,20 @@ def content(kind: str, now: datetime, raw: dict, audio: dict, t3: dict, twelve: 
         return {'label': 'RAM', 'sub': 'No reading'} if value is None else {'label': f'RAM {value:.0f}%', 'sub': 'Memory in use', 'progress': _percent(value)}
     if kind == 'network':
         return {'label': _rate(raw.get('net_down') or 0), 'sub': 'Up ' + _rate(raw.get('net_up') or 0)}  # the title is the download; the panel font has no arrows
+    if kind in ('discord_volume', 'mic_level'):
+        mic = kind == 'mic_level'
+        label = 'Default mic' if mic else 'Discord'
+        level = audio.get(kind)
+        if level is None:
+            return {'label': label, 'sub': 'No mic reading' if mic else 'No audio session'}
+        sub = 'System muted' if mic and audio.get('mic_muted') else ('Input level' if mic else 'App volume')
+        return {'label': f'{label} {level}%', 'sub': sub, 'progress': _percent(level)}
+    if kind == 'pc_volume':
+        level = audio.get('volume')
+        if level is None:
+            return {'label': 'PC volume', 'sub': 'No sound device'}
+        return {'label': f'PC {level}%', 'sub': 'System muted' if audio.get('speaker_muted') else 'Speaker volume',
+                'progress': _percent(level)}
     if kind == 'volume':
         level = audio.get('volume')
         if level is None:
