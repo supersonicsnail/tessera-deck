@@ -38,7 +38,7 @@ import remote_devices
 from t3_service import T3Service
 from todo_service import TodoService
 T3_ACTIONS = ('open', 'close', 'answer', 'reply', 'stop')  # taps on the panel's T3 screen
-from system_audio import MediaReader, control_audio, control_media, read_audio
+from system_audio import MediaReader, control_audio, control_media, read_audio, read_mixer
 from host_runtime import (DEFAULT_PORT, InstanceLock, SuspendableRLock, _espressif_ports, _installed_ports,
                           candidate_ports, device_name, pinned_port,
                           is_remembered_panel, remember_port, session_locked)
@@ -239,7 +239,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
         self.agents = {'codex': False, 'claude': False, 'zcode': False}
         self.agent_scan_at = 0.0
         self.stats = SystemStats()
-        self.pc = PcState(audio=read_audio, media=MediaReader(),
+        self.pc = PcState(audio=self.page_audio, media=MediaReader(),
                           remote=lambda: remote_devices.poll(self.config))
         self.calendar = calendar_feed.Feed()
         self.events = EventLog()
@@ -443,6 +443,23 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
     def resolve_icon(self, button):
         """Icon the panel can show; 'app' and missing images come from the open action."""
         return self.assets.icon_for(button)
+
+    def page_audio(self):
+        """On the PC polling thread, read sessions only for pages with mixer widgets."""
+        profile = self.config['profiles'].get(self.profile, {})
+        keys = profile.get('pages', {}).get(self.page, [])
+        if any(b.get('live') in ('mic_level', 'discord_volume') for b in (*keys, *profile.get('pinned', []))):
+            try:
+                levels = {f['id'].lower().removesuffix('.exe'): f for f in read_mixer(['Discord.exe'])}
+            except (OSError, ImportError):
+                pass  # keep ordinary volume and mute bindings working without a mixer
+            else:
+                speaker = levels['speaker']
+                mic = levels.get('mic', {})
+                return {'volume': speaker['level'], 'speaker_muted': speaker['muted'],
+                        'mic_muted': mic.get('muted', False), 'mic_level': mic.get('level'),
+                        'discord_volume': levels.get('app:discord', {}).get('level')}
+        return dict(read_audio(), mic_level=None, discord_volume=None)
 
     def live_content(self, live):
         """What a wide key shows: the music that plays (title, artist, how far it is) or a timer (time left, ring)."""

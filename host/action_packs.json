@@ -3365,6 +3365,184 @@
       }
     },
     {
+      "name": "Discord",
+      "description": "Mute and deafen in Discord, adjust Discord playback, the default mic and PC volume",
+      "profile": {
+        "match": [
+          "discord.exe"
+        ],
+        "pinned": [
+          {
+            "id": 28,
+            "label": "Home",
+            "icon": "lc:e0f5",
+            "color": "#64B5F6",
+            "actions": [
+              {
+                "type": "home"
+              }
+            ],
+            "hold_actions": [
+              {
+                "type": "profile_lock"
+              }
+            ]
+          }
+        ],
+        "pinned_grid": [
+          7,
+          4
+        ],
+        "grids": {
+          "main": [
+            7,
+            4
+          ]
+        },
+        "pages": {
+          "main": [
+            {
+              "id": 2,
+              "label": "Mute",
+              "icon": "lc:e119",
+              "color": "#A6A5FF",
+              "span": 2,
+              "actions": [
+                {
+                  "type": "hotkey",
+                  "keys": "ctrl+shift+m"
+                }
+              ]
+            },
+            {
+              "id": 5,
+              "label": "Deafen",
+              "icon": "lc:e629",
+              "color": "#A6A5FF",
+              "span": 2,
+              "actions": [
+                {
+                  "type": "hotkey",
+                  "keys": "ctrl+shift+d"
+                }
+              ]
+            },
+            {
+              "id": 9,
+              "label": "Discord -",
+              "icon": "lc:e11c",
+              "color": "#909CFF",
+              "actions": [
+                {
+                  "type": "audio",
+                  "target": "app:Discord.exe",
+                  "op": "down",
+                  "step": 5
+                }
+              ]
+            },
+            {
+              "id": 10,
+              "label": "Discord",
+              "icon": "lc:e0f1",
+              "color": "#909CFF",
+              "span": 3,
+              "live": "discord_volume",
+              "actions": []
+            },
+            {
+              "id": 13,
+              "label": "Discord +",
+              "icon": "lc:e13d",
+              "color": "#909CFF",
+              "actions": [
+                {
+                  "type": "audio",
+                  "target": "app:Discord.exe",
+                  "op": "up",
+                  "step": 5
+                }
+              ]
+            },
+            {
+              "id": 16,
+              "label": "Mic -",
+              "icon": "lc:e11c",
+              "color": "#4DD0E1",
+              "actions": [
+                {
+                  "type": "audio",
+                  "target": "mic",
+                  "op": "down",
+                  "step": 5
+                }
+              ]
+            },
+            {
+              "id": 17,
+              "label": "Mic",
+              "icon": "lc:e118",
+              "color": "#4DD0E1",
+              "span": 3,
+              "live": "mic_level",
+              "actions": []
+            },
+            {
+              "id": 20,
+              "label": "Mic +",
+              "icon": "lc:e13d",
+              "color": "#4DD0E1",
+              "actions": [
+                {
+                  "type": "audio",
+                  "target": "mic",
+                  "op": "up",
+                  "step": 5
+                }
+              ]
+            },
+            {
+              "id": 23,
+              "label": "PC -",
+              "icon": "lc:e11c",
+              "color": "#FFB74D",
+              "actions": [
+                {
+                  "type": "audio",
+                  "target": "speaker",
+                  "op": "down",
+                  "step": 5
+                }
+              ]
+            },
+            {
+              "id": 24,
+              "label": "PC",
+              "icon": "lc:e1ab",
+              "color": "#FFB74D",
+              "span": 3,
+              "live": "pc_volume",
+              "actions": []
+            },
+            {
+              "id": 27,
+              "label": "PC +",
+              "icon": "lc:e13d",
+              "color": "#FFB74D",
+              "actions": [
+                {
+                  "type": "audio",
+                  "target": "speaker",
+                  "op": "up",
+                  "step": 5
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
       "name": "Meetings",
       "description": "Complete meeting surface for Teams, Zoom and Discord",
       "profile": {

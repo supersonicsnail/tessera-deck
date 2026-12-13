@@ -126,6 +126,16 @@ Rules look like `chrome.exe`, `process:claude.exe` or `title:codex`. Turn the wh
 
 To keep the panel on the profile it shows, hold **Home** for about half a second. Home turns orange, and the panel stays on that profile while you switch programs. Hold Home again to unlock. A tap still goes home, and the lock ends when the host restarts. New installs have this on Home. In a setup made with 1.2.2 or earlier, select Home, open the **Actions** tab, pick **Held** and add a *Lock profile* step. Any other key can carry the step too.
 
+### Discord
+
+Bring the Discord desktop app to the front to show its controls. New installs include the profile. To add it to an existing setup, choose **Profile → Profile from a template … → Discord**, add the profile and save. If another profile already matches `discord.exe`, remove that rule from the older profile.
+
+**Mute** and **Deafen** send Ctrl+Shift+M and Ctrl+Shift+D to the active window. Keep Discord in front and check the call state there. The three pairs of **−** and **+** keys adjust levels in five-point steps.
+
+- **Discord** changes only Discord playback in the system mixer. Join a call or play audio if no session appears.
+- **Mic** changes the default microphone input level for all apps. Its mute indicator reflects the system microphone.
+- **PC** changes the default speaker volume for all apps.
+
 ### The rail and the panel's screens
 
 The rail on the left of the panel switches between your keys, your **T3 Code** threads, a sound **mixer**, the PC's **status** and your **to-do** list.

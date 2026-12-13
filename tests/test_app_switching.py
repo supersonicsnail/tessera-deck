@@ -89,6 +89,14 @@ class SwitchingTests(unittest.TestCase):
         while not daemon.jobs.empty():
             daemon.handle_job(daemon.jobs.get_nowait())
 
+    def test_discord_follows_the_desktop_window_and_returns_to_the_previous_page(self):
+        daemon = self.make_daemon()
+        daemon.page = "system"
+        self.tick(daemon, context("Discord.exe"))
+        self.assertEqual((daemon.profile, daemon.page), ("Discord", "main"))
+        self.tick(daemon, context("notepad.exe"))
+        self.assertEqual((daemon.profile, daemon.page), ("main", "system"))
+
     def test_the_editors_page_switches_profile_and_page_in_one_job(self):
         daemon = self.make_daemon()
         pages = list(daemon.config['profiles']['coding']['pages'])
