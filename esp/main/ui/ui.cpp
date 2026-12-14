@@ -786,7 +786,7 @@ lv_draw_buf_t *picture_of(KeyPage *page) {
 void keys_invalidated(lv_event_t *event) {
     /* Another view drawn where the keys sit is no change to them (hidden, they are never marked: whatever changes them
        then says so itself, through shown_changed_now). */
-    if(drag.on||!keys_area||view!=ViewKeys)return;
+    if(drag.on||!keys_area||view!=ViewKeys||drawer_open())return;
     const auto *area=static_cast<const lv_area_t*>(lv_event_get_param(event));
     lv_area_t keys;lv_obj_get_coords(keys_area,&keys);
     if(!area||area->x2<keys.x1||area->x1>keys.x2||area->y2<keys.y1||area->y1>keys.y2)return;
@@ -2393,7 +2393,7 @@ void update(lv_timer_t*) {
     /* The to-do list follows while it shows, and at midnight (late and today move); a tick settles to its place. */
     if(todo_version!=deck_model_todo_version())todo_dirty=true;
     if(view==ViewTodo&&(todo_dirty||time_service_today()!=todo_today||deck_model_host_linked(HostTimeoutMs)!=todo_linked||(todo_settling&&static_cast<int32_t>(millis()-todo_settle_at)>=0)))sync_todo();
-    const bool keys_seen=view==ViewKeys&&deck_model_screen()==DECK_SCREEN_DECK&&!deck_model_dimmed();
+    const bool keys_seen=view==ViewKeys&&!drawer_open()&&deck_model_screen()==DECK_SCREEN_DECK&&!deck_model_dimmed();
     if(keys_seen&&!drag.on)for(auto& image:K->images)if(image.image&&image.image->frames.size()>1&&static_cast<int32_t>(millis()-image.due)>=0){image.frame=(image.frame+1)%image.image->frames.size();image_frame(image);shown_changed_now();}
     keep_ahead(keys_seen);
     int id=0;deck_feedback_t result;

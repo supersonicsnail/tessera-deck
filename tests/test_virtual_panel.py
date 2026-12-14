@@ -754,6 +754,26 @@ class QuickSettings(PanelCase):
         self.assertIn('Quick settings', self.panel.texts())
         self.assertEqual(self.link.json('quick')['do'], 'read')
 
+    def test_drawer_uses_the_cached_page_only_when_keys_are_unchanged(self):
+        self.link.heartbeat()
+        self.panel.sleep(500)
+        area = (132, 76, 1252, 782)
+        keys_before = self.panel.screenshot().crop(area).tobytes()
+        self.open_drawer()
+        self.panel.sleep(450)
+        copies = self.panel.state()['counters'].get('dma2d_picture_copies', 0)
+        self.panel.tap_text('Close')
+        self.panel.sleep(300)
+        self.assertGreater(self.panel.state()['counters'].get('dma2d_picture_copies', 0), copies)
+        self.assertEqual(keys_before, self.panel.screenshot().crop(area).tobytes())
+        self.open_drawer()
+        self.link.layout(keys('Changed'))
+        self.panel.sleep(450)
+        self.panel.tap_text('Close')
+        self.panel.sleep(300)
+        self.assertIn('Changed', self.panel.texts())
+        self.assertNotEqual(keys_before, self.panel.screenshot().crop(area).tobytes())
+
     def test_controls_and_quiet_history(self):
         self.assertEqual(self.link.info()['quick'], 1)
         self.open_drawer()

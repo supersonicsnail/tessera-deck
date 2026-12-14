@@ -83,7 +83,10 @@ void track_threads() {
 }
 void close_drawer() {
     if(!drawer_open())return;
+    /* As with set_view, revealing the keys invalidates their area without changing the keys. */
+    const bool fresh=shown_picture&&!shown_stale;
     lv_obj_set_hidden(drawer,true);lv_obj_set_hidden(views[view],false);
+    shown_stale=!fresh;
     update_tile_cuts();
     if(view==ViewKeys&&shown_picture&&!shown_stale&&!drag.on){
         lv_area_t area;lv_obj_get_coords(keys_area,&area);
@@ -152,7 +155,7 @@ void refresh_drawer();
 void open_drawer() {
     if(deck_model_locked()||boot||about||drag.on||deck_model_dimmed()||lv_screen_active()!=screen)return;
     confirm_stop();wait_release_all();close_notice();
-    lv_obj_set_hidden(views[view],true);lv_obj_set_hidden(drawer,false);
+    lv_obj_set_hidden(drawer,false);lv_obj_set_hidden(views[view],true);
     lv_obj_update_layout(drawer);update_tile_cuts();
     history_page=unread=unread_t3=0;history();counts();update_rail_dot();
     if(deck_model_host_linked(HostTimeoutMs))deck_model_queue_line(R"({"type":"quick","do":"read"})");
