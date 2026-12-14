@@ -88,7 +88,11 @@ function storedProfile(item,panel) {
 const mapProfiles=(source,fn)=>source?.profiles?{...source,profiles:Object.fromEntries(Object.entries(source.profiles).map(([name,item])=>[name,fn(item)]))}:source;
 /* The panel's grid (or the last panel's): what the editor shows and what a new page is made for. */
 let viewGrid=GRID_DEFAULT;
-const toEditing=source=>mapProfiles(source,item=>editProfile(item,viewGrid));
+const toEditing=source=>mapProfiles(source,item=>{
+  const editing=editProfile(clone(item),viewGrid);
+  shareBottomRow(editing);
+  return editing;
+});
 const toStored=source=>mapProfiles(source,item=>storedProfile(item,viewGrid));
 /* The grid the profile is edited in: every key number on the page and in its press and state steps counts in it. */
 function workGrid(owner=profile) {return config?.profiles?.[owner]?._grids?.work||viewGrid;}
@@ -359,6 +363,7 @@ function isPinned(b) {return (config.profiles[profile].pinned||[]).includes(b);}
 /* A pinned key shows on every page, so its slots must be free on all the profile's pages, not only this one. */
 function freeOnAllPages(id,span,skip=[]) {return !Object.values(config.profiles[profile].pages).flat().some(b=>!skip.includes(b)&&overlaps(b,id,span));}
 function togglePin() {
+  if(fixedSlot(selected))return toast('The bottom row stays on every page. Move the key up to make it page-specific.');
   const b=current(),p=config.profiles[profile];if(!b)return;const span=b.span||1;
   if(!isPinned(b)){
     const clash=Object.keys(p.pages).find(name=>name!==page&&p.pages[name].some(v=>overlaps(v,b.id,span)));
@@ -516,7 +521,21 @@ function remember(key=null) {
   lastEdit={key,at:now};history.push(clone(config));if(history.length>60)history.shift();future=[];
 }
 const editKey=(...parts)=>[profile,page,selected,editState,...parts].join('\u0000');
+// The native seven-column deck reserves its last row across pages. Use the existing
+// pinned storage so action references, page previews and old companion versions agree.
+// Preserve legacy page-local keys when another page already occupies their cells.
+function shareBottomRow(item) {
+  if (!item || !sameGrid(item._grids?.work || viewGrid,[7,4]) || !sameGrid(viewGrid,[7,4])) return;
+  const lists=Object.values(item.pages);
+  for(const list of lists) for(const key of [...list]) {
+    if(key.id<=21 || [...lists,item.pinned||[]].some(row=>row.some(other=>other!==key && overlaps(other,key.id,key.span||1))))continue;
+    list.splice(list.indexOf(key),1);
+    (item.pinned??=[]).push(key);
+  }
+}
+function fixedSlot(id){return id>21 && sameGrid(viewGrid,[7,4]) && sameGrid(workGrid(),[7,4]);}
 function changed() {
+  shareBottomRow(config.profiles[profile]);
   dirty=true;version++;clearTimeout(saveTimer);renderGrid();updateHistory();
   const problems=draftProblems();renderDraft(problems);
   if(conflicted)setSaveState('Not saved · press Reload','The configuration was changed in another window.');else setSaveState('Saving …',problems.length?'A key with a yellow dot is not finished: the panel gets it without the unfinished part.':'The change is sent automatically to the active page.');
@@ -602,8 +621,19 @@ function moveSlot(source,target) {
   const separate=target+fromSpan-1<source||target>source+toSpan-1;  // the two keys do not overlap after the swap
   const refuse=message=>{renderInspector();return toast(message);};  // the Move to slot select shows the key's real slot again
   if(!spanFits(target,fromSpan,skip)||(to&&!spanFits(source,toSpan,skip))||(to&&!separate))return refuse('A wide key needs free slots on one row: it does not fit there.');
-  if((isPinned(from)&&!freeOnAllPages(target,fromSpan,skip))||(to&&isPinned(to)&&!freeOnAllPages(source,toSpan,skip)))return refuse('A pinned key shows on every page, and another page has a key there.');
-  mutate(()=>{from.id=target;if(to)to.id=source;selected=target;});
+  const staysPinned=(key,id)=>fixedSlot(id)||(isPinned(key)&&!fixedSlot(key.id));
+  if((staysPinned(from,target)&&!freeOnAllPages(target,fromSpan,skip))||(to&&staysPinned(to,source)&&!freeOnAllPages(source,toSpan,skip)))return refuse('A pinned key shows on every page, and another page has a key there.');
+  mutate(()=>{
+    const move=(key,id)=>{
+      if(fixedSlot(key.id)&&!fixedSlot(id)&&isPinned(key)){
+        const pins=config.profiles[profile].pinned;
+        pins.splice(pins.indexOf(key),1);
+        buttons().push(key);
+      }
+      key.id=id;
+    };
+    move(from,target);if(to)move(to,source);selected=target;
+  });
 }
 /* Alt+arrow: the key moves one slot; a key already there changes places with it (a covered slot means its wide key). */
 function moveKey(id,delta) {
@@ -739,6 +769,12 @@ function renderGrid() {
       if(shows)tile.append(text('span',shows.sub||'','key-live'));
     }
     if(base&&config.profiles[profile].pinned?.includes(base))tile.append(text('span','◆','pin-badge'));
+    if(fixedSlot(id)){
+      const conflict=base&&!isPinned(base);
+      tile.classList.add(conflict?'row-conflict':'fixed-key');
+      tile.title=conflict?'Another page uses this slot. Move one key to share it.':'Fixed bottom row · shared across pages';
+      tile.setAttribute('aria-label',tile.getAttribute('aria-label')+'. '+tile.title);
+    }
     const problem=base&&keyProblem(base);
     if(problem){tile.append(element('span',{class:'draft-dot','aria-hidden':'true'}));tile.title='Not finished: '+problem;tile.setAttribute('aria-label',`${tile.getAttribute('aria-label')}. Not finished: ${problem}`);}
     tile.addEventListener('dragover',event=>{if(event.dataTransfer.types.includes('Files'))event.preventDefault();});
@@ -773,7 +809,11 @@ function fitDevice() {
   const frame=$('#device-frame'),screen=$('#device-screen');if(!frame||!screen)return;
   const scale=frame.clientWidth/PANEL_AREA.width;screen.style.transform=`scale(${scale})`;frame.style.height=`${PANEL_AREA.height*scale}px`;
 }
-function tickClock() {const clock=$('#screen-clock');if(clock)clock.textContent=new Date().toTimeString().slice(0,5);}
+function previewTime(now){
+  const format=config?.display?.clock;
+  return now.toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit',...(format==='12h'||format==='24h'?{hour12:format==='12h'}:{})});
+}
+function tickClock() {const clock=$('#screen-clock');if(clock)clock.textContent=previewTime(new Date());}
 function setupMoreMenu() {
   // Profile, Page, Panel and More: each named button opens its own menu, and only one is open at a time.
   const pairs=[...document.querySelectorAll('.more')].map(box=>[box.querySelector('[aria-haspopup=menu]'),box.querySelector('.more-menu')]);
@@ -946,7 +986,7 @@ function liveName(live) {return live==='media'?'Music':live==='remote_media'?'Mu
 function widgetText(b) {
   const shown=deviceShowsSelection()&&dashboard.device?.widgets?.[b.id];if(shown)return shown;
   const now=new Date(),date=options=>now.toLocaleDateString('en-GB',options);
-  if(b.live==='clock')return {label:now.toTimeString().slice(0,5),sub:date({weekday:'long',day:'numeric',month:'short'})};
+  if(b.live==='clock')return {label:previewTime(now),sub:date({weekday:'long',day:'numeric',month:'short'})};
   if(b.live==='date')return {label:date({day:'numeric',month:'short'}),sub:date({weekday:'long'})};
   return {label:liveName(b.live),sub:''};  // the real text comes once the panel shows this page; a stand-in sentence on every tile was noise
 }

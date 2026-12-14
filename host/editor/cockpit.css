@@ -616,3 +616,7 @@ html body input[type=checkbox]:disabled{opacity:.5;cursor:default}
   html body #welcome>.welcome-foot{flex:none;margin-top:10px;flex-direction:column;gap:6px}
   html body:has(#welcome:not([hidden])){--col:calc((100vh / var(--z,1) - 250px - 215px - var(--sb,0px)) * 1.586)}
 }
+
+/* The blue edge marks the seven shared slots even when they are empty. */
+#deck-grid .deck-key.fixed-key { border-bottom: 4px solid #75b9ee; }
+#deck-grid .deck-key.row-conflict { border-bottom: 4px solid #ffb74d; }

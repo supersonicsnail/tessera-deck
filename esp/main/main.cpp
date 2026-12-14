@@ -86,11 +86,36 @@ static const char *SETTINGS_NAMESPACE = "tessera";
 /* Set once the boot screen's first frame is on the glass; the backlight waits for it. */
 static std::atomic<bool> s_boot_drawn{false};
 
+/* Save only settled positions, off the display task. No messages or device names go to flash. */
+static deck_place_t saved_place{};
+static void flush_place(void)
+{
+    static deck_place_t pending{};
+    static int64_t changed;
+    deck_place_t place{};
+    deck_model_place(&place);
+    if (memcmp(&pending, &place, sizeof(place))) { pending = place; changed = esp_timer_get_time(); return; }
+    if (!memcmp(&place, &saved_place, sizeof(place))) return;
+    const int64_t now = esp_timer_get_time();
+    if (now - changed < 1500000) return;
+    changed = now;
+    nvs_handle_t handle;
+    if (nvs_open(SETTINGS_NAMESPACE, NVS_READWRITE, &handle) != ESP_OK) return;
+    if (nvs_set_blob(handle, "place1", &place, sizeof(place)) == ESP_OK && nvs_commit(handle) == ESP_OK)
+        saved_place = place;
+    nvs_close(handle);
+}
+
 static void load_brightness(void)
 {
     nvs_handle_t handle;
     uint8_t value = 0;
     if (nvs_open(SETTINGS_NAMESPACE, NVS_READONLY, &handle) != ESP_OK) return;
+    size_t size = sizeof(saved_place);
+    if (nvs_get_blob(handle, "place1", &saved_place, &size) == ESP_OK && size == sizeof(saved_place)) {
+        saved_place.thread[8] = 0;
+        deck_model_set_place(&saved_place);
+    }
     if (nvs_get_u8(handle, "brightness", &value) == ESP_OK && value >= 1 && value <= 100) s_brightness = value;
     nvs_close(handle);
 }
@@ -707,6 +732,7 @@ static void usb_console_task(void *)
         layout_flush_if_due();
         todo_flush_if_due();
         brightness_flush_if_due();
+        flush_place();
         /* The about sheet's slider: apply at once, save and tell the host when the finger lifts. */
         int wanted_level = 0;
         bool save_level = false;
@@ -874,6 +900,7 @@ static void usb_console_task(void *)
                 cJSON_AddStringToObject(reply,"reset",reset_reason);cJSON_AddNumberToObject(reply,"ota",1);
                 cJSON_AddNumberToObject(reply,"imgAck",1);  /* "AD_IMG_BEGIN <id> <bytes> <crc> ack", see deck_images.cpp */
                 cJSON_AddNumberToObject(reply,"bin",BIN_PIECE_MAX);  /* AD_IMG_BIN / AD_OTA_BIN pieces up to this size */
+                cJSON_AddNumberToObject(reply,"quick",1);
                 cJSON_AddNumberToObject(reply,"notify",1);  /* shows AD_NOTIFY as a banner; older firmware gets a Windows notification */
                 cJSON_AddNumberToObject(reply,"statsMax",DECK_STATS_MAX);  /* readings on the status screen; a host that finds none sends 8 */
                 /* Sizes the host would otherwise assume (docs/GRID.md); the 1280 x 800 layout raises some of them. */
@@ -1220,6 +1247,11 @@ static void usb_console_task(void *)
         if (!overflow && (!strcmp(line,"AD_SCREEN deck") || !strcmp(line,"AD_SCREEN ambient"))) {
             deck_model_request_screen(line[10] == 'd' ? DECK_SCREEN_DECK : DECK_SCREEN_AMBIENT);
             link_printf("{\"type\":\"screen\",\"queued\":true}\n");
+            host_link_flush();
+        }
+        if (!overflow && (!strncmp(line, "AD_OUTPUT ", 10) || !strncmp(line, "AD_INPUT ", 9))) {
+            const bool mic = line[3] == 'I';
+            deck_model_set_endpoint(mic, line + (mic ? 9 : 10));
             host_link_flush();
         }
         if (!overflow && strncmp(line, "AD_NOTIFY ", 10) == 0) {

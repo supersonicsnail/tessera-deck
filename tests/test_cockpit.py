@@ -251,6 +251,16 @@ class CockpitDaemonTests(HostCase):
         sent = [call.args[0].split(' ', 1)[0] for call in daemon.panel.send_line.call_args_list]
         self.assertEqual(sorted(sent), ['AD_RAIL', 'AD_STATS'])
 
+    def test_quick_settings_read_and_cycle_only_the_requested_endpoint(self):
+        daemon = self.cockpit_daemon()
+        daemon.device_info['quick'] = 1
+        with patch('system_audio.quick_device', side_effect=['Desk\nSpeakers', 'Mic', 'USB Mic']) as device:
+            daemon.handle_job(('quick', 'read'))
+            daemon.handle_job(('quick', 'input'))
+        self.assertEqual([call.args for call in device.call_args_list], [(False, False), (True, False), (True, True)])
+        self.assertEqual([call.args[0] for call in daemon.panel.send_line.call_args_list],
+                         ['AD_OUTPUT Desk Speakers', 'AD_INPUT Mic', 'AD_INPUT USB Mic'])
+
     def test_a_fader_and_a_mute_touch_reach_the_sound_of_that_program(self):
         daemon = self.cockpit_daemon()
         with patch.object(deck, 'control_audio') as audio:

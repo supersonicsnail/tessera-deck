@@ -121,6 +121,7 @@ A color is a hex string. A wrong color, an unknown `k` or a missing name makes t
 | `bin` | The most bytes one binary piece (`AD_IMG_BIN`, `AD_OTA_BIN`) may carry: 16384. The host uses binary pieces only over Wi-Fi. |
 | `imgAck` | `1` when `AD_IMG_BEGIN` takes `ack` and the panel then acknowledges image data. Missing on older firmware: the host sends 160-byte lines and pauses 10 ms after every 4. |
 | `layoutSaved` | Unix time of the saved offline layout, 0 when unknown. Missing on older firmware. |
+| `quick` | `1` enables quick settings. The panel emits `{"type":"quick","do":"read"}` for both default device names, `output` or `input` to advance one default, or `reconnect` to reopen the link. The host sends `AD_OUTPUT <name>` and `AD_INPUT <name>` as single lines without acknowledgement. |
 | `notify` | `1` when the panel shows `AD_NOTIFY` banners. Missing on older firmware. |
 | `statsMax` | How many readings one `AD_STATS` list may hold (12). The panel refuses a longer list as a whole. Missing on older firmware, which shows 8; the host then sends at most 8. |
 | `cols`, `rows`, `grids` | Protocol 5 only: the panel's key grid, and every grid `AD_GRID` can switch to, as `[[6,3],[7,4],[8,4]]`. A panel without them is 6 × 3. See [Key grids](GRID.md). |

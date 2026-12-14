@@ -145,6 +145,17 @@ def key(number, label, **extra):
 
 
 class ShownPageTests(DaemonCase):
+    def test_bottom_row_survives_swipe_without_rewriting_the_profile(self):
+        profile = {'pages': {'one': [key(22, 'mic'), key(24, 'a')], 'two': [key(24, 'b')]},
+                   'grids': {'one': [7, 4], 'two': [7, 4]}, 'pinned': [key(7, 'pin', actions=[{'type': 'press', 'id': 8}])]}
+        daemon = self.make(profile)
+        daemon.page = 'two'
+        self.assertEqual(daemon.find_button(22)['label'], 'mic')
+        self.assertEqual(daemon.find_button(24)['label'], 'b')
+        self.assertEqual(daemon.find_button(8)['actions'][0]['id'], 9)
+        self.assertEqual(profile['pinned'][0]['id'], 7)
+        self.assertEqual(len(profile['pages']['one']), 2)
+
     def test_a_6x3_page_keeps_its_cells_on_7x4(self):
         daemon = self.make({'pages': {'main': [key(6, 'end of row 1'), key(7, 'row 2'), key(18, 'last')]}})
         shown = {b['label']: b['id'] for b in daemon.current_buttons()}

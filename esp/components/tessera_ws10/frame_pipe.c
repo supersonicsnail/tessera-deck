@@ -506,9 +506,13 @@ static void glide_copy(pipe_t *pipe, const void *src, int32_t stride, int32_t he
     if (pipe->glide_pending >= DMA2D_BACKLOG) {
         glide_wait(pipe, 1);  /* the queue is full: one done makes room */
     }
-    while ((err = dma2d_copy_2d(pipe, src, (uint32_t)stride, (uint32_t)height, 0, (uint32_t)row,
+    /* A fixed bottom row crops the moving rectangle, not the cached page's stride.
+     * At 270 degrees the landscape top is at the far end of each source row. */
+    const int32_t width = lv_area_get_height(&pipe->glide.box);
+    const int32_t start = lv_display_get_rotation(pipe->display) == LV_DISPLAY_ROTATION_270 ? stride - width : 0;
+    while ((err = dma2d_copy_2d(pipe, src, (uint32_t)stride, (uint32_t)height, (uint32_t)start, (uint32_t)row,
                                 pipe->fb[pipe->back], (uint32_t)pipe->fb_w, (uint32_t)pipe->fb_h,
-                                (uint32_t)x, (uint32_t)y, (uint32_t)stride, (uint32_t)rows,
+                                (uint32_t)x, (uint32_t)y, (uint32_t)width, (uint32_t)rows,
                                 true, pipe->glide_done)) == ESP_ERR_INVALID_STATE) {
         glide_wait(pipe, 1);
     }
@@ -517,7 +521,7 @@ static void glide_copy(pipe_t *pipe, const void *src, int32_t stride, int32_t he
         return;
     }
     ++pipe->glide_pending;
-    pipe->stats.glide_px += (uint64_t)stride * (uint64_t)rows;
+    pipe->stats.glide_px += (uint64_t)width * (uint64_t)rows;
 }
 
 /* Landscape columns x1..x2 of the box: the first panel row they take (they take the rows after it too). */
@@ -1446,7 +1450,7 @@ void frame_pipe_set_glide(const frame_pipe_glide_t *glide)
     pipe->glide_on = glide && glide->under && glide->n >= 0 && glide->n <= 2 &&
                      lv_area_get_height(&glide->box) <= pipe->fb_w;
     for (int i = 0; pipe->glide_on && i < glide->n; ++i) {
-        pipe->glide_on = glide->pic[i].data && glide->pic[i].h == lv_area_get_height(&glide->box);
+        pipe->glide_on = glide->pic[i].data && glide->pic[i].h >= lv_area_get_height(&glide->box);
     }
     if (pipe->glide_on) {
         pipe->glide = *glide;

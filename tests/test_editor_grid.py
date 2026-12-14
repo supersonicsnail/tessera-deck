@@ -71,6 +71,19 @@ class EditorGridEditing(unittest.TestCase):
     def run_profile(self, item, panel, body):
         return run_editor(self, f'const item = {json.dumps(item)}; viewGrid = {json.dumps(panel)};\n' + body)
 
+    def test_fixed_row_shares_wide_keys_and_preserves_legacy_conflicts(self):
+        item = {'pages': {'main': [key(22, 'wide', span=2), key(25, 'a')], 'other': [key(25, 'b')]},
+                'grids': {'main': [7, 4], 'other': [7, 4]}}
+        result = self.run_profile(item, [7, 4], """
+const editing = editProfile(item, viewGrid);
+shareBottomRow(editing);
+shareBottomRow(editing);
+return storedProfile(editing, viewGrid);""")
+        self.assertEqual(result['pinned'], [item['pages']['main'][0]])
+        self.assertEqual(result['pinned_grid'], [7, 4])
+        self.assertEqual(result['pages']['main'], [key(25, 'a')])
+        self.assertEqual(result['pages']['other'], [key(25, 'b')])
+
     def test_a_6x3_page_on_a_7x4_panel_is_edited_in_7x4_and_saved_unchanged(self):
         item = {'match': [], 'pages': {'main': [key(7, 'row 2', actions=[{'type': 'press', 'id': 18}]), key(18, 'last')]},
                 'pinned': [key(6, 'pin')]}

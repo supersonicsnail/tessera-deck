@@ -164,3 +164,29 @@ def read_mixer(pinned: list | None = None, mic: bool = True) -> list[dict]:
         return faders
 
     return _with_audio(work)
+
+
+def quick_device(mic: bool, advance: bool) -> str:
+    """Read or cycle active endpoints on the worker's COM apartment."""
+    import comtypes
+    from pycaw.constants import DEVICE_STATE, EDataFlow, ERole
+    from pycaw.pycaw import AudioUtilities
+
+    comtypes.CoInitialize()
+    try:
+        flow = EDataFlow.eCapture if mic else EDataFlow.eRender
+        devices = AudioUtilities.GetAllDevices(flow.value, DEVICE_STATE.ACTIVE.value)
+        if not devices:
+            raise OSError('No active devices')
+        current = AudioUtilities.GetDeviceEnumerator().GetDefaultAudioEndpoint(flow.value, ERole.eMultimedia.value).GetId()
+        index = next((i for i, device in enumerate(devices) if device.id == current), None)
+        if index is None:
+            raise OSError('Audio devices changed')
+        if advance and len(devices) > 1:
+            index = (index + 1) % len(devices)
+            AudioUtilities.SetDefaultDevice(devices[index].id, roles=[ERole.eConsole, ERole.eMultimedia])
+        return devices[index].FriendlyName or 'Unnamed device'
+    except comtypes.COMError as exc:
+        raise OSError('Windows audio unavailable') from exc
+    finally:
+        comtypes.CoUninitialize()

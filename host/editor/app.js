@@ -143,6 +143,7 @@ function renderInspector() {
   const positionField=field('Position',base.title?.position||'bottom',v=>mutate(()=>{base.title??={};base.title.position=v;}),{values:[['bottom','Bottom'],['top','Top'],['middle','Middle'],['hidden','Hide text']]});
   const boldButton=button(base.title?.bold?'Bold ✓':'Bold',()=>mutate(()=>{base.title??={};base.title.bold=!base.title.bold;}),'outline');
   const pinButton=button(config.profiles[profile].pinned?.includes(base)?'◆ Unpin':'◇ Pin',togglePin,'outline');
+  if(fixedSlot(selected)){pinButton.textContent=isPinned(base)?'Fixed row':'Slot conflict';pinButton.title='The bottom row is shared across pages.';}
   const first=activeActions()?.[0],widget=(base.span||1)>1&&base.live;
   const toActions=()=>{inspectorTab='actions';renderInspector();};
   const row=(name,...nodes)=>element('div',{class:'prop-row'},text('span',name,'prop-name'),element('div',{class:'prop-value'},...nodes));
@@ -762,6 +763,7 @@ function openKeyMenu(id,x,y) {
   let tile=$(`[data-slot="${id}"]`);if(!tile||!visibleButtons().some(b=>b.id===id))return;
   selected=id;editState=0;renderGrid();renderInspector();tile=$(`[data-slot="${id}"]`);keyMenuReturnFocus=tile;
   const menu=$('#key-menu'),pinned=config.profiles[profile].pinned?.some(b=>b.id===id);
+  menu.querySelector('[data-menu="pin"]').hidden=fixedSlot(id);
   menu.querySelector('[data-menu="pin"]').textContent=pinned?'Unpin from all pages':'Pin to all pages';menu.querySelector('[data-menu="page"]').hidden=otherPages().length===0;menu.hidden=false;
   const rect=tile.getBoundingClientRect(),width=menu.offsetWidth,height=menu.offsetHeight;
   menu.style.left=Math.max(8,Math.min(x??rect.left+rect.width/2,window.innerWidth-width-8))+'px';

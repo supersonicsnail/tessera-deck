@@ -1257,6 +1257,24 @@ int deck_model_stats(deck_stat_t *out, int max_out)
 uint32_t deck_model_faders_version(void) { return s_faders_version; }
 uint32_t deck_model_stats_version(void) { return s_stats_version; }
 
+static deck_place_t s_place;
+static char s_endpoints[2][128];
+void deck_model_set_place(const deck_place_t *place)
+{
+    model_lock(); s_place = *place; model_unlock();
+}
+void deck_model_place(deck_place_t *out)
+{
+    model_lock(); *out = s_place; model_unlock();
+}
+void deck_model_set_endpoint(bool mic, const char *name)
+{
+    model_lock(); copy_text(s_endpoints[mic], sizeof(s_endpoints[mic]), name); model_unlock();
+}
+void deck_model_endpoint(bool mic, char *out, size_t size)
+{
+    model_lock(); copy_text(out, size, s_endpoints[mic]); model_unlock();
+}
 static int s_view_request = -1;
 
 void deck_model_request_view(int view)
@@ -1303,9 +1321,10 @@ bool deck_model_take_line(char *out, size_t size)
 }
 
 /* ---- Messages from the host --------------------------------------------------------------------- */
-static char s_notice[DECK_NOTICE_MAX + 1];
-static int s_notice_level, s_notice_seconds;
-static bool s_notice_pending;
+/* Bursts can arrive between display ticks. Keep the most recent history window. */
+typedef struct { char text[DECK_NOTICE_MAX + 1]; int level, seconds; } notice_t;
+EXT_RAM_BSS_ATTR static notice_t s_notices[DECK_NOTICE_HISTORY];
+static int s_notice_next, s_notice_count;
 
 bool deck_model_notice_from_line(const char *args)
 {
@@ -1321,10 +1340,12 @@ bool deck_model_notice_from_line(const char *args)
     if (level < 0 || at == space + 1 || *at != ' ' || seconds < 1 || seconds > DECK_NOTICE_SECONDS_MAX || !at[1])
         return false;
     model_lock();
-    copy_text(s_notice, sizeof(s_notice), at + 1); /* cut on a character boundary, control characters flattened */
-    s_notice_level = level;
-    s_notice_seconds = seconds;
-    s_notice_pending = true;
+    notice_t *notice = &s_notices[s_notice_next];
+    copy_text(notice->text, sizeof(notice->text), at + 1);
+    notice->level = level;
+    notice->seconds = seconds;
+    s_notice_next = (s_notice_next + 1) % DECK_NOTICE_HISTORY;
+    if (s_notice_count < DECK_NOTICE_HISTORY) ++s_notice_count;
     model_unlock();
     return true;
 }
@@ -1332,12 +1353,13 @@ bool deck_model_notice_from_line(const char *args)
 bool deck_model_take_notice(char *text, size_t size, int *level, int *seconds)
 {
     model_lock();
-    const bool fresh = s_notice_pending && text && size;
+    const bool fresh = s_notice_count && text && size;
     if (fresh) {
-        copy_text(text, size, s_notice);
-        if (level) *level = s_notice_level;
-        if (seconds) *seconds = s_notice_seconds;
-        s_notice_pending = false;
+        const notice_t *notice = &s_notices[(s_notice_next + DECK_NOTICE_HISTORY - s_notice_count) % DECK_NOTICE_HISTORY];
+        copy_text(text, size, notice->text);
+        if (level) *level = notice->level;
+        if (seconds) *seconds = notice->seconds;
+        --s_notice_count;
     }
     model_unlock();
     return fresh;
