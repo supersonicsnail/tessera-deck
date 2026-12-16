@@ -57,6 +57,20 @@ class Navigate(host_support.HostCase):
         daemon.push_page = lambda force=False: None
         return daemon
 
+    def test_restore_page_and_folder_only_while_they_exist(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'profiles.json'
+            data = config()
+            path.write_text(json.dumps(data))
+            daemon = host_support.test_daemon(path)
+            daemon.page, daemon.folder_stack = 'box', ['main']
+            daemon.remember_place()
+            restored = host_support.test_daemon(path)
+            self.assertEqual((restored.page, restored.folder_stack), ('box', ['main']))
+            restored.place_path.write_text('{"profile":"one","page":"missing","folders":[]}')
+            self.assertEqual(host_support.test_daemon(path).page, 'main')
+
     def test_page_steps_skip_folders_and_stop_at_the_ends(self):
         daemon = self.make()
         daemon.navigate('page', 1)

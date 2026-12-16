@@ -299,6 +299,16 @@ bool deck_model_rail_from_json(const char *json_text);  /* {"rail":[{"k":"keys"}
 int deck_model_rail(deck_rail_item_t *out, int max_out);
 uint32_t deck_model_rail_version(void);
 /* The host can bring one of the screens to the front (AD_VIEW): 0 keys, 1 T3, 2 mixer, 3 status, 4 to-do. */
+typedef struct {
+    uint16_t scroll;
+    uint8_t view, todo_page;
+    char thread[9];
+    uint8_t quiet;
+} deck_place_t;
+void deck_model_set_place(const deck_place_t *place);
+void deck_model_place(deck_place_t *out);
+void deck_model_set_endpoint(bool mic, const char *name);
+void deck_model_endpoint(bool mic, char *out, size_t size);
 void deck_model_request_view(int view);
 int deck_model_take_view_request(void); /* -1 when nothing is pending */
 /* A touch the host must hear about (a T3 button, a fader): one ready JSON line, sent by the USB console. */
@@ -307,11 +317,12 @@ bool deck_model_take_line(char *out, size_t size);
 
 /* A short message from the host (AD_NOTIFY <level> <seconds> <text>), shown as a banner over any screen. The text is
  * the host's, so it is cut to DECK_NOTICE_MAX bytes and only ever drawn, never formatted. */
+#define DECK_NOTICE_HISTORY 16
 #define DECK_NOTICE_MAX 400 /* bytes: the host sends at most 100 characters */
 #define DECK_NOTICE_SECONDS_MAX 30
 typedef enum { DECK_NOTICE_INFO = 0, DECK_NOTICE_OK, DECK_NOTICE_WARN, DECK_NOTICE_ERROR } deck_notice_level_t;
 bool deck_model_notice_from_line(const char *args); /* "<info|ok|warn|error> <1-30> <text>"; false leaves it unchanged */
-/* The newest message not yet shown; a newer one replaces one the UI has not taken. */
+/* Oldest pending message in the bounded history window. */
 bool deck_model_take_notice(char *text, size_t size, int *level, int *seconds);
 
 /* The panel's grid and the grids it can switch to. Every board starts on 6 x 3 and offers only that; main sets the

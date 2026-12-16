@@ -144,6 +144,19 @@ The rail on the left of the panel switches between your keys, your **T3 Code** t
 - A shortcut opens a page of any profile, or runs steps like a key without leaving the screen you are on (copy the steps from one of your keys and give it a name). It can use any icon from the library. After a page shortcut, a tap on Keys takes you back. Step shortcuts need panel firmware 0.6.3 or later.
 - To set what a screen shows, click that screen in the editor's rail.
 
+### Fixed keys and quick settings
+
+On the 7 × 4 grid, swipe left or right over the top three rows. The bottom seven slots stay in place across the profile.
+The editor marks those slots in blue. Move a key up to make it local to a page. If old pages have different keys in
+the same bottom slot, the editor marks the conflict in amber and keeps both until you move one.
+The companion remembers your profile, page and folder path. The panel remembers its screen and position after a short pause.
+
+Swipe down from the top edge to open **Quick settings**. Adjust brightness, cycle the PC's active outputs and microphones
+with **Next**, or choose **Reconnect** to restart a responsive companion link. A disconnected companion retries automatically.
+**Game mode** silences panel banners until you turn it off. The clock badge counts unseen notifications, and the T3 badge
+counts completed or failed threads. Opening the list clears the counts. The panel keeps the latest 16 events until restart.
+Tap a T3 event to return to the thread while it is still available.
+
 ### The mixer
 
 Click **Mixer** in the editor's rail. *Programs* takes up to five names that end in `.exe`, for example `spotify.exe, chrome.exe`. Leave it empty to use the programs that play sound. *Microphone* adds a microphone fader. The faders show the PC's levels right now. *Remote devices* adds the volume of a device paired with KDE Connect, such as a phone or a second laptop, as one more fader (see [Remote devices](#remote-devices-kde-connect)). Choose *The first one that is connected*, *Every connected device* or one device by name. The panel shows seven faders, so the programs make room: the speaker, the remote devices and the microphone stay. With more connected devices than places (seven minus the speaker and the microphone), the devices that come last are left out.

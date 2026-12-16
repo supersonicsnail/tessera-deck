@@ -50,6 +50,16 @@ class Server:
 
 
 class SpeakerAndMicTests(unittest.TestCase):
+    def test_quick_microphone_switch_skips_monitors(self):
+        calls = []
+
+        def run(*args):
+            calls.append(args)
+            return json.dumps([{'name': 'one'}, {'name': 'output.monitor'}, {'name': 'two'}]) if args[0] == '-f' else 'one'
+
+        self.assertEqual(audio.quick_device(True, True, run), 'two')
+        self.assertEqual(calls[-1], ('set-default-source', 'two'))
+
     def test_the_speaker_and_the_microphone_are_read(self):
         self.assertEqual(audio.read_audio(Server()), {'volume': 85, 'speaker_muted': False, 'mic_muted': True})
 

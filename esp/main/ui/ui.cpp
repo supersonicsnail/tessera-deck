@@ -105,6 +105,11 @@ void build_rail();
 lv_obj_t *rail_marker=nullptr,*rail_dot=nullptr,*clock_label=nullptr,*link_label=nullptr;
 int rail_pitch=0,rail_button_h=0;  /* set by build_rail: the rail spreads its buttons over its height */
 int view=ViewKeys;
+lv_obj_t *drawer=nullptr,*t3_badge=nullptr;
+int unread_t3=0;
+deck_place_t resume{};
+void cancel_resume(){resume.thread[0]=0;resume.scroll=0;}
+bool drawer_open(){return drawer&&!lv_obj_is_hidden(drawer);}
 /* Model state that several widgets show. update() sets these on the LVGL task and bound widgets follow; a widget's
  * bindings go away with it when it is deleted. */
 lv_subject_t *link_subject=nullptr;        /* 1 while the PC answers pings, else 0; -1 until update_link has looked */
@@ -355,6 +360,10 @@ void shake(lv_obj_t *what,int step) {
     lv_anim_start(&shake);
 }
 bool start_drag(lv_indev_t *indev,int step);
+int32_t touch_x=0,touch_y=0;
+int moving_height() {
+    return K->built_cols==7&&K->built_rows==4 ? 3*(K->built_key_h+sc(12)) : H-2*Top-HeadH;
+}
 void swipe(lv_event_t *) {
     auto *indev=lv_indev_active();if(!indev)return;
     confirm_stop();  /* any swipe, up and down too, cancels a confirm hold, even one that stays on the key */
@@ -369,6 +378,7 @@ void swipe(lv_event_t *) {
         if(context.profiles&&(context.profile_no+step<1||context.profile_no+step>context.profiles)){shake(profile_chip,step);return;}
         toast_for=context.profile_no?context.profile_no+step:-1;send_nav("profile",step);return;
     }
+    if(touch_y>=Top+HeadH+moving_height())return;
     if(context.can_go_back||!context.pages){if(step<0)go_back();return;}  /* a folder, or a host that gave no page row */
     if(context.page_no+step<1||context.page_no+step>context.pages) {
         if(step<0)go_back();  /* the first page: back to where a rail shortcut came from, if one did, so no shake */
@@ -401,9 +411,9 @@ void back_pressed(lv_event_t *) {go_back();}
 void wait_release_all() {for(auto *indev=lv_indev_get_next(nullptr);indev;indev=lv_indev_get_next(indev))lv_indev_wait_release(indev);}
 /* A touch on a dimmed panel only wakes it, wherever it lands, and never
  * reaches a key: the indev ignores the rest of the touch until release. */
-int32_t touch_x=0;  /* where the touch going on began */
+
 void touch_started(lv_event_t *event) {
-    lv_point_t point;lv_indev_get_point(static_cast<lv_indev_t*>(lv_event_get_target(event)),&point);touch_x=point.x;
+    lv_point_t point;lv_indev_get_point(static_cast<lv_indev_t*>(lv_event_get_target(event)),&point);touch_x=point.x;touch_y=point.y;
 }
 void wake_touch(lv_event_t *event) {
     if(!deck_model_dimmed())return;
@@ -535,12 +545,15 @@ void fast_key_draw(lv_event_t *event) {
     layer->_clip_area=saved_clip;
 }
 /* One key, built from nothing. */
+uint32_t default_tile(int slot) {
+    return K->built_cols==7&&K->built_rows==4&&slot>=21?RailOn:Card;
+}
 void create_key(int slot,const deck_button_t& value,int Cols,int KeyW,int KeyH,int Gap) {
     const int cells=value.span<2?1:(value.span>Cols-slot%Cols?Cols-slot%Cols:value.span);
     auto *tile=lv_button_create(K->area);K->keys[slot]=tile;K->ids[slot]=value.id;
     const int width=cells*KeyW+(cells-1)*Gap;
     lv_obj_set_pos(tile,(slot%Cols)*(KeyW+Gap),(slot/Cols)*(KeyH+Gap));lv_obj_set_size(tile,width,KeyH);
-    K->base_bg[slot]=(value.style&DECK_STYLE_BG)?value.bg:Card;
+    K->base_bg[slot]=(value.style&DECK_STYLE_BG)?value.bg:default_tile(slot);
     flat(tile,K->base_bg[slot]);lv_obj_set_style_radius(tile,ks(20),0);
     if(value.style&DECK_STYLE_BORDER){lv_obj_set_style_border_width(tile,2,0);lv_obj_set_style_border_color(tile,lv_color_hex(value.border),0);}
     lv_obj_add_style(tile,&key_down_style,LV_STATE_PRESSED);
@@ -622,7 +635,7 @@ bool same_shape(const deck_button_t& a,const deck_button_t& b) {
 void restyle_key(int slot,const deck_button_t& value) {
     auto *tile=K->keys[slot];K->ids[slot]=value.id;
     stop_key_anims(tile);K->flash_until[slot]=0;lv_obj_set_style_bg_opa(tile,LV_OPA_COVER,0);  /* a press still pulsing or fading */
-    K->base_bg[slot]=(value.style&DECK_STYLE_BG)?value.bg:Card;set_color(tile,LV_STYLE_BG_COLOR,K->base_bg[slot]);
+    K->base_bg[slot]=(value.style&DECK_STYLE_BG)?value.bg:default_tile(slot);set_color(tile,LV_STYLE_BG_COLOR,K->base_bg[slot]);
     if(value.style&DECK_STYLE_BORDER)set_color(tile,LV_STYLE_BORDER_COLOR,value.border);
     char packed[5]{};deck_lucide_glyph(value.icon,packed);
     if(strcmp(lv_label_get_text(K->glyph_label[slot]),packed))lv_label_set_text(K->glyph_label[slot],packed);
@@ -682,7 +695,7 @@ void build_page(const deck_button_t *list,int count) {
             /* Empty slots stay as a faint outline, so the deck keeps its shape without looking like keys. */
             auto *empty=K->blank[slot]=box(K->area,(slot%Cols)*(KeyW+Gap),(slot/Cols)*(KeyH+Gap),KeyW,KeyH,ks(20),Bg);
             lv_obj_set_style_bg_opa(empty,LV_OPA_TRANSP,0);lv_obj_set_style_border_width(empty,2,0);
-            lv_obj_set_style_border_color(empty,lv_color_hex(0x121A1E),0);
+            lv_obj_set_style_border_color(empty,lv_color_hex(default_tile(slot)==RailOn?0x253947:0x121A1E),0);
         }
     }
 }
@@ -773,7 +786,7 @@ lv_draw_buf_t *picture_of(KeyPage *page) {
 void keys_invalidated(lv_event_t *event) {
     /* Another view drawn where the keys sit is no change to them (hidden, they are never marked: whatever changes them
        then says so itself, through shown_changed_now). */
-    if(drag.on||!keys_area||view!=ViewKeys)return;
+    if(drag.on||!keys_area||view!=ViewKeys||drawer_open())return;
     const auto *area=static_cast<const lv_area_t*>(lv_event_get_param(event));
     lv_area_t keys;lv_obj_get_coords(keys_area,&keys);
     if(!area||area->x2<keys.x1||area->x1>keys.x2||area->y2<keys.y1||area->y1>keys.y2)return;
@@ -911,7 +924,9 @@ bool start_drag(lv_indev_t *indev,int step) {
     lv_display_t *display=lv_obj_get_display(keys_area);
     /* The picture in the page's place shows the same pixels: nothing to draw until it moves. */
     lv_display_enable_invalidation(display,false);
-    lv_obj_set_hidden(slide,false);lv_obj_set_hidden(K->area,true);
+    lv_obj_set_height(slide,moving_height());
+    lv_obj_set_hidden(slide,false);
+    lv_obj_update_layout(slide);
     lv_display_enable_invalidation(display,true);
     drag=Drag{};drag.on=true;drag.indev=indev;
     drag.press_x=touch_x;  /* the swipe is seen some way in: the page is that far along at once, under the finger */
@@ -947,6 +962,11 @@ void end_drag(bool land,int step) {
     lv_obj_update_layout(keys_area);lv_obj_update_layout(shelf);
     lv_display_enable_invalidation(display,true);
     for(auto& image:K->images)if(image.widget&&image.image&&image.image->frames.size()>1)lv_obj_invalidate(image.widget);  /* moved on meanwhile */
+    if(took&&moving_height()<H-2*Top-HeadH){
+        /* Live values or a legacy page may have different keys below the slide. */
+        lv_area_t bottom;lv_obj_get_coords(keys_area,&bottom);bottom.y1+=moving_height();
+        lv_obj_invalidate_area(keys_area,&bottom);
+    }
     if(!took&&land){lv_obj_invalidate(keys_area);send_nav("page",step);}  /* it changed meanwhile: the host draws it */
     else if(took)send_nav("page",step);
     drag=Drag{};
@@ -1086,7 +1106,7 @@ void update_rail_dot() {
     deck_t3_lane_t list[DECK_T3_MAX];bool waiting=false;
     const int count=deck_model_t3(list,DECK_T3_MAX);
     for(int i=0;i<count;++i)waiting=waiting||list[i].state==DECK_T3_WAITING;
-    if(rail_dot)lv_obj_set_hidden(rail_dot,!waiting||view==ViewT3||rail_t3<0);
+    if(rail_dot)lv_obj_set_hidden(rail_dot,unread_t3||!waiting||view==ViewT3||rail_t3<0);
 }
 /* The same lanes with new words (a working thread's line changes every few seconds): only those labels change.
  * A rebuild would redraw the whole list each time and drop a tap in progress. */
@@ -1409,6 +1429,7 @@ void t3_header() {
     lv_obj_set_width(t3_title,ContentW-BackW-sc(12)-chip_w-sc(24));
 }
 void open_t3(const deck_t3_lane_t& lane) {
+    if(strcmp(resume.thread,lane.id))cancel_resume();
     snprintf(t3_open_id,sizeof(t3_open_id),"%s",lane.id);t3_open_lane=lane;
     deck_model_t3_detail_clear();  /* another thread's question must not show under this one's name */
     t3_info_seen=deck_model_t3_detail_version();uint32_t text_version=0;deck_model_t3_text(nullptr,nullptr,0,&text_version);t3_text_seen=text_version;
@@ -1419,6 +1440,7 @@ void open_t3(const deck_t3_lane_t& lane) {
     t3_line("open","");
 }
 void close_t3() {
+    cancel_resume();
     if(!t3_open_id[0])return;
     t3_line("close","");
     t3_open_id[0]='\0';deck_model_t3_detail_clear();t3_drop_picture();
@@ -1456,7 +1478,8 @@ void sync_t3_open() {
 }
 
 /* ---- Mixer --------------------------------------------------------------------------------------- */
-void draw_fader(int i) {
+uint32_t readout_at[DECK_FADERS_MAX]{};
+void draw_fader(int i,bool dragging=false) {
     const auto& fader=faders[i];
     const int fill=TrackH*fader.level/100,knob=sc(44);
     lv_obj_set_y(fader_fill[i],TrackH-fill);lv_obj_set_height(fader_fill[i],fill);
@@ -1464,6 +1487,9 @@ void draw_fader(int i) {
     /* Muted keeps its level, dimmed: a full grey bar read as 100 %. */
     set_color(fader_fill[i],LV_STYLE_BG_COLOR,fader.muted?mix(Card,fader.color,.3f):fader.color);
     lv_obj_set_y(fader_knob[i],LV_CLAMP(0,TrackH-fill-knob/2,TrackH-knob));
+    // Only the digits are rate limited. The knob, fill and audio retain their normal cadence.
+    if(dragging&&millis()-readout_at[i]<125)return;
+    readout_at[i]=millis();
     char text[12];
     if(fader.muted)snprintf(text,sizeof(text),"Muted");else snprintf(text,sizeof(text),"%d %%",fader.level);
     if(strcmp(lv_label_get_text(fader_value[i]),text))lv_label_set_text(fader_value[i],text);
@@ -1488,8 +1514,11 @@ void fader_touch(lv_event_t *event) {
     const bool released=lv_event_get_code(event)==LV_EVENT_RELEASED;
     fader_hold[i]=millis()+1500;faders_version=0;  /* the host's reading must not pull the knob back under the finger;
                                                    version 0: look again when the hold ends */
-    if(level==faders[i].level&&!released)return;
-    faders[i].level=static_cast<uint8_t>(level);draw_fader(i);
+    if(level==faders[i].level&&!released){
+        if(millis()-readout_at[i]>=125)draw_fader(i);
+        return;
+    }
+    faders[i].level=static_cast<uint8_t>(level);draw_fader(i,!released);
     if(!released&&millis()-fader_sent[i]<120)return;
     fader_sent[i]=millis();
     char line[96];
@@ -1877,14 +1906,14 @@ void set_view(int next) {
     const int before=view;view=next;
     /* Hiding or showing the keys marks their area for redraw, which is not a change to the keys: their picture stays. */
     const bool fresh=shown_picture&&!shown_stale;
-    for(int i=0;i<ViewCount;++i)lv_obj_set_hidden(views[i],i!=view);
+    for(int i=0;i<ViewCount;++i)lv_obj_set_hidden(views[i],i!=view||drawer_open());
     shown_stale=!fresh;
     /* The keys come back as the picture of the shown page (kept for swipes) when nothing on it changed since: one DMA2D
        copy in place of drawing every key, so the frame fits a scan. LVGL draws the rest of the screen as usual. */
     if(view==ViewKeys&&before!=ViewKeys&&!drag.on&&fresh){
         lv_area_t box;lv_obj_get_coords(keys_area,&box);bsp_display_show_picture(K->area,&box,lv_color_hex(Bg),shown_picture,box.x1);}
     if(view==ViewT3&&!t3_open_id[0]&&(t3_dirty||t3_version!=deck_model_t3_version()))build_t3();
-    if(view==ViewTodo&&before!=ViewTodo){todo_page=0;todo_settling=false;sync_todo();}  /* back on the first page */
+    if(view==ViewTodo&&before!=ViewTodo){todo_settling=false;sync_todo();}
     refresh_rail();
     lv_obj_update_layout(views[view]);
     update_tile_cuts();
@@ -1900,6 +1929,7 @@ void flash_rail(int index) {
 void rail_pressed(lv_event_t *event) {
     const int index=slot_of(event);
     if(index<0||index>=rail_count||deck_model_locked())return;
+    if(!t3_open_id[0])cancel_resume();
     const int screen_of=view_of(rail_list[index].kind);
     if(screen_of<0&&!deck_model_host_linked(HostTimeoutMs))return;  /* nobody on the PC would act on it */
     char line[40];
@@ -1916,6 +1946,8 @@ void rail_pressed(lv_event_t *event) {
     if(rail_list[index].kind==5){flash_rail(index);return;}  /* runs steps on the PC: the screen stays */
     set_view(ViewKeys);
 }
+lv_obj_t *counter(lv_obj_t *parent,int x,int y);
+void counts();
 void build_rail() {
     deck_rail_item_t latest[DECK_RAIL_MAX]{};
     int count=deck_model_rail(latest,DECK_RAIL_MAX);
@@ -1926,7 +1958,7 @@ void build_rail() {
     memcpy(rail_list,latest,sizeof(rail_list));rail_count=count;rail_t3=-1;
     lv_obj_clean(rail_items);memset(rail_btn,0,sizeof(rail_btn));memset(rail_gl,0,sizeof(rail_gl));
     /* The buttons share the rail's height down to the clock, at most RailPitch apart; each has its name under the icon. */
-    rail_pitch=LV_MIN(RailPitch,(H-sc(96)-RailTop)/LV_MAX(count,1));rail_button_h=rail_pitch-sc(8);
+    rail_pitch=LV_MIN(RailPitch,(H-122-RailTop)/LV_MAX(count,1));rail_button_h=rail_pitch-sc(8);
     const bool captions=rail_button_h>=sc(56);
     rail_marker=box(rail_items,0,RailTop+(rail_button_h-sc(36))/2,sc(4),sc(36),sc(2),Accent);
     const int x=sc(8),width=Rail-2*x,icon_y=captions?rail_button_h/2-sc(9):rail_button_h/2;
@@ -1948,8 +1980,9 @@ void build_rail() {
         lv_obj_add_event_cb(button,rail_pressed,LV_EVENT_CLICKED,slot_data(i));
         if(rail_list[i].kind==ViewT3)rail_t3=i;
     }
+    t3_badge=rail_t3>=0?counter(rail_items,Rail-39,RailTop+rail_t3*rail_pitch+2):nullptr;
     rail_dot=rail_t3>=0?box(rail_items,x+width-sc(20),RailTop+rail_t3*rail_pitch+sc(6),sc(13),sc(13),sc(7),Amber):nullptr;
-    refresh_rail();
+    refresh_rail();counts();
 }
 void hide_when_linked(lv_obj_t *object,int32_t linked) {lv_obj_set_hidden(object,linked==1);}
 void dim_when_unlinked(lv_obj_t *area,int32_t linked) {lv_obj_set_style_opa(area,linked==1?LV_OPA_COVER:LV_OPA_40,0);}
@@ -2269,10 +2302,14 @@ void show_notice(const char *text,int level,int seconds) {
     lv_obj_add_event_cb(notice,notice_tapped,LV_EVENT_CLICKED,nullptr);
     notice_until=millis()+static_cast<uint32_t>(seconds)*1000;
 }
+#include "quick_settings.inc"
 void update_notice() {
     if(notice&&static_cast<int32_t>(millis()-notice_until)>=0)close_notice();
     char text[DECK_NOTICE_MAX+1];int level=0,seconds=0;
-    if(!boot&&deck_model_take_notice(text,sizeof(text),&level,&seconds))show_notice(text,level,seconds);
+    if(!boot&&deck_model_take_notice(text,sizeof(text),&level,&seconds)){
+        record_event(text);
+        if(!quiet&&(!drawer||lv_obj_is_hidden(drawer)))show_notice(text,level,seconds);
+    }
 }
 
 /* ---- Tiles: where the board may cut the screen for drawing ------------------------------------------- */
@@ -2293,7 +2330,8 @@ void update_tile_cuts() {
     lv_obj_t *cards=nullptr;
     bool t3_lanes_mode=false;
     if(lv_screen_active()==screen){
-        if(view==ViewT3&&!t3_open_id[0]&&t3_area&&!lv_obj_is_hidden(t3_list)&&lv_obj_get_child_count(t3_area)>0){
+        if(drawer_open()){cards=drawer;t3_lanes_mode=true;}
+        else if(view==ViewT3&&!t3_open_id[0]&&t3_area&&!lv_obj_is_hidden(t3_list)&&lv_obj_get_child_count(t3_area)>0){
             cards=t3_area;t3_lanes_mode=true;
         } else {
             cards=view==ViewKeys?(drag.on?nullptr:K->area):view==ViewMixer?mixer_area:view==ViewStatus?stats_area:nullptr;
@@ -2331,7 +2369,12 @@ void update(lv_timer_t*) {
     }
     if(context_version!=deck_model_context_version())update_context();
     if(toast_shown&&static_cast<int32_t>(millis()-toast_until)>=0){toast_shown=false;lv_obj_set_hidden(profile_toast,true);}
-    if(rail_version!=deck_model_rail_version())build_rail();
+    if(rail_version!=deck_model_rail_version()){
+        build_rail();
+        bool available=false;
+        for(int i=0;i<rail_count;++i)available|=view_of(rail_list[i].kind)==view;
+        if(!available)set_view(ViewKeys);
+    }
     /* The list is rebuilt only while it shows: behind an open thread or another screen only the rail dot follows. The
      * open thread follows only while it shows, so a new message is never drawn behind the mixer or the clock. */
     const bool t3_seen=view==ViewT3&&deck_model_screen()==DECK_SCREEN_DECK;
@@ -2342,7 +2385,7 @@ void update(lv_timer_t*) {
     if(t3_seen)sync_t3_open();
     /* A thread waiting for you only lights the dot on the rail: the panel never jumps to it by itself. */
     const int wanted=deck_model_take_view_request();
-    if(wanted>=0)set_view(wanted);
+    if(wanted>=0){if(!t3_open_id[0])cancel_resume();set_view(wanted);}
     for(auto& hold:fader_hold)if(hold&&static_cast<int32_t>(millis()-hold)>=0)hold=0;
     if(faders_version!=deck_model_faders_version())sync_faders();
     if(stats_version!=deck_model_stats_version())sync_stats();
@@ -2350,7 +2393,7 @@ void update(lv_timer_t*) {
     /* The to-do list follows while it shows, and at midnight (late and today move); a tick settles to its place. */
     if(todo_version!=deck_model_todo_version())todo_dirty=true;
     if(view==ViewTodo&&(todo_dirty||time_service_today()!=todo_today||deck_model_host_linked(HostTimeoutMs)!=todo_linked||(todo_settling&&static_cast<int32_t>(millis()-todo_settle_at)>=0)))sync_todo();
-    const bool keys_seen=view==ViewKeys&&deck_model_screen()==DECK_SCREEN_DECK&&!deck_model_dimmed();
+    const bool keys_seen=view==ViewKeys&&!drawer_open()&&deck_model_screen()==DECK_SCREEN_DECK&&!deck_model_dimmed();
     if(keys_seen&&!drag.on)for(auto& image:K->images)if(image.image&&image.image->frames.size()>1&&static_cast<int32_t>(millis()-image.due)>=0){image.frame=(image.frame+1)%image.image->frames.size();image_frame(image);shown_changed_now();}
     keep_ahead(keys_seen);
     int id=0;deck_feedback_t result;
@@ -2373,7 +2416,8 @@ void update(lv_timer_t*) {
     update_link();
     update_lock();
     update_ambient();
-    update_notice();
+    update_notice();track_threads();refresh_drawer();remember_view();
+    set_text(period,time_service_meridiem());
     /* Runs every 10 ms: only touch the label when the minute changed. */
     const char *clock_now=time_service_time_text();
     if(strcmp(lv_label_get_text(clock_label),clock_now))lv_label_set_text(clock_label,clock_now);
@@ -2493,13 +2537,19 @@ extern "C" void ui_init(void) {
     lv_obj_bind_int(lock_badge,lock_subject,[](lv_obj_t *badge,int32_t locked){lv_obj_set_hidden(badge,locked!=1);});
     rail_items=clear_box(rail,0,0,Rail,H);
     /* Bold 20 is too wide for a narrower rail. */
-    link_label=label(rail,"NO PC",0,H-sc(80),Rail,&fq_font_dejavu_bold_20,Amber);lv_obj_set_style_text_align(link_label,LV_TEXT_ALIGN_CENTER,0);
+    link_label=label(rail,"NO PC",0,H-116,Rail,&fq_font_dejavu_bold_20,Amber);lv_obj_set_style_text_align(link_label,LV_TEXT_ALIGN_CENTER,0);
     lv_obj_bind_int(link_label,link_subject,hide_when_linked);
+    clock_badge=counter(rail,8,H-89);
+    period=label(rail,"",54,H-85,50,&fq_font_dejavu_16,Muted);
     clock_label=label(rail,"--:--",0,H-sc(48),Rail,&fq_font_dejavu_bold_24,Text);lv_obj_set_style_text_align(clock_label,LV_TEXT_ALIGN_CENTER,0);
     for(lv_indev_t *indev=lv_indev_get_next(nullptr);indev;indev=lv_indev_get_next(indev)){
+        lv_indev_add_event_cb(indev,drawer_gesture,LV_EVENT_GESTURE,nullptr);
         lv_indev_add_event_cb(indev,wake_touch,LV_EVENT_PRESSED,nullptr);lv_indev_add_event_cb(indev,touch_started,LV_EVENT_PRESSED,nullptr);}
     build_ambient();
-    build_keys();build_rail();update_context();build_t3();sync_faders();sync_stats();sync_todo();set_view(ViewKeys);
+    deck_model_place(&resume);quiet=resume.quiet;
+    todo_page=resume.todo_page;
+    build_keys();build_rail();update_context();build_t3();sync_faders();sync_stats();sync_todo();
+    set_view(resume.view<ViewCount?static_cast<int>(resume.view):ViewKeys);
     for(auto *area:{t3_area,t3_side,mixer_area,stats_area})add_offline_card(area);
     /* The widgets with many children side by side: each tile of a full redraw skips the ones it cannot touch. */
     for(auto *parent:{screen,rail,rail_items,keys_area,t3_list,t3_area,mixer_area,stats_area,todo_area})bsp_display_cull_children(parent);
@@ -2518,6 +2568,8 @@ extern "C" void ui_init(void) {
         lv_obj_bind_int(lock_pill,lock_subject,[](lv_obj_t *,int32_t){dim_keys();});
         lv_obj_bind_int(keys_area,link_subject,[](lv_obj_t *,int32_t){dim_keys();});
     }
+    build_drawer();lv_obj_set_hidden(drawer,true);
+    bsp_display_cull_children(drawer);
     update_link();
     /* Every 10 ms: a new page from the PC waits for this tick before it is drawn (it was 40, a fifth of a flip). */
     lv_screen_load(screen);update(nullptr);lv_timer_create(update,10,nullptr);
@@ -2533,8 +2585,8 @@ extern "C" int ui_debug_visible_text(char *out,size_t size) {
     const auto context=deck_model_context();
     char profile[2*sizeof(context.profile)],page[2*sizeof(context.page)];
     json_escape(context.profile,profile,sizeof(profile));json_escape(context.page,page,sizeof(page));
-    const int n=snprintf(out,size,"{\"screen\":\"%s\",\"view\":\"%s\",\"buttons\":%d,\"profile\":\"%s\",\"page\":\"%s\",\"canBack\":%s,\"pc\":%s,\"weather\":\"%s\",\"t3\":\"%s\"}",
-                         deck_model_screen()==DECK_SCREEN_AMBIENT?"ambient":"deck",ViewNames[view],deck_model_button_count(),profile,page,context.can_go_back?"true":"false",link_subject&&lv_subject_get_int(link_subject)==1?"true":"false",weather_shown,t3_open_id);
+    const int n=snprintf(out,size,"{\"screen\":\"%s\",\"view\":\"%s\",\"buttons\":%d,\"profile\":\"%s\",\"page\":\"%s\",\"canBack\":%s,\"pc\":%s,\"weather\":\"%s\",\"t3\":\"%s\",\"quick\":%d,\"quiet\":%d,\"unread\":%d}",
+                         deck_model_screen()==DECK_SCREEN_AMBIENT?"ambient":"deck",ViewNames[view],deck_model_button_count(),profile,page,context.can_go_back?"true":"false",link_subject&&lv_subject_get_int(link_subject)==1?"true":"false",weather_shown,t3_open_id,drawer_open(),quiet,unread);
     return n>0&&n<static_cast<int>(size)?0:-1;
 }
 extern "C" void ui_set_finger_source(int (*peak)(void),int (*now)(void)) {finger_peak=peak;finger_now=now;}

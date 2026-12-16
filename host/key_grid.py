@@ -275,6 +275,42 @@ def grid_of_pinned(profile: dict) -> Grid:
     return page_grid(profile.get('pinned_grid'))
 
 
+def shared_row(profile: dict) -> dict:
+    """Runtime view of legacy 7x4 profiles, matching shareBottomRow in the editor.
+
+    Don't edit the stored file or guess which key wins a conflict. Moving old pinned
+    keys into the larger grid also moves their numeric press/state references.
+    """
+    pages = profile['pages']
+    grids = {name: grid_of_page(profile, name) for name in pages}
+    pinned_grid = grid_of_pinned(profile)
+    if any(grid not in (DEFAULT, PANEL_DEFAULT) for grid in (*grids.values(), pinned_grid)):
+        return profile
+    candidates = [b for name, keys in pages.items() if grids[name] == PANEL_DEFAULT for b in keys if b['id'] > 21]
+    if not candidates:
+        return profile
+    taken = cells_of(profile.get('pinned', []), pinned_grid)
+    slots = [cells_of([b], PANEL_DEFAULT) for b in candidates]
+    shared = [b for b, cells in zip(candidates, slots, strict=True)
+              if cells.isdisjoint(taken) and all(cells.isdisjoint(other) for other in slots if other is not cells)]
+    if not shared:
+        return profile
+    pins = copy.deepcopy(profile.get('pinned', []))
+    if pinned_grid == DEFAULT:
+        def move(number):
+            return slot_at(*cell(number, DEFAULT), PANEL_DEFAULT) if type(number) is int and 1 <= number <= DEFAULT.keys else number
+        for key in pins:
+            key['id'] = move(key['id'])
+            for holder in [key, *key.get('states', [])]:
+                for field in ('actions', 'hold_actions', 'double_actions'):
+                    for action in holder.get(field, []):
+                        target = {'press': 'id', 'state': 'button'}.get(action.get('type'))
+                        if target and target in action:
+                            action[target] = move(action[target])
+    return dict(profile, pinned=pins + shared, pinned_grid=stamp(PANEL_DEFAULT),
+                pages={name: [b for b in keys if b not in shared] for name, keys in pages.items()})
+
+
 def place_profile_page(profile: dict, page: str, panel: Grid, deep: bool = True) -> PagePlacement:
     """A page of a profile and its pinned keys, each from its own grid, as the panel with grid `panel` shows them."""
     return place_page(profile['pages'][page], grid_of_page(profile, page), profile.get('pinned', []),

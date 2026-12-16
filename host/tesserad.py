@@ -21,7 +21,7 @@ import urllib.parse
 import urllib.request
 from ambient import Weather
 import calendar_feed
-from config_store import migrate
+from config_store import migrate, write_atomic
 from plugins import EventLog, PluginManager
 from live_state import LiveState
 import widgets
@@ -111,7 +111,7 @@ def rotate_log():
 
 
 PANEL_JOBS = ('press', 'api-press', 'feedback', 'push', 'force-push', 'brightness', 'dim', 'wake', 'panel-woke',
-              'screen-deck')
+              'screen-deck', 'quick')
 CLOCK_INTERVAL = 600  # seconds between PC clock updates for panels without Wi-Fi
 # Silent handshakes before the reconnect loop leaves a device alone until it is plugged in again. A panel that is still
 # booting can miss one or two; every open restarts a UART board on Linux, and holds the port from other programs.
@@ -268,6 +268,29 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
         # the grid of the panel, or of the last panel seen: what typed key numbers count in without a panel
         self.grid_path = Path(args.profiles).with_name(key_grid.LAST_GRID_FILE)
         self.grid = key_grid.load_last_grid(self.grid_path)
+        self.place_path = Path(args.profiles).with_suffix('.place.local.json')
+        self.saved_place = None
+        try:
+            saved = json.loads(self.place_path.read_bytes())
+            pages = self.config['profiles'][saved['profile']]['pages']
+            folders = saved['folders']
+            if (saved['page'] in pages and isinstance(folders, list) and len(folders) <= 16
+                    and all(name in pages for name in folders)):
+                self.profile, self.page, self.folder_stack = saved['profile'], saved['page'], folders
+                self.saved_place = saved
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+
+    def remember_place(self):
+        if not hasattr(self, 'place_path') or self.auto_profile:
+            return
+        place = dict(profile=self.profile, page=self.page, folders=list(self.folder_stack))
+        if place != self.saved_place:
+            try:
+                write_atomic(self.place_path, json.dumps(place).encode())
+                self.saved_place = place
+            except OSError as exc:
+                self.log(f'Could not remember the current page: {exc}')
 
     @staticmethod
     def load_profiles(path):
@@ -360,11 +383,20 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
     def expand_environment(text):
         return expand_environment(text)
 
+    def display_profile(self):
+        item = self.config['profiles'][self.profile]
+        if self.grid != key_grid.PANEL_DEFAULT:
+            return item
+        if getattr(self, '_row_source', None) is not item:
+            self._row_profile = key_grid.shared_row(item)
+            self._row_source = item
+        return self._row_profile
+
     def placement(self, page=None):
         """The page (the one shown, or `page` of this profile) and the pinned keys as the panel grid shows them
         (docs/GRID.md). The keys are copies whose `id` is the panel slot; `_from` names the stored key: ('page' or
         'pinned', its id in its own grid)."""
-        placed = key_grid.place_profile_page(self.config['profiles'][self.profile], page or self.page, self.grid, deep=False)
+        placed = key_grid.place_profile_page(self.display_profile(), page or self.page, self.grid, deep=False)
         for button in placed.buttons:
             button['_from'] = placed.stored(button['id'])
         return placed
@@ -380,7 +412,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
         shown = next((b for b in placed.buttons if b['_from'] == ref), None)
         if shown is not None:
             return shown
-        item = self.config['profiles'][self.profile]
+        item = self.display_profile()
         kind, number = ref
         keys = item.get('pinned', []) if kind == 'pinned' else item['pages'][self.page]
         found = next((b for b in keys if b.get('id') == number), None)
@@ -398,7 +430,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
         `pinned` says whether a pinned key holds the action; by default, whether the key being pressed is pinned."""
         if pinned is None:
             pinned = bool(self.active_press) and self.active_press[-1][1] == '*'
-        item = self.config['profiles'][self.profile]
+        item = self.display_profile()
         grid = key_grid.grid_of_pinned(item) if pinned else key_grid.grid_of_page(item, self.page)
         if not 1 <= number <= grid.keys:
             return ('page', number)  # names nothing: reported as an unknown button
@@ -566,6 +598,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                 force = True  # the pages kept ahead were placed on the old grid
             self.panel.send_line('AD_CONTEXT ' + json.dumps({'profile': self.profile, 'page': self.page,
                                                              'canBack': bool(self.folder_stack), **self.swipe_position()}))
+            self.remember_place()
             self.last_push = payload
             path = (self.profile, self.page)
             labels = {b['id']: b['label'] for b in buttons}
@@ -953,6 +986,12 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                             self.enqueue(('panel-woke',))
                         elif message.get('type') == 'unlocked':
                             self.enqueue(('panel-unlocked',))
+                        elif message.get('type') == 'quick' and self.device_info.get('quick'):
+                            action = message.get('do')
+                            if action == 'reconnect':
+                                self.fail_link(panel)
+                            elif action in ('read', 'output', 'input'):
+                                self.enqueue(('quick', action))
                         elif message.get('type') == 'brightness' and type(message.get('level')) is int and 1 <= message['level'] <= 100:
                             self.enqueue(('panel-brightness', message['level']))
                         elif message.get('type') == 'screen' and message.get('by') == 'touch':
@@ -1109,6 +1148,19 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
         elif kind == 'panel-unlocked':
             self.panel_locked = False  # unlocked on the panel by a hold on its lock badge
             self.log('Panel unlocked by touch')
+        elif kind == 'quick':
+            from system_audio import quick_device
+            for device in ('output', 'input'):
+                if job[1] not in ('read', device):
+                    continue
+                try:
+                    name = quick_device(device == 'input', job[1] == device)
+                except (ImportError, OSError, ValueError, AttributeError) as exc:
+                    self.log(f'Audio {device}: {exc}')
+                    name = 'Unavailable'
+                if self.panel is not None:
+                    self.panel.send_line('AD_' + device.upper() + ' ' + ' '.join(name.split())[:60])
+            self.cockpit_at = 0.0
         elif kind == 'panel-brightness':
             self.save_panel_brightness(job[1])
         elif kind == 'panel-woke':

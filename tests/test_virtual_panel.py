@@ -418,6 +418,26 @@ class PagesAhead(PanelCase):
         self.assertTrue({'Build', 'Run', 'Two'} <= self.labels())
         self.assertAlive()
 
+    def test_last_row_stays_still_and_cannot_turn_the_page(self):
+        bottom = (132, 616, 1252, 780)
+        self.show('two', keys(*[f'Key {n}' for n in range(28)]), page_no=2)
+        self.link.layout(keys('Gamma'), page='three', step=1, of='two')
+        self.panel.sleep(900)
+        self.link.heartbeat()
+        self.panel.swipe(980, 690, 350, 690)
+        self.panel.sleep(400)
+        self.assertIn('Key 0', self.labels())
+        before = self.panel.screenshot().crop(bottom).tobytes()
+        self.panel.touch((910, 400))
+        for x in range(890, 599, -20):
+            self.panel.sleep(16)
+            self.panel.touch((x, 400))
+        self.panel.sleep(180)
+        self.assertEqual(before, self.panel.screenshot().crop(bottom).tobytes())
+        self.panel.touch()
+        self.panel.sleep(500)
+        self.assertIn('Gamma', self.labels())
+
     def test_a_swipe_frame_put_together_from_the_pictures_is_the_one_lvgl_draws(self):
         on_keys = (132, 76, 1252, 782)
         copies = self.panel.state()['counters'].get('dma2d_picture_copies', 0)
@@ -726,6 +746,84 @@ def t3_text_lines(tag, text, size=600):
 
 
 @needs_panel
+class QuickSettings(PanelCase):
+    def open_drawer(self, x=650):
+        self.link.heartbeat()
+        self.panel.swipe(x, 12, x, 260)
+        self.panel.sleep(200)
+        self.assertIn('Quick settings', self.panel.texts())
+        self.assertEqual(self.link.json('quick')['do'], 'read')
+
+    def test_drawer_uses_the_cached_page_only_when_keys_are_unchanged(self):
+        self.link.heartbeat()
+        self.panel.sleep(500)
+        area = (132, 76, 1252, 782)
+        keys_before = self.panel.screenshot().crop(area).tobytes()
+        self.open_drawer()
+        self.panel.sleep(450)
+        copies = self.panel.state()['counters'].get('dma2d_picture_copies', 0)
+        self.panel.tap_text('Close')
+        self.panel.sleep(300)
+        self.assertGreater(self.panel.state()['counters'].get('dma2d_picture_copies', 0), copies)
+        self.assertEqual(keys_before, self.panel.screenshot().crop(area).tobytes())
+        self.open_drawer()
+        self.link.layout(keys('Changed'))
+        self.panel.sleep(450)
+        self.panel.tap_text('Close')
+        self.panel.sleep(300)
+        self.assertIn('Changed', self.panel.texts())
+        self.assertNotEqual(keys_before, self.panel.screenshot().crop(area).tobytes())
+
+    def test_controls_and_quiet_history(self):
+        self.assertEqual(self.link.info()['quick'], 1)
+        self.open_drawer()
+        self.link.send('AD_OUTPUT Headphones')
+        self.link.send('AD_INPUT Desk microphone')
+        self.panel.sleep(160)
+        for label, action in [('Headphones', 'output'), ('Desk microphone', 'input'), ('Reconnect', 'reconnect')]:
+            self.panel.tap_text(label)
+            self.assertEqual(self.link.json('quick')['do'], action)
+        self.panel.tap_text('-')
+        self.assertEqual(self.link.json('brightness')['level'], 90)
+        self.panel.tap(915, 158)
+        self.panel.tap_text('Close')
+        self.link.request('AD_NOTIFY error 9 Build failed', 'AD_NOTIFY ')
+        self.panel.sleep(150)
+        self.assertNotIn('Build failed', self.panel.texts())
+        self.assertIn('1', self.panel.texts())
+        self.open_drawer(32)
+        self.assertIn('Build failed', self.panel.texts())
+        self.panel.tap_text('Close')
+        self.assertNotIn('1', self.panel.texts())
+        self.assertAlive()
+
+    def test_completed_thread_counts_and_reopens(self):
+        self.link.heartbeat()
+        self.link.request('AD_T3 ' + T3_LANES, 'AD_T3 ')
+        self.panel.sleep(180)
+        lanes = json.loads(T3_LANES)
+        lanes['t3'][1]['s'] = 'd'
+        self.link.request('AD_T3 ' + json.dumps(lanes), 'AD_T3 ')
+        self.panel.sleep(180)
+        self.assertEqual(self.panel.texts().count('1'), 2)
+        self.link.request('AD_RAIL {"rail":[{"k":"keys"}]}', 'AD_RAIL ')
+        self.panel.sleep(180)
+        self.assertEqual(self.panel.texts().count('1'), 1)
+        self.open_drawer(1190)
+        self.panel.tap_text('Completed   Port the touch driver')
+        self.assertEqual(self.link.json('t3')['id'], '0000000b')
+        self.assertAlive()
+
+    def test_remembers_view_after_power_cycle(self):
+        self.link.send('AD_VIEW mixer')
+        self.panel.sleep(2300)
+        self.panel.restart()
+        self.panel.wait_booted(20)
+        self.panel.sleep(400)
+        self.assertEqual(json.loads(self.panel.ui_text()['text'])['view'], 'mixer')
+
+
+@needs_panel
 class T3Screen(PanelCase):
     """The T3 Code screen (host/t3_link.py on the host side): lanes, an opened thread, answers, scrolling."""
 
@@ -800,6 +898,25 @@ class T3Screen(PanelCase):
         self.panel.tap_text('Snapshot')
         with self.assertRaises(TimeoutError):
             self.link.json('t3', seconds=0.5)
+
+    def test_thread_and_scroll_resume_only_for_the_saved_thread(self):
+        self.open_question()
+        self.panel.swipe(450, 650, 450, 250, ms=300)
+        self.panel.sleep(2400)
+        message = (170, 130, 710, 680)
+        before = self.panel.screenshot().crop(message).tobytes()
+        self.panel.restart()
+        self.panel.wait_booted(20)
+        self.link.heartbeat()
+        self.link.send('AD_T3 ' + T3_LANES)
+        self.assertEqual(self.link.json('t3')['id'], '0000000a')
+        self.link.request('AD_T3_DETAIL ' + T3_QUESTION, 'AD_T3_DETAIL ')
+        for line in t3_text_lines('0000000a', T3_LONG):
+            self.link.request(line, 'AD_T3_TEXT ')
+        self.panel.sleep(700)
+        self.assertEqual(self.view()['view'], 't3')
+        self.assertEqual(self.view()['t3'], '0000000a')
+        self.assertEqual(before, self.panel.screenshot().crop(message).tobytes(), 'scroll position changed')
 
     def test_the_message_scrolls_and_keeps_its_place_when_sent_again(self):
         self.open_question()

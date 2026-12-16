@@ -130,3 +130,20 @@ def read_mixer(pinned: list | None = None, mic: bool = True, run=pactl) -> list[
         except OSError:  # no microphone: the mixer shows the speaker and the programs only
             pass
     return faders
+
+
+def quick_device(mic: bool, advance: bool, run=pactl) -> str:
+    """Cycle PulseAudio/PipeWire defaults, excluding playback monitors from microphones."""
+    kind = 'source' if mic else 'sink'
+    devices = [d for d in json.loads(run('-f', 'json', 'list', kind + 's'))
+               if d.get('name') and not (mic and d['name'].endswith('.monitor'))]
+    if not devices:
+        raise OSError('No active devices')
+    current = run('get-default-' + kind).strip()
+    index = next((i for i, d in enumerate(devices) if d['name'] == current), -1)
+    if advance:
+        index = (index + 1) % len(devices)
+        run('set-default-' + kind, devices[index]['name'])
+    elif index < 0:
+        return 'Unknown device'
+    return devices[index].get('description') or devices[index]['name']
