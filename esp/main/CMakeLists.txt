@@ -52,3 +52,8 @@ idf_component_register(
         esp_event
         lwip
 )
+
+# Opt in only on the unattended hardware test bench.
+if(TESSERA_DARK_BENCH)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE TESSERA_DARK_BENCH=1)
+endif()
