@@ -170,7 +170,8 @@ class VirtualPanel:
         stderr.close()
         with self._lock:
             self._proc, self._sim_sock = proc, parent
-            self._ctl = None
+        with self._ctl_lock:
+            self._close_control()
         self.boots.append({'reason': REASON_NAMES.get(reason, reason), 'started': time.time(), 'exit': None})
         threading.Thread(target=self._pump_to_host, args=(parent,), daemon=True).start()
 
@@ -221,7 +222,8 @@ class VirtualPanel:
                 fd is not None and os.close(fd)
             except OSError:
                 pass
-        self.link_log.close()
+        with self._lock:
+            self.link_log.close()
 
     def cleanup(self):
         self.stop()
@@ -240,13 +242,19 @@ class VirtualPanel:
 
     # ------------------------------------------------------------------------------------------------ the link
     def _log(self, direction, data):
-        self.link_log.write(b'%.6f %s %s\n' % (time.time(), direction, data))
+        with self._lock:
+            if not self._stopping:
+                self.link_log.write(b'%.6f %s %s\n' % (time.time(), direction, data))
 
     def _pace(self, n):
         if self.baud:
             time.sleep(n * 10 / self.baud)
 
     def _pump_to_host(self, sock):
+        with sock:
+            self._read_from_panel(sock)
+
+    def _read_from_panel(self, sock):
         while True:
             try:
                 data = sock.recv(4096)
@@ -309,18 +317,27 @@ class VirtualPanel:
                         line += part
                     return json.loads(line)
                 except (OSError, ConnectionError) as exc:
-                    self._ctl = None
+                    self._close_control()
                     if cmd in ('restart', 'panic', 'power_cut'):
                         return {'ok': True}
                     if attempt:
                         raise PanelDied(f'the virtual panel is not answering ({self.failed or "restarting"})') from exc
                     self.wait_ready(10)
 
+    def _close_control(self):
+        if self._ctl is not None:
+            self._ctl.close()
+            self._ctl = None
+
     def _connect(self):
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.connect('\0' + self.control_name)
-        sock.settimeout(15)
-        return sock
+        try:
+            sock.connect('\0' + self.control_name)
+            sock.settimeout(15)
+            return sock
+        except OSError:
+            sock.close()
+            raise
 
     def wait_ready(self, timeout=20):
         """Until the control channel answers (the process is up; the firmware may still be booting)."""

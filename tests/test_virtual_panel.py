@@ -620,6 +620,20 @@ class Persistence(PanelCase):
 
 @needs_panel
 class Restarts(PanelCase):
+    def test_a_hung_console_triggers_the_watchdog_and_recovers(self):
+        import panel_serial
+        before = self.link.info()
+        self.panel.fault('hang:ad_usb_console')
+        deadline = time.monotonic() + 15
+        while len(self.panel.boots) == 1 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(len(self.panel.boots), 2)
+        self.panel.wait_booted()
+        after = self.link.info()
+        self.assertEqual(after['reset'], 'task_wdt')
+        _, notice = panel_serial.restart_report(before['bootId'], after)
+        self.assertIn('watchdog', notice)
+
     def test_a_crash_is_reported_to_the_host(self):
         import panel_serial
         before = self.link.info()

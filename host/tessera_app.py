@@ -478,8 +478,13 @@ class Editor:
         if not self.firmware_lock.acquire(blocking=False):
             raise ValueError('A firmware install or a Tessera update is already running. Try again when it is done.')
         self.firmware_job = {'state': 'running', 'stage': 'checking', 'percent': 0, 'version': package.version}
-        threading.Thread(target=self.run_firmware_install, args=(package, mode, force),
-                         name='firmware-install', daemon=True).start()
+        try:
+            threading.Thread(target=self.run_firmware_install, args=(package, mode, force),
+                             name='firmware-install', daemon=True).start()
+        except Exception as exc:
+            self.firmware_job = {'state': 'failed', 'error': str(exc) or type(exc).__name__}
+            self.firmware_lock.release()
+            raise
         return {'message': f'Installing firmware {package.version} ...'}
 
     def ask_panel(self, port):
@@ -613,8 +618,8 @@ class Editor:
             self.found_boards = found['boards']
             return found
         finally:
-            FIRMWARE_FLAG_PATH.unlink(missing_ok=True)  # before the restart, which the flag would refuse
             try:
+                FIRMWARE_FLAG_PATH.unlink(missing_ok=True)  # before the restart, which the flag would refuse
                 if was_running:
                     self.controller.start()
             finally:
@@ -634,9 +639,10 @@ class Editor:
         return info
 
     def run_firmware_install(self, package, mode, force):
-        was_running = bool(self.controller.processes())
+        was_running = False
         outcome = {'state': 'failed', 'error': 'The install was interrupted'}
         try:
+            was_running = bool(self.controller.processes())
             # the tray greys out Start host and holds its "host is not running" notice while this file exists
             try:
                 FIRMWARE_FLAG_PATH.write_text(json.dumps({'pid': os.getpid()}), encoding='utf-8')
