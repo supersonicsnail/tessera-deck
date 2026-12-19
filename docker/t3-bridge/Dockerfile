@@ -2,7 +2,16 @@
 # for linux/amd64 and linux/arm64. Build from the repository root:
 #   docker build -f docker/t3-bridge/Dockerfile -t tessera-t3-bridge .
 # Nothing secret is in the image: the setup line and the T3 sign-in live in the /data volume.
+FROM node:22-bookworm-slim AS renderer
+WORKDIR /renderer
+COPY host/t3_render/package*.json ./
+RUN npm ci --ignore-scripts
+COPY host/t3_render/render.mjs ./
+
 FROM python:3.12-slim-bookworm
+RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-dejavu-core && rm -rf /var/lib/apt/lists/*
+COPY --from=renderer /usr/local/bin/node /usr/local/bin/node
+COPY --from=renderer /renderer /app/host/t3_render
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 TESSERA_DATA=/data TESSERA_HOST_DIR=/app/host
 
