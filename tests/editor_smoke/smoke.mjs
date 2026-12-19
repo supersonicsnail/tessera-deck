@@ -147,6 +147,68 @@ try {
     else check(false, `axe ${v.impact} ${v.id}: ${v.help} (${where})`);
   }
   check(true, `axe ran (${violations.length} rule(s) with findings in total)`);
+
+  // Keep Google and the OS credential store out of this test. The real status poll delivers browser approval.
+  const todo = {signed_in: false, pending: false};
+  const commands = [];
+  const approval = 'https://example.invalid/approve';
+  await page.route('**/api/status', route => route.fulfill({json: {running: false, device: {}, todo}}));
+  await page.route('**/api/command/todo-*', route => {
+    const request = route.request(), command = request.url().split('/').pop();
+    commands.push(command);
+    if (command === 'todo-client') {
+      const data = request.postDataJSON();
+      check(data.client_id === 'test.apps.googleusercontent.com' && data.client_secret === 'test-secret', 'To-do saves both client fields');
+      todo.client_id = data.client_id;
+    } else if (command === 'todo-sign-in') {
+      todo.pending = true;
+    } else if (command === 'todo-cancel') {
+      todo.pending = false;
+    } else if (command === 'todo-sign-out') {
+      todo.signed_in = false;
+    }
+    return route.fulfill({json: {...todo, address: todo.pending ? approval : ''}});
+  });
+  await page.click('#more-toggle'); await page.click('#todo-open');
+  const view = page.locator('#screens-view');
+  const action = name => view.getByRole('button', {name, exact: true});
+  const signIn = action('Sign in with Google …'), signOut = action('Sign out');
+  await page.fill('#todo-client-id', 'test.apps.googleusercontent.com');
+  await page.fill('#todo-client-secret', 'test-secret');
+  await action('Save').click();
+  await signIn.waitFor();
+  check(await page.inputValue('#todo-client-secret') === '', 'To-do clears the saved secret');
+  await signIn.click();
+  const reopen = view.getByRole('link', {name: 'Open the Google page again'});
+  check(await reopen.getAttribute('href') === approval, 'To-do offers the pending approval link');
+  await action('Cancel').click();
+  await signIn.waitFor();
+  check(await reopen.count() === 0 && commands.at(-1) === 'todo-cancel', 'To-do cancellation removes the approval link');
+  await signIn.click();
+  await reopen.waitFor();
+  todo.pending = false; todo.signed_in = true;
+  await page.locator('.rail-item[aria-label="To-do"]').waitFor();
+  check(true, 'To-do approval adds the rail button');
+  await signOut.click();
+  await page.click('#ask-cancel');
+  check(await signOut.isVisible() && !commands.includes('todo-sign-out'), 'To-do sign-out needs confirmation');
+  await signOut.click();
+  await page.click('#ask-ok');
+  await signIn.waitFor();
+  check(commands.at(-1) === 'todo-sign-out', 'To-do sign-out restores sign-in');
+
+  // Fill the seven places with four screens and three shortcuts before signing in again.
+  const fullRail = await page.evaluate(() => {
+    const shortcut = {profile, page};
+    savePanel({screens: [...DEFAULT_SCREENS], shortcuts: [1, 2, 3].map(() => shortcut)});
+    return config.panel;
+  });
+  await signIn.click();
+  await reopen.waitFor();
+  todo.pending = false; todo.signed_in = true;
+  await page.locator('#toast').filter({hasText: 'rail is full'}).waitFor();
+  check(JSON.stringify(await page.evaluate(() => config.panel)) === JSON.stringify(fullRail),
+        'To-do warns and preserves a full rail');
 } finally {
   await browser.close();
   editor.kill();

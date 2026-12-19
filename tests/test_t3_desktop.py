@@ -67,7 +67,7 @@ class T3DesktopTest(unittest.TestCase):
         # The host's own T3 Code thread, as tesserad runs it
         self.host = t3_service.T3Service(self.folder, log=lambda text: None)
         self.host.start()
-        self.addCleanup(self.host.stop)
+        self.addCleanup(self.host.stop, wait=10)
         self.running = True
         (self.folder / 'profiles.json').write_text(json.dumps({'default_profile': 'Main', 'profiles': {
             'Main': {'match': [], 'pages': {'First': []}}}}))
@@ -256,14 +256,16 @@ class T3DesktopTest(unittest.TestCase):
     def test_a_file_the_host_cannot_read_for_a_moment_is_read_again(self):
         self.sign_in()
         until(lambda: self.status()['t3']['connected'])
-        real, calls = t3_service.T3Service._read, []
+        real, calls = self.host._read, []
 
-        def flaky(service):
+        def flaky():
+            if threading.current_thread() is not self.host.thread:
+                return real()  # dashboard polling also reads the host settings
             calls.append(1)
             if len(calls) == 1:
                 raise PermissionError('being replaced')
-            return real(service)
-        with patch.object(t3_service.T3Service, '_read', flaky):
+            return real()
+        with patch.object(self.host, '_read', flaky):  # editor reads must not consume the simulated failure
             self.command('t3-sign-out')
             until(lambda: not self.status()['t3']['lanes'])
         self.assertGreaterEqual(len(calls), 2, 'read again on the next tick')

@@ -33,7 +33,7 @@ This is a fork of [Tessera](https://github.com/catorendal-a11y/tessera-deck), re
 |---|---|
 | ✅ **Running on the hardware** | Picture, rotation, colours, backlight and touch on all 28 keys checked on the board. Flashing works over the board's USB-C port with no BOOT button. |
 | ✅ **Locked 60 fps** | Swipes and drags: 286 of 286 frames on time (about 9.4 ms each). Every switch between screens, and a full redraw of the keys, mixer, PC and clock screens, fits inside one 16.7 ms refresh. A tap takes about 1 ms to draw. Still being tuned: a full redraw of the T3 list with six long rows. |
-| ✅ **T3 Code screen** | Your coding threads at a glance. Answer an agent's question, send T3's suggested next message, settle or snooze a thread, or stop it, from the panel. |
+| ✅ **T3 Code screen** | Your coding threads at a glance. Answer an agent's question, settle or snooze a thread, or stop it, from the panel. |
 | ✅ **To-do screen** | Synced both ways with Google Tasks and kept on the panel, so ticks made while the PC is off reach Google later. |
 | ✅ **Swipes and the away clock** | One finger swipes pages, two fingers swipe profiles. Without its PC the panel shows a network clock, then goes dark. |
 | 🧪 **Wi-Fi** | Built and tested on the virtual panel: an encrypted link through the board's ESP32-C5, pairing, and a T3 bridge for a home server in Docker. Next up on the board. |
@@ -122,7 +122,7 @@ Open **Panel → Panel firmware and updates …** and press *Check for updates*.
 
 - **Screens:** as many pages of keys as you like, your T3 Code threads, a to-do list, a sound mixer and the PC's readings. A side rail you arrange yourself switches between them and can hold shortcuts to up to three of your pages. Swipe with one finger for the next page, with two for the next profile.
 - **Wide keys and widgets:** a key can cover two or three slots and show the clock, the date, CPU, GPU, memory, network, volume, your T3 Code threads, your next meeting, the music that plays or a timer.
-- **T3 Code:** see which threads work, which wait for you and which failed. Answer a question, send T3's suggested next message, settle or snooze a thread, or stop it. A home server can feed this screen too, so it works without the PC.
+- **T3 Code:** see which threads work, which wait for you and which failed. Answer a question, settle or snooze a thread, or stop it. A home server can feed this screen too, so it works without the PC.
 - **To-do:** your Google Tasks list, both ways. Star = important, due days shown, ticks are kept on the panel until Google has them.
 - **Icons:** real app icons from the PC, 1,895 Lucide icons or your own images.
 - **Live gauges:** CPU, GPU, VRAM, RAM, disk, network, temperatures, voltages, power, fan and FPS. The status screen shows up to 12 of them.

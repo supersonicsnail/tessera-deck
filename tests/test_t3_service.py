@@ -22,7 +22,7 @@ class ServiceTest(unittest.TestCase):
         self.notices = []
         self.service = t3_service.T3Service(self.folder, log=lambda text: None,
                                             notify=lambda title, text: self.notices.append((title, text)))
-        self.addCleanup(self.service.stop)
+        self.addCleanup(self.service.stop, wait=10)
 
     def test_the_address_is_tidied_and_another_server_forgets_the_sign_in(self):
         self.service.set_url('zima:3773/')

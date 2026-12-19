@@ -1,7 +1,8 @@
 # Wi-Fi: the panel without a data cable
 
-Status: spec, December 2026. Nothing here has run on the hardware yet; the parts marked *board* are checked when the
-Waveshare ESP32-P4-WIFI6-DB arrives. Everything else is tested in CI on the virtual panel (`tests/sim`).
+The encrypted link, pairing and T3 bridge are implemented and tested on the virtual panel
+(`tests/sim`). The display and touch checks on the real board did not verify the ESP32-C5 radio.
+Items marked *board* still need physical Wi-Fi checks, including the 24-hour SDIO soak.
 
 ## Goal
 
