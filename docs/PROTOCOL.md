@@ -36,7 +36,7 @@ The host and the panel talk over UART0 of the ESP32-P4 at 921600 baud, through t
 | `AD_AMBIENT <text>` | `AD_AMBIENT OK` | The line under the ambient clock, for example the weather (protocol 3). |
 | `AD_NOTIFY <info\|ok\|warn\|error> <1-30> <text>` | `AD_NOTIFY OK` or `INVALID` | A short message in a banner over whatever screen is open, for that many seconds. A tap on the banner closes it, a new message replaces it, and one that arrives during the boot screen waits for it to end. The text is shortened to two lines. Sent only to a panel with `"notify":1`; without it the host shows a Windows notification. |
 | `AD_T3 {"t3":[…]}` | `AD_T3 OK` or `INVALID` | The T3 screen: your T3 Code threads, up to `t3Max` (6) lanes. Sent only to a panel with `t3Max`. See [T3 screen](#t3-screen). |
-| `AD_T3_DETAIL {…}` | `AD_T3_DETAIL OK` or `INVALID` | The thread the panel has open: its question(s) and the quick replies. |
+| `AD_T3_DETAIL {…}` | `AD_T3_DETAIL OK` or `INVALID` | The thread the panel has open: its questions and an optional suggested next message from T3. |
 | `AD_T3_TEXT {"id":"…","i":N,"n":N,"t":"…"}` | `AD_T3_TEXT OK` or `INVALID` | Piece `i` of `n` of the open thread's latest message. |
 | `AD_MIXER {"faders":[…]}` | `AD_MIXER OK` or `INVALID` | The mixer screen, up to 5 faders (protocol 4). |
 | `AD_STATS {"stats":[…]}` | `AD_STATS OK` or `INVALID` | The status screen, up to `statsMax` readings, 8 when the panel does not send it (protocol 4). |
@@ -101,7 +101,7 @@ A color is a hex string. A wrong color, an unknown `k` or a missing name makes t
 | `{"type":"view","v":N}` | The rail opened a screen: 0 keys, 1 T3, 2 mixer, 3 status, 4 to-do. | Counts the tap as activity and reads the sound devices when the mixer opens. |
 | `{"type":"rail","i":N}` | Rail button N was touched. | Switches to the page shortcut or runs the steps of an `act` shortcut. |
 | `{"type":"nav","do":"page"\|"profile"\|"back","step":1\|-1}` | A sideways swipe on the keys (two fingers for `profile`), or the header's Back button (`back`). | Moves one page or profile that way, never past the ends; `back` leaves the folder, or returns to where a rail shortcut came from. |
-| `{"type":"t3","do":"open\|close\|answer\|reply\|stop","id":"…"}` | A thread was opened or closed, or a button on it touched. `answer` carries `a` (the option picked per question, a list for a multi-select one), `reply` carries `r` (the quick reply's number). | Asks T3 Code: answers the question, sends the reply or stops the thread. |
+| `{"type":"t3","do":"open\|close\|answer\|reply\|stop\|settle\|snooze","id":"…"}` | `answer` carries `a` (one option per question, a list for multi-select). `reply` carries `r: 0` for the displayed suggestion. `snooze` carries `for` (`1h`, `3h` or `morning`). | Opens or closes a thread, answers a question, sends the full suggestion, stops, settles or snoozes the thread. |
 | `{"type":"todo","do":"done\|undo\|clear","id":"…","n":N}` | A task was ticked or unticked, or *Clear done* touched (no `id`). `n` numbers the panel's changes; the panel sends each again until a list acknowledges it. | Ticks the task in Google Tasks, or clears the done ones, in order, then acknowledges up to `n`. |
 | `{"type":"fader","id":"…","level":0-100}` | A fader was dragged. | Sets that audio target's volume. |
 | `{"type":"mute","id":"…"}` | A mute button was touched. | Toggles mute. |
@@ -145,6 +145,8 @@ The panel sorts the list itself (important, then by day due, then Google's order
 ## T3 screen
 
 The T3 screen shows your [T3 Code](https://github.com/pingdotgg/t3code) threads. The host reads them over T3 Code's MCP endpoint (`/mcp`) with a token it gets once, when you sign in on the editor's T3 Code page: your browser opens T3 Code's approval page (OAuth with PKCE), and you paste the address it lands on into the editor. The token is sealed (Windows DPAPI, Linux keyring) in `host/t3.local.json`, which never goes into a profile or an export. The host shows the working and waiting threads and those finished in the last three hours, waiting ones first; a thread's delegates are left out.
+
+The panel can show one suggested next message from the `r` list in `AD_T3_DETAIL`. The current host does not fetch suggestions from T3, so this list stays empty.
 
 ## Image upload
 
