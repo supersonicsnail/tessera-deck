@@ -228,6 +228,24 @@ class ManagerTests(unittest.TestCase):
     def enabled(self, **settings):
         return {'demo': {'enabled': True, 'settings': settings}}
 
+    def check_platform_environment(self, labels, expected):
+        parent = {key: key.lower() for key in ('PATH', 'TEMP', 'TMP', 'SYSTEMROOT', 'APPDATA', 'HOME',
+                                              'GITHUB_TOKEN', 'PYTHONPATH', 'TESSERA_TOKEN')}
+        with patch.object(plugins, 'ENV_KEEP', labels.PLUGIN_ENV_KEEP), patch.dict(os.environ, parent, clear=True):
+            self.manager.sync(self.enabled())
+        env = self.spawned[0][1]['env']
+        self.assertEqual({key: env[key] for key in parent if key in env and key != 'TESSERA_TOKEN'},
+                         {key: parent[key] for key in expected})
+        self.assertEqual(env['TESSERA_TOKEN'], 'token-0')
+
+    def test_windows_plugin_keeps_system_and_app_paths(self):
+        from platform_windows import labels
+        self.check_platform_environment(labels, ('PATH', 'TEMP', 'TMP', 'SYSTEMROOT', 'APPDATA'))
+
+    def test_linux_plugin_keeps_only_path_and_temp_directories(self):
+        from platform_linux import labels
+        self.check_platform_environment(labels, ('PATH', 'TEMP', 'TMP'))
+
     def test_an_enabled_plugin_is_started_once_with_a_scoped_token_and_a_clean_environment(self):
         with patch.dict(os.environ, {'GITHUB_TOKEN': 'secret', 'PATH': 'p'}):
             self.manager.sync(self.enabled(interval=7))

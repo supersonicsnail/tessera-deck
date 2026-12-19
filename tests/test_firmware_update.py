@@ -264,6 +264,38 @@ class EditorFirmwareTests(unittest.TestCase):
         flag_patch.start()
         self.addCleanup(flag_patch.stop)
 
+    def test_wifi_pair_sends_only_pairing_fields_and_status_omits_credentials(self):
+        fields = {'ssid': 'Home', 'password': 'example-pass', 'name': 'Desk'}
+        with patch('deckctl.load_info', return_value={}), patch('deckctl.call') as call:
+            self.editor.wifi_command('wifi-pair', dict(fields, address='ignored'))
+            call.assert_called_once_with({}, 'POST', '/v1/wifi-pair', fields, timeout=45.0)
+            self.editor.wifi_command('wifi', fields)
+            call.assert_called_with({}, 'POST', '/v1/wifi', {}, timeout=15.0)
+
+    def test_install_unlocks_if_worker_cannot_start(self):
+        with patch('tessera_app.threading.Thread.start', side_effect=RuntimeError('no worker')):
+            with self.assertRaisesRegex(RuntimeError, 'no worker'):
+                self.editor.install_firmware({'package': str(self.package_path)})
+        self.assertEqual(self.editor.firmware_job['state'], 'failed')
+        self.assertFalse(self.editor.firmware_lock.locked())
+
+    def test_install_unlocks_if_process_listing_fails(self):
+        self.controller.processes.side_effect = OSError('process list unavailable')
+        self.editor.firmware_lock.acquire()
+        self.editor.run_firmware_install(None, 'app', False)
+        self.assertEqual(self.editor.firmware_job['state'], 'failed')
+        self.assertIn('process list unavailable', self.editor.firmware_job['error'])
+        self.assertFalse(self.editor.firmware_lock.locked())
+        self.controller.start.assert_not_called()
+
+    def test_detect_unlocks_even_when_flag_cleanup_fails(self):
+        with patch.object(self.editor, 'firmware_port', return_value='COM8'), \
+                patch.object(self.editor, 'ask_panel', return_value={'boardId': 'test'}), \
+                patch.object(Path, 'unlink', side_effect=PermissionError('busy')):
+            with self.assertRaisesRegex(PermissionError, 'busy'):
+                self.editor.detect_panel()
+        self.assertFalse(self.editor.firmware_lock.locked())
+
     def port_with(self, installed, espressif, answers, pinned=None):
         import host_runtime
 

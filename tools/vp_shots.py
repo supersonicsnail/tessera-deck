@@ -278,7 +278,15 @@ def main(argv=None):
     parser.add_argument('--save-golden', help='copy the pictures to this folder as the new goldens')
     parser.add_argument('--threshold', type=float, default=0.002, help='share of changed pixels that fails a scene')
     args = parser.parse_args(argv)
-    out = prepare_output(Path(args.out or ROOT / 'build' / 'vp-shots'))
+    output = Path(args.out or ROOT / 'build' / 'vp-shots').resolve()
+    if args.golden is not None:
+        if not args.golden or not Path(args.golden).is_dir():
+            parser.error('--golden requires an existing baseline directory')
+        if Path(args.golden).resolve() == output:
+            parser.error('use separate output and baseline directories')
+        if args.save_golden is not None:
+            parser.error('compare and save baselines in separate runs')
+    out = prepare_output(output)
     rows, failed = [], []
     with vp.VirtualPanel(frozen=True) as panel:  # a frozen clock: the same pictures every run
         panel.wait_booted()
@@ -298,9 +306,16 @@ def main(argv=None):
                         failed.append(name)
                 else:
                     row['changed'] = None
+                    failed.append(name)
+                    print(f'Missing baseline: {golden}')
             rows.append(row)
             print(f'{name:18} {what}' + (f'  [{row["changed"]:.2%} changed]' if row.get('changed') is not None else ''))
         link.close()
+    if args.golden:
+        stale = {p.stem for p in Path(args.golden).glob('*.png')} - {row['name'] for row in rows}
+        if stale:
+            print('Baselines without a scene:', ', '.join(sorted(stale)))
+            failed.extend(sorted(stale))
     cards = '\n'.join(
         f'<figure><img src="{r["name"]}.png" alt=""><figcaption><b>{r["name"]}</b> {html.escape(r["what"])}'
         + (f' <span class=bad>{r["changed"]:.2%} changed — <a href="{r["name"]}-diff.png">diff</a></span>'
@@ -318,7 +333,7 @@ def main(argv=None):
         print(f'goldens saved to {target}')
     print(f'\n{len(rows)} scenes in {out / "index.html"}')
     if failed:
-        print('changed beyond the threshold:', ', '.join(failed))
+        print('baseline comparison failed:', ', '.join(failed))
         return 1
     return 0
 

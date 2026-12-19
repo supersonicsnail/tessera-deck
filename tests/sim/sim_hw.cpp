@@ -437,7 +437,9 @@ void lvgl_task(void *) {
         }
         wait_ms = std::clamp<uint32_t>(wait_ms, 1, static_cast<uint32_t>(port_cfg.task_max_sleep_ms));
         lvgl_sleeps_until = sim_now_us() + static_cast<int64_t>(wait_ms) * 1000;
-        sim_sleep_us(static_cast<int64_t>(wait_ms) * 1000);
+        // The test may advance the frozen clock as soon as it sees the published deadline.
+        // Sleeping a fresh relative interval here could leave both sides waiting forever.
+        sim_sleep_until_us(lvgl_sleeps_until.load());
         lvgl_sleeps_until = -1;
     }
 }
