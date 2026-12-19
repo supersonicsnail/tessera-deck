@@ -51,7 +51,7 @@ class FakeT3:
         if tool == 't3_pending_request':
             tid = arguments['threadId']
             if arguments['action'] == 'list':
-                return {'requestIds': [REQUEST_ID] if tid in self.pending else []}
+                return {'requestIds': [self.pending[tid]['requestId']] if tid in self.pending else []}
             if arguments['action'] == 'read':
                 return self.pending[tid]
             self.pending.pop(tid, None)
@@ -158,8 +158,50 @@ class DetailTest(unittest.TestCase):
         self.assertEqual({p['n'] for p in pieces}, {len(pieces)})
         self.assertEqual(''.join(p['t'] for p in pieces), ('Line one\n' + 'word ' * 600).strip())
 
+    def open_key(self):
+        self.assertEqual(self.link.act({'do': 'open', 'id': self.tag}), '')
+        return [p['k'] for c, p in self.sent if c == 'AD_T3_DETAIL'][-1]
+
+    def test_stale_tap_cannot_answer_a_replacement_question(self):
+        old = self.open_key()
+        self.fake.pending['d'] = dict(REQUEST, requestId='new')
+        for key in (old, None):
+            self.assertIn('changed', self.link.act({'do': 'answer', 'id': self.tag, 'k': key, 'a': [1]}))
+        self.assertFalse(any(args.get('action') == 'respond' for _, args in self.fake.calls))
+        self.link._poll(NOW + 5)
+        new = [p['k'] for c, p in self.sent if c == 'AD_T3_DETAIL'][-1]
+        self.assertNotEqual(old, new)
+        self.assertEqual(self.link.act({'do': 'answer', 'id': self.tag, 'k': new, 'a': [1]}), '')
+        self.assertEqual(self.fake.calls[-1][1]['requestId'], 'new')
+
+    def test_failed_reads_retry_without_a_thread_update(self):
+        call = self.fake.call
+
+        def fail_read(tool, args):
+            if tool == 't3_thread_read':
+                raise t3_link.T3Error('offline')
+            return call(tool, args)
+
+        self.link.read_at.clear()
+        self.fake.call = fail_read
+        self.link.listed_at = 0
+        self.link.tick()
+        self.assertEqual(self.link.problem, 'offline')
+        self.assertNotIn('d', self.link.read_at)
+        self.fake.call = call
+        self.link.listed_at = 0
+        self.link.tick()
+        self.assertEqual(self.link.read_at['d'], self.fake.threads[0]['updatedAt'])
+        self.fake.call = fail_read
+        self.assertEqual(self.link.act({'do': 'open', 'id': self.tag}), 'offline')
+        self.assertIsNone(self.link.opened_key)
+        self.fake.call = call
+        self.link.listed_at = 0
+        self.link.tick()
+        self.assertTrue(any(c == 'AD_T3_TEXT' for c, _ in self.sent))
+
     def test_answer_looks_the_question_up_again_and_answers_by_label(self):
-        self.assertEqual(self.link.act({'do': 'answer', 'id': self.tag, 'a': [1]}), '')
+        self.assertEqual(self.link.act({'do': 'answer', 'id': self.tag, 'k': self.open_key(), 'a': [1]}), '')
         tool, arguments = self.fake.calls[-1]
         self.assertEqual(tool, 't3_pending_request')
         self.assertEqual(arguments['action'], 'respond')
@@ -167,11 +209,11 @@ class DetailTest(unittest.TestCase):
         self.assertEqual(arguments['answers'], {'Which port should the panel use?': '5001'})
 
     def test_a_second_tap_after_the_answer_does_nothing(self):
-        self.link.act({'do': 'answer', 'id': self.tag, 'a': [0]})
+        self.link.act({'do': 'answer', 'id': self.tag, 'k': self.open_key(), 'a': [0]})
         self.assertEqual(self.link.act({'do': 'answer', 'id': self.tag, 'a': [0]}), 'The question was already answered')
 
     def test_a_bad_pick_is_refused(self):
-        self.assertEqual(self.link.act({'do': 'answer', 'id': self.tag, 'a': [7]}), 'no option picked for question 1')
+        self.assertEqual(self.link.act({'do': 'answer', 'id': self.tag, 'k': self.open_key(), 'a': [7]}), 'no option picked for question 1')
         self.assertIn('d', self.fake.pending)
 
     def test_reply_stop_and_unknown_thread(self):
@@ -217,13 +259,57 @@ class DetailTest(unittest.TestCase):
         link, sent = link_with(fake)
         link.tick()
         full = 'Now open a pull request for this and run the Windows checks ' * 2
-        link.suggestions['s'] = full
+        from unittest.mock import Mock
+        link.feed = Mock()
+        link.feed.watch.return_value = full
         link.act({'do': 'open', 'id': t3_link.handle('s')})
         detail = [p for c, p in sent if c == 'AD_T3_DETAIL'][-1]
         self.assertEqual(len(detail['r']), 1)
         self.assertTrue(full.startswith(detail['r'][0].rstrip('…')))
         self.assertEqual(link.act({'do': 'reply', 'id': t3_link.handle('s'), 'r': 0}), '')
         self.assertEqual(fake.calls[-1][1]['message'], full.strip())
+
+    def test_live_suggestion_stream_updates_and_clears_the_open_thread(self):
+        from websockets.sync.server import serve
+        import threading
+        import time
+
+        received = []
+        clear = threading.Event()
+
+        def server(ws):
+            received.extend([ws.request.path, ws.request.headers['Authorization'], json.loads(ws.recv())])
+            for value in ({'runId': 'run', 'text': 'Check the results'}, None):
+                ws.send(json.dumps({'_tag': 'Chunk', 'requestId': '1', 'values': [value]}))
+                received.append(json.loads(ws.recv()))
+                clear.wait(5)
+            ws.wait_closed()
+
+        with serve(server, '127.0.0.1', 0) as listener:
+            threading.Thread(target=listener.serve_forever, daemon=True).start()
+            self.addCleanup(listener.shutdown)
+            link, sent = link_with(FakeT3([thread('s', 'Finished', 'completed')]))
+            link.feed = t3_link.PromptFeed(f'http://127.0.0.1:{listener.socket.getsockname()[1]}', 'app-session')
+            self.addCleanup(link.close)
+            link.tick()
+            link.act({'do': 'open', 'id': t3_link.handle('s')})
+            for expected in (['Check the results'], []):
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    link._poll(NOW)
+                    replies = [p['r'] for c, p in sent if c == 'AD_T3_DETAIL'][-1]
+                    if replies == expected:
+                        break
+                    time.sleep(0.02)
+                self.assertEqual(replies, expected)
+                clear.set()
+            self.assertEqual(received[:2], ['/ws?orchestrationProtocol=2', 'Bearer app-session'])
+            self.assertEqual(received[2]['tag'], 'orchestration.subscribePromptSuggestion')
+            self.assertEqual(received[2]['payload'], {'threadId': 's'})
+            self.assertEqual(received[3], {'_tag': 'Ack', 'requestId': '1'})
+            active = link.feed.stop
+            link.act({'do': 'close'})
+            self.assertTrue(active.is_set())
 
     def test_start_uses_the_project_defaults(self):
         self.assertEqual(self.link.start('p1', 'Fix the clock date size'), '')

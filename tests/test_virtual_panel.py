@@ -733,7 +733,7 @@ T3_LANES = json.dumps({'t3': [
     {'id': '0000000a', 'n': 'Pick the scroll approach', 'p': 'tessera-deck', 's': 'w', 'x': '', 'at': '11:05'},
     {'id': '0000000b', 'n': 'Port the touch driver', 'p': 'tessera-deck', 's': 'r', 'x': 'Running tests', 'at': '11:02'},
     {'id': '0000000c', 'n': 'Nightly build', 'p': 'tessera-deck', 's': 'f', 'x': 'dram0 overflowed', 'at': '08:15'}]})
-T3_QUESTION = json.dumps({'id': '0000000a', 'n': 'Pick the scroll approach', 'p': 'tessera-deck', 's': 'w',
+T3_QUESTION = json.dumps({'id': '0000000a', 'n': 'Pick the scroll approach', 'p': 'tessera-deck', 'k': 'abc123_-', 's': 'w',
                           'q': [{'h': 'Scrolling', 't': 'How should long messages scroll?', 'o': ['Snapshot', 'Label']},
                                 {'h': 'Fonts', 't': 'Which sizes?', 'o': ['24', '30', '34'], 'm': 1}],
                           'r': ['Now open a pull request']})
@@ -861,7 +861,7 @@ class T3Screen(PanelCase):
             self.panel.sleep(150)
         self.link.heartbeat()
         self.panel.tap_text('Send answer')
-        self.assertEqual(self.link.json('t3'), {'type': 't3', 'do': 'answer', 'id': '0000000a', 'a': [1, [0, 2]]})
+        self.assertEqual(self.link.json('t3'), {'type': 't3', 'do': 'answer', 'id': '0000000a', 'k': 'abc123_-', 'a': [1, [0, 2]]})
         self.panel.sleep(150)
         self.assertIsNotNone(self.panel.find('Sent') or self.panel.find('Your answers'))
         back = next(item['box'] for item in self.panel.ui_tree()

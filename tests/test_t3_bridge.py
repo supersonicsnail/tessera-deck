@@ -45,6 +45,41 @@ def setup_line(panel='192.168.1.40', device_id=None, key=None):
     return 'tessera-link:' + json.dumps(data)
 
 
+class SnoozeTest(unittest.TestCase):
+    def test_all_firmware_snoozes_reach_t3_over_host_and_bridge(self):
+        from unittest.mock import Mock
+        import tesserad
+        import t3_link
+        from test_t3_link import FakeT3, NOW, link_with, thread
+
+        choices = ('1h', '3h', 'morning')
+        lines = [json.dumps({'type': 't3', 'do': 'snooze', 'id': t3_link.handle('d'), 'for': choice},
+                            separators=(',', ':')) for choice in choices]
+        for route in ('host', 'bridge'):
+            with self.subTest(route=route):
+                fake = FakeT3([thread('d', 'Done', 'completed')])
+                link, _ = link_with(fake)
+                link.tick()
+                stop = threading.Event()
+                panel = Mock()
+
+                def read(stop=stop):
+                    stop.set()
+                    return lines
+
+                panel.read_lines.side_effect = read
+                if route == 'host':
+                    daemon = Mock(panel=panel, stop=stop, t3=link)
+                    daemon.note_answer.return_value = False
+                    tesserad.Daemon.reader_loop(daemon, panel)
+                else:
+                    service = Mock(act=link.act)
+                    bridge.serve_panel(panel, service, stop)
+                self.assertEqual([args for tool, args in fake.calls if tool == 't3_thread_organize'],
+                                 [{'threadId': 'd', 'action': 'snooze', 'snoozedUntil': t3_link.snooze_until(c, NOW)}
+                                  for c in choices])
+
+
 class SetupLine(unittest.TestCase):
     def test_the_editors_line_is_read_and_a_damaged_one_refused(self):
         self.assertEqual(bridge.parse_setup(setup_line())['panel'], '192.168.1.40')
