@@ -36,6 +36,7 @@ from substitution import ENV_REFERENCE, check_web_url, expand_environment, subst
 from pc_state import PcState
 import remote_devices
 from t3_service import T3Service
+from discord_rpc import Discord
 from todo_service import TodoService
 T3_ACTIONS = ('open', 'close', 'answer', 'reply', 'stop')  # taps on the panel's T3 screen
 from system_audio import MediaReader, control_audio, control_media, read_audio, read_mixer
@@ -254,6 +255,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
         # The T3 screen: T3 Code's threads, read on their own thread so a slow server never delays a key
         self.t3 = T3Service(Path(args.profiles).parent, log=self.log, notify=self.notify)
         # The to-do screen: Google Tasks, read on its own thread too
+        self.discord = Discord(Path(args.profiles).parent)
         self.todo = TodoService(Path(args.profiles).parent, log=self.log)
         self.stats_scan_at = 0.0
         self.assets = Assets(args.profiles)
@@ -348,7 +350,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                  'foreground': self.foreground.get('exe', ''), 'auto_profile': self.auto_profile,
                  'firmware': self.device_info.get('firmwareVersion'), 'protocol': self.device_info.get('protocol'), 'board': self.device_info.get('boardId'), 'reset': self.device_info.get('reset'),
                  'stats_max': cockpit.stats_limit(self.device_info) if self.device_info else None,  # None: no panel yet
-                 'agents': self.agents, 't3': self.t3_status(), 'todo': self.todo.status(), 'mixer': self.cockpit_mixer,
+                 'agents': self.agents, 't3': self.t3_status(), 'discord': {'status': self.discord.status}, 'todo': self.todo.status(), 'mixer': self.cockpit_mixer,
                  'remote_devices': [{'id': item['id'], 'name': item['name']} for item in remote_devices.known()], 'stats': self.stats.display, 'sensor_hint': self.stats.hint, 'vars': self.custom_vars,
                  'notices': list(self.notices), 'variables': self.variables(),
                  'plugins': self.plugins.status(self.config.get('plugins')) if self.plugins else [],
@@ -1017,6 +1019,8 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                         elif message.get('type') == 't3' and message.get('do') in T3_ACTIONS and isinstance(message.get('id', ''), str):
                             self.last_activity = time.monotonic()
                             self.t3.act({key: message[key] for key in ('do', 'id', 'a', 'r') if key in message})
+                        elif message.get('type') == 'discord':
+                            self.discord.act(message)
                         elif message.get('type') == 'todo':
                             self.todo.act(message)
                         elif message.get('type') == 'info' and message.get('bootId') != self.device_info.get('bootId'):
@@ -1394,6 +1398,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                                      self.api.remove_grant, log=self.log)
         self.pc.start()
         self.t3.start()
+        self.discord.start()
         self.todo.start()
         # Standalone Deck host: the USB owner only handles buttons and assets.
         startup_fired = False
@@ -1487,6 +1492,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                 self.plugins.stop_all()
             self.api.stop()
             self.t3.stop(wait=2)
+            self.discord.stop.set()
             self.todo.stop(wait=2)
             self.pc.stop()
             self.live.flush()
