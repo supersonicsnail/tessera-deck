@@ -48,7 +48,7 @@ field as the value in brackets:
 | Field | Meaning |
 |---|---|
 | `layoutMax` | The largest layout `AD_CFG` takes, in bytes: 16,384 (16,384). |
-| `imgSize` | The size of a key image in pixels (72). |
+| `imgSize` | The size of a key image in pixels (6×3 uses 160, 7×4 uses 112, 8×4 uses 104, legacy panels use 72). |
 | `railMax` | Buttons on the rail (7). |
 | `fadersMax` | Faders on the mixer screen (5). |
 | `t3Max` | Threads on the T3 Code screen (6). |

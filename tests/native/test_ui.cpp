@@ -527,39 +527,41 @@ static void test_status_screen(){
     ui_show_view(0);updates();assert(visible("New tab 2"));
 }
 /* A 72 x 72 ADI1 image of `frames` frames colored by n, in runs of at most `longest` pixels; *crc gets its CRC-32. */
-static std::vector<uint8_t> image_blob(unsigned n,int frames,int longest,uint32_t* crc){
-    std::vector<uint8_t> blob={'A','D','I','1',72,72,static_cast<uint8_t>(frames)};
-    for(int f=0;f<frames;++f){std::vector<uint8_t> runs;int left=72*72;while(left>0){const int run=left>longest?longest:left;runs.push_back(static_cast<uint8_t>(run));runs.push_back(static_cast<uint8_t>(n));runs.push_back(static_cast<uint8_t>(f));runs.push_back(7);runs.push_back(255);left-=run;}
+static std::vector<uint8_t> image_blob(unsigned n,int frames,int longest,uint32_t* crc,uint8_t side=72){
+    std::vector<uint8_t> blob={'A','D','I','1',side,side,static_cast<uint8_t>(frames)};
+    for(int f=0;f<frames;++f){std::vector<uint8_t> runs;int left=side*side;while(left>0){const int run=left>longest?longest:left;runs.push_back(static_cast<uint8_t>(run));runs.push_back(static_cast<uint8_t>(n));runs.push_back(static_cast<uint8_t>(f));runs.push_back(7);runs.push_back(255);left-=run;}
     blob.push_back(100);blob.push_back(0);const uint32_t len=runs.size();for(int i=0;i<4;++i)blob.push_back((len>>(8*i))&255);blob.insert(blob.end(),runs.begin(),runs.end());}
     uint32_t c=~0u;for(auto b:blob){c^=b;for(int k=0;k<8;++k)c=(c>>1)^(0xedb88320u&(0u-(c&1)));}*crc=~c;
     return blob;}
 /* Sends a 72 x 72 image of `frames` frames as the host does, as id im:<n in hex>; returns the AD_IMG_END answer. */
-static std::string upload_image(unsigned n,int frames){
-    uint32_t c=0;const std::vector<uint8_t> blob=image_blob(n,frames,255,&c);
+static std::string upload_image(unsigned n,int frames,uint8_t side=160){
+    uint32_t c=0;const std::vector<uint8_t> blob=image_blob(n,frames,255,&c,side);
     char id[32];snprintf(id,sizeof id,"im:%012x",n);std::string reply;
     deck_image_command((std::string("AD_IMG_BEGIN ")+id+" "+std::to_string(blob.size())+" "+std::to_string(c)).c_str(),reply);
     for(size_t at=0;at<blob.size();at+=300){std::string hexed;for(size_t i=at;i<blob.size()&&i<at+300;++i){char two[3];snprintf(two,3,"%02x",blob[i]);hexed+=two;}deck_image_command(("AD_IMG_DATA "+std::to_string(at)+" "+hexed).c_str(),reply);}
     reply.clear();deck_image_command("AD_IMG_END",reply);return reply;}
 static void test_image_cache(){
-    /* Image cache: animated frames are counted, the 8 MiB limit holds, least recently used images go first, referenced ones stay. */
-    auto upload=upload_image;
+    /* Image cache: animated frames are counted, the 16 MiB limit holds, least recently used images go first, referenced ones stay. */
+    auto upload=[](unsigned n,int frames){return upload_image(n,frames);};
+    assert(deck_image_size(6)==160&&deck_image_size(7)==112&&deck_image_size(8)==104);
+    assert(upload(1,5)=="AD_IMG_END INVALID");
     auto id_of=[](unsigned n){static char buffer[4][32];static int slot=0;char* id=buffer[slot++&3];snprintf(id,32,"im:%012x",n);return static_cast<const char*>(id);};
     size_t bytes=0,cached=0;
-    /* Each page shows one image: the layout trims the cache to 8 MiB, oldest first, as the host trims its record. */
-    for(unsigned n=1;n<=40;++n){assert(upload(n,12)==std::string("AD_IMG_END OK ")+id_of(n));deck_image_keep({id_of(n)});deck_image_cache_stats(&bytes,&cached);assert(bytes<=8u*1024*1024);}
-    assert(cached>=30&&cached<=33&&deck_image_get(id_of(40))&&!deck_image_get(id_of(1)));
+    /* Each page shows one image: the layout trims the cache to 16 MiB, oldest first, as the host trims its record. */
+    for(unsigned n=1;n<=60;++n){assert(upload(n,4)==std::string("AD_IMG_END OK ")+id_of(n));deck_image_keep({id_of(n)});deck_image_cache_stats(&bytes,&cached);assert(bytes<=16u*1024*1024);}
+    assert(cached==54&&deck_image_get(id_of(60))&&!deck_image_get(id_of(1)));
     {/* A page reusing an old image plus a new one: the upload evicts nothing, the layout drops the oldest other. */
-    const unsigned oldest=41-cached;assert(deck_image_get(id_of(oldest))&&deck_image_get(id_of(oldest+1)));
-    assert(upload(50,12)==std::string("AD_IMG_END OK ")+id_of(50)&&deck_image_get(id_of(oldest)));
-    deck_image_keep({id_of(50),id_of(oldest)});deck_image_cache_stats(&bytes,&cached);
-    assert(bytes<=8u*1024*1024&&deck_image_get(id_of(oldest))&&deck_image_get(id_of(50))&&!deck_image_get(id_of(oldest+1)));}
-    {/* Uploads alone may pass 8 MiB by one page; past that, with every image on screen, the panel says FULL. */
-    std::vector<std::shared_ptr<const DeckImage>> held;for(unsigned n=1;n<=50;++n)if(auto image=deck_image_get(id_of(n)))held.push_back(image);
-    std::string reply;unsigned n=100;while((reply=upload(n,12))!="AD_IMG_END FULL"){assert(reply==std::string("AD_IMG_END OK ")+id_of(n)&&n<200);if(auto image=deck_image_get(id_of(n)))held.push_back(image);++n;}
-    deck_image_cache_stats(&bytes,&cached);assert(bytes>8u*1024*1024&&bytes<=8u*1024*1024+18u*72*72*4*12&&!deck_image_get(id_of(n)));
-    held.clear();deck_image_keep({id_of(n-1)});deck_image_cache_stats(&bytes,&cached);assert(bytes<=8u*1024*1024&&deck_image_get(id_of(n-1)));
+    const unsigned oldest=61-cached;assert(deck_image_get(id_of(oldest))&&deck_image_get(id_of(oldest+1)));
+    assert(upload(70,4)==std::string("AD_IMG_END OK ")+id_of(70)&&deck_image_get(id_of(oldest)));
+    deck_image_keep({id_of(70),id_of(oldest)});deck_image_cache_stats(&bytes,&cached);
+    assert(bytes<=16u*1024*1024&&deck_image_get(id_of(oldest))&&deck_image_get(id_of(70))&&!deck_image_get(id_of(oldest+1)));}
+    {/* Uploads alone may pass 16 MiB by one page; past that, with every image on screen, the panel says FULL. */
+    std::vector<std::shared_ptr<const DeckImage>> held;for(unsigned n=1;n<=70;++n)if(auto image=deck_image_get(id_of(n)))held.push_back(image);
+    std::string reply;unsigned n=100;while((reply=upload(n,4))!="AD_IMG_END FULL"){assert(reply==std::string("AD_IMG_END OK ")+id_of(n)&&n<200);if(auto image=deck_image_get(id_of(n)))held.push_back(image);++n;}
+    deck_image_cache_stats(&bytes,&cached);assert(bytes>16u*1024*1024&&bytes<=16u*1024*1024+18u*160*160*3*4&&!deck_image_get(id_of(n)));
+    held.clear();deck_image_keep({id_of(n-1)});deck_image_cache_stats(&bytes,&cached);assert(bytes<=16u*1024*1024&&deck_image_get(id_of(n-1)));
     /* Replacing a cached image keeps the size and count but still counts as a new image for a waiting key. */
-    const size_t stable=bytes;for(int round=0;round<5;++round){const uint32_t gen=deck_image_generation();const size_t was=cached;assert(upload(n-1,12).rfind("AD_IMG_END OK",0)==0);deck_image_cache_stats(&bytes,&cached);assert(bytes==stable&&cached==was&&deck_image_generation()!=gen);}}
+    const size_t stable=bytes;for(int round=0;round<5;++round){const uint32_t gen=deck_image_generation();const size_t was=cached;assert(upload(n-1,4).rfind("AD_IMG_END OK",0)==0);deck_image_cache_stats(&bytes,&cached);assert(bytes==stable&&cached==was&&deck_image_generation()!=gen);}}
     assert(upload(41,1)==std::string("AD_IMG_END OK ")+id_of(41));
 }
 static void test_image_upload_ack(){
@@ -628,7 +630,10 @@ static void test_image_fills_its_key(){
     assert(deck_model_buttons_from_json(layout.c_str(),keys,2,&n)&&deck_model_replace_buttons(keys,n));keep_host(1000);while(!taken().empty()){}
     auto* tile=tile_of("Shut down");auto* photo=tile_of("Photo");assert(!has_image(photo));const int before=deck_model_last_event_id();
     touch_at={key_x(1),key_y(1)};touching=true;for(int i=0;i<5;++i)step();assert(arcs_in(tile)==1);
-    assert(upload_image(999,1)=="AD_IMG_END OK im:0000000003e7");
+    assert(upload_image(999,1,112)=="AD_IMG_END OK im:0000000003e7");
+    auto photo_data=deck_image_get("im:0000000003e7");
+    const auto& pixels=photo_data->frames[0];
+    assert(pixels.size()==112*112*3&&pixels[0]==(999&255)/8&&pixels[1]==0&&pixels[112*112*2]==255);
     for(int i=0;i<2;++i)step();
     assert(tile_of("Photo")==photo&&has_image(photo)&&tile_of("Shut down")==tile&&arcs_in(tile)==1);
     for(int i=0;i<13;++i)step();
