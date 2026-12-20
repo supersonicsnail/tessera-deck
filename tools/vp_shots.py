@@ -162,6 +162,16 @@ Things to check on the board:
 Which way should I build it?""" + ''.join(f"\n\nNote {n}: more detail so the message is longer than the card, to show the scroll bar and the cut at the bottom." for n in range(1, 9))
 
 
+def six_long_rows(link):
+    """Same six titles, activity lines and states as the board's t3_rows.py redraw test."""
+    rows = [{'id': f'{i+1:08d}', 'n': f'Thread number {i+1} with a fairly long title here',
+             'p': 'tessera-deck', 's': state, 'x': 'Running the host tests on Windows', 'at': f'11:0{i}'}
+            for i, state in enumerate('wrrdfd')]
+    answer = send(link, 'AD_T3 ' + json.dumps({'t3': rows}, separators=(',', ':')), wait='AD_T3')
+    if answer != 'AD_T3 OK':
+        raise RuntimeError(f'six T3 rows refused: {answer!r}')
+
+
 def t3_scenes(panel, link, heartbeat):
     """The T3 Code screen: the list of threads, an opened question, scrolling, a sent answer and T3's suggestion."""
     def lanes(threads, **extra):
@@ -182,6 +192,8 @@ def t3_scenes(panel, link, heartbeat):
     yield 't3-empty', 'the T3 screen with no active threads'
     lanes([], e='HTTP 401 from T3 Code', auth=1)
     yield 't3-sign-in', 'T3 Code refused the token: sign in again'
+    six_long_rows(link)
+    yield 't3-six-long', 'six long thread titles and activity lines, including Settle and Snooze'
     lanes(T3_THREADS)
     yield 't3-lanes', 'five threads: waiting first, two working, one done, one failed'
     send(link, 'AD_VIEW keys', wait='AD_VIEW')

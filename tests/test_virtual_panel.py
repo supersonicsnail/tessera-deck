@@ -1062,6 +1062,25 @@ class DrawPath(PanelCase):
                 self.assertSamePixels(*self.both_paths(), name)
         self.assertAlive()
 
+    def test_six_t3_rows_match_after_in_place_text_changes(self):
+        rows = [dict(id=f'{i+1:08d}', n=f'Thread number {i+1} with a fairly long title here',
+                     p='tessera-deck', s=state, x='Running the host tests on Windows', at=f'11:0{i}')
+                for i, state in enumerate('wrrdfd')]
+        self.link.send('AD_VIEW t3')
+        for stage in ('initial', 'changed', 'restored'):
+            if stage == 'changed':
+                rows[2].update(n='Ünicode and ellipses ' * 4, x='Shorter activity', at='12:30')
+                rows[5].update(x='Final row')
+            elif stage == 'restored':
+                rows[2].update(n='New title', x='Finished')
+                rows[5].update(x='Running the host tests on Windows')
+            payload = json.dumps({'t3': rows}, separators=(',', ':'))
+            self.assertEqual(self.link.request('AD_T3 ' + payload, 'AD_T3 '), 'AD_T3 OK')
+            self.panel.sleep(300)
+            self.assertIn(rows[2]['at'], self.panel.texts())
+            self.assertSamePixels(*self.both_paths(), f'six rows {stage}')
+        self.assertAlive()
+
     def test_a_pressed_key_matches_the_ppa(self):
         """A held key is drawn through a scaled layer, blended into the stripe as a picture."""
         self.link.send('AD_VIEW keys')
