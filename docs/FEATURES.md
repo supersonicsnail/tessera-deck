@@ -30,7 +30,7 @@ This page lists what the latest release does, as it works on Windows. [Tessera o
 |---|---|
 | Keys | A 7 × 4 grid drawn by LVGL; the editor can switch the panel to 6 × 3 or 8 × 4. Values and labels update in place, so a key is not rebuilt under your finger. The grid is rebuilt only when the page changes. |
 | Rail | The buttons down the left edge: the Keys, T3 Code, Mixer and Status screens, then up to three shortcuts to your own pages. You choose the screens, their order and the shortcuts under **Panel → Rail …**. |
-| T3 Code screen | Your [T3 Code](https://github.com/pingdotgg/t3code) threads: which work, which wait for you and which finished lately, waiting ones first. Open one to read its latest message (it scrolls under your finger) and answer its question, send T3's suggested next message or stop it. Each row can be settled or snoozed (1 hour, 3 hours or tomorrow at 9:00). A waiting thread lights a dot on the rail; the panel never jumps to it. Sign in once on the editor's T3 Code page. |
+| T3 Code screen | Your [T3 Code](https://github.com/pingdotgg/t3code) threads: which work, which wait for you and which finished lately, waiting ones first. Open one to read its latest message (it scrolls under your finger) and answer its question or stop it. Each row can be settled or snoozed (1 hour, 3 hours or tomorrow at 9:00). A waiting thread lights a dot on the rail; the panel never jumps to it. Sign in once on the editor's T3 Code page. |
 | Mixer screen | Faders for the speakers, up to five programs and the microphone, and the volume of devices paired with KDE Connect. |
 | Status screen | Live gauges for the PC. |
 | Clock screen | An idle clock made of brand-colored tiles, with optional weather from Open-Meteo for a city you choose and an icon for sun, cloud, fog, drizzle, rain, snow or thunder. The clock is 24-hour or 12-hour with AM/PM; *Clock format* in Panel → Display follows Windows by default. |
@@ -68,7 +68,7 @@ This page lists what the latest release does, as it works on Windows. [Tessera o
 - The panel dims after inactivity or when the PC locks. Quiet hours lower the brightness at night.
 - A watchdog restarts the panel when the screen or the USB loop hangs. The host logs the restart and why, and shows a notice after a crash, hang or power dip.
 - Firmware updates go over USB. The flash has two 8 MB app slots, and the bootloader returns to the previous firmware if a new one crashes or hangs before it confirms itself (at the first handshake with the host, or after 60 s).
-- None of this has run on the Waveshare board yet. [VERIFICATION.md](../VERIFICATION.md) says what is tested and what has not been tried or measured.
+- The display, backlight, touch on all 28 keys and USB-C flashing work on the board. [VERIFICATION.md](../VERIFICATION.md) says what is tested and what has not been tried or measured.
 - The screen is drawn by one thread, and the PPA turns it to landscape in hardware. A page change draws the screen once, a picture that arrives late redraws only its key, and a change in a thread's text redraws only that text.
 
 ## In the editor

@@ -5,8 +5,7 @@
 The host runs on Linux in an **X11 session**, and in a **Wayland session on KDE Plasma or GNOME** (see [Wayland](#wayland)).
 Everything the Windows host does has a Linux counterpart, except the Windows-only pieces named under
 [Not on Linux](#not-on-linux). The original project tested it on Arch Linux with Cinnamon (X11) and on CachyOS with
-Plasma 6 (Wayland), with its own 7-inch boards; other desktops should work wherever the tools below do. Nobody has run
-it with the Waveshare board yet.
+Plasma 6 (Wayland), with its own 7-inch boards; other desktops should work wherever the tools below do. See [verification results](../VERIFICATION.md) for the Waveshare board checks.
 
 ## Install
 

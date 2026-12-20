@@ -8,7 +8,6 @@ import stat
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 
@@ -17,7 +16,7 @@ sys.path.insert(0, str(ROOT / 'host'))
 
 FAKE_PYTHON = '#!/bin/sh\nexit 0\n'  # `setup_tool.py ensure` and the like: nothing to do
 # The launcher starts the tray and the editor with `setsid nohup <python> <script> &` and does not wait for them. A fake setsid
-# writes down what it was asked to start, so the test waits for that list and not for the programs themselves.
+# records each request. Only the test copy waits for these background jobs, including in the desktop tool tests.
 FAKE_SETSID = '#!/bin/sh\necho "$*" >> "$(dirname "$0")/../calls.txt"\n'
 
 
@@ -27,7 +26,8 @@ class LauncherTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
-        shutil.copy(ROOT / 'Tessera.sh', self.folder / 'Tessera.sh')
+        script = self.folder / 'Tessera.sh'
+        script.write_text("trap 'wait' EXIT\n" + (ROOT / 'Tessera.sh').read_text())
         python = self.folder / 'host/.venv/bin/python'
         python.parent.mkdir(parents=True)
         python.write_text(FAKE_PYTHON)
@@ -43,12 +43,9 @@ class LauncherTests(unittest.TestCase):
         done = subprocess.run(['bash', str(self.folder / 'Tessera.sh'), *args], capture_output=True, text=True, timeout=30,
                               env=dict(os.environ, XDG_SESSION_TYPE='x11', PATH=f'{self.folder / "bin"}:{os.environ["PATH"]}'))
         self.assertEqual(done.returncode, 0, done.stderr)
-        deadline = time.monotonic() + 5
-        while True:  # each start is written down by its own background job: wait until all of them have been
-            started = self.calls.read_text().splitlines() if self.calls.exists() else []
-            if len(started) >= expect or time.monotonic() > deadline:
-                return sorted(line.removeprefix('nohup host/.venv/bin/python ') for line in started)
-            time.sleep(0.01)
+        started = self.calls.read_text().splitlines()
+        self.assertEqual(len(started), expect)
+        return sorted(line.removeprefix('nohup host/.venv/bin/python ') for line in started)
 
     def test_without_arguments_only_the_tray_starts(self):
         self.assertEqual(self.launch(expect=1), ['host/tessera_tray.py'])

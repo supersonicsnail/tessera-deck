@@ -194,7 +194,7 @@ mixer and be controlled from keys. The host talks to KDE Connect itself, so ther
 
 The T3 Code screen shows your [T3 Code](https://github.com/pingdotgg/t3code) threads: the ones that work or wait for you, and the ones that finished in the last three hours, waiting ones first. A thread that starts waiting lights a dot on the T3 button of the rail and gives a Windows notification; the panel never jumps to it.
 
-Touch a thread to open it. Its latest message scrolls under your finger. Beside it are the thread's question with its options (a question with several answers has *Next* and *Send answer*), the quick replies *Continue*, *Looks good, carry on* and *Stop and summarize where you are*, and *Stop the thread*. A locked panel shows the threads but ignores the buttons.
+Touch a thread to open it. Its latest message scrolls under your finger. Answer a question using its options (*Next* and *Send answer* for several answers). You can also stop the thread. There are no preset replies. On the list, settle a thread or snooze it for one hour, three hours or until 9 am tomorrow. A locked panel shows the threads but ignores the buttons.
 
 To connect Tessera to T3 Code, once:
 
