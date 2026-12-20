@@ -22,7 +22,7 @@ endif()
 
 file(READ "${ESP}/main/CMakeLists.txt" MAIN_CMAKE)
 string(REGEX MATCHALL "\"ui/fonts/[A-Za-z0-9_]+\\.c\"" FONTS_QUOTED "${MAIN_CMAKE}")
-set(APP_SOURCES "${ESP}/main/deck_model.c" "${ESP}/main/deck_images.cpp" "${ESP}/main/ui/ui.cpp" "${CJSON}/cJSON.c")
+set(APP_SOURCES "${ESP}/main/deck_model.c" "${ESP}/main/deck_images.cpp" "${ESP}/main/ui/ui.cpp" "${ESP}/main/ui/a8_font.c" "${CJSON}/cJSON.c")
 foreach(q ${FONTS_QUOTED})
   string(REPLACE "\"" "" f "${q}")
   list(APPEND APP_SOURCES "${ESP}/main/${f}")

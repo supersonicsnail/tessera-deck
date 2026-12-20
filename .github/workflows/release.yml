@@ -54,11 +54,13 @@ jobs:
           test -s "dist/tessera-firmware-${version}.zip" || { echo "dist/tessera-firmware-${version}.zip is missing"; ls -l dist; exit 1; }
           test "$(ls dist/tessera-firmware-*.zip | wc -l)" = 1 || { echo "expected 1 firmware package"; ls -l dist; exit 1; }
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          git archive --format=zip --prefix="tessera-${GITHUB_REF_NAME}/" -o "dist/tessera-host-${GITHUB_REF_NAME}.zip" HEAD
-          python3 -c "import glob,os,sys,zipfile; z=zipfile.ZipFile(sys.argv[1],'a'); [z.write(f,'tessera-'+sys.argv[2]+'/firmware/'+os.path.basename(f)) for f in sorted(glob.glob('dist/tessera-firmware-*.zip'))]; z.close()" "dist/tessera-host-${GITHUB_REF_NAME}.zip" "${GITHUB_REF_NAME}"
+          # Branch names in manual runs can contain slashes. Use the same filenames as a tag build.
+          tag="v${version}"
+          git archive --format=zip --prefix="tessera-${tag}/" -o "dist/tessera-host-${tag}.zip" HEAD
+          python3 -c "import glob,os,sys,zipfile; z=zipfile.ZipFile(sys.argv[1],'a'); [z.write(f,'tessera-'+sys.argv[2]+'/firmware/'+os.path.basename(f)) for f in sorted(glob.glob('dist/tessera-firmware-*.zip'))]; z.close()" "dist/tessera-host-${tag}.zip" "${tag}"
           # The same file under a name without the version: releases/latest/download/tessera-host.zip is then one
           # address for every release, which a command in the README can use.
-          cp "dist/tessera-host-${GITHUB_REF_NAME}.zip" dist/tessera-host.zip
+          cp "dist/tessera-host-${tag}.zip" dist/tessera-host.zip
           (cd dist && rm -f *.sha256 && sha256sum *.zip > SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -86,7 +88,7 @@ jobs:
   # container failed the 0.6.1 release twice when the Ubuntu archive could not be reached.
   publish:
     name: Publish the release
-    if: github.ref_type == 'tag'  # a dry run stops after the files are built
+    if: github.event_name == 'push' && github.ref_type == 'tag'  # a dry run stops after the files are built
     needs: [release, host-tests, ci]
     runs-on: ubuntu-latest
     permissions:

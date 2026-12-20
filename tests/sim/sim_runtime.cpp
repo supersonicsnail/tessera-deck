@@ -150,8 +150,11 @@ int64_t sim_now_us(void) { std::lock_guard<std::mutex> hold(clock_lock); return 
 
 void sim_sleep_us(int64_t us) {
     if (us <= 0) { std::this_thread::yield(); return; }
+    sim_sleep_until_us(sim_now_us() + us);
+}
+
+void sim_sleep_until_us(int64_t target) {
     std::unique_lock<std::mutex> hold(clock_lock);
-    const int64_t target = now_locked() + us;
     for (;;) {
         const int64_t now = now_locked();
         if (now >= target) return;
@@ -502,6 +505,10 @@ extern "C" esp_err_t esp_task_wdt_add(TaskHandle_t) {
     return ESP_OK;
 }
 extern "C" esp_err_t esp_task_wdt_reset(void) {
+    // Block only this task, leaving the watchdog free to observe the missed deadline.
+    if (sim_fault(("hang:" + current_name()).c_str())) {
+        for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
     std::lock_guard<std::mutex> hold(wdt_lock);
     auto found = wdt_last.find(current_name());
     if (found == wdt_last.end()) return ESP_ERR_NOT_FOUND;
