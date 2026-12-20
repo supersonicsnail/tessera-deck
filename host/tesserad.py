@@ -37,7 +37,7 @@ from pc_state import PcState
 import remote_devices
 from t3_service import T3Service
 from todo_service import TodoService
-T3_ACTIONS = ('open', 'close', 'answer', 'reply', 'stop')  # taps on the panel's T3 screen
+T3_ACTIONS = ('open', 'close', 'answer', 'reply', 'stop', 'snooze')  # taps on the panel's T3 screen
 from system_audio import MediaReader, control_audio, control_media, read_audio, read_mixer
 from host_runtime import (DEFAULT_PORT, InstanceLock, SuspendableRLock, _espressif_ports, _installed_ports,
                           candidate_ports, device_name, pinned_port,
@@ -1016,7 +1016,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                             self.enqueue(('mute', message['id'][:80]))
                         elif message.get('type') == 't3' and message.get('do') in T3_ACTIONS and isinstance(message.get('id', ''), str):
                             self.last_activity = time.monotonic()
-                            self.t3.act({key: message[key] for key in ('do', 'id', 'a', 'r') if key in message})
+                            self.t3.act({key: message[key] for key in ('do', 'id', 'a', 'r', 'for', 'k') if key in message})
                         elif message.get('type') == 'todo':
                             self.todo.act(message)
                         elif message.get('type') == 'info' and message.get('bootId') != self.device_info.get('bootId'):
