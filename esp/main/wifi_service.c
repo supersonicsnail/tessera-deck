@@ -10,13 +10,18 @@
 #include "esp_hosted.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_netif_net_stack.h"
 #include "esp_netif_sntp.h"
 #include "esp_random.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "nvs.h"
+#include "link/host_link.h"
 #include "link/link_server.h"
+#include "link/link_watchdog.h"
+#include "lwip/etharp.h"
+#include "lwip/netif.h"
 #include "mdns.h"
 #include "protocol_version.h"
 #include "time_service.h"
@@ -41,10 +46,19 @@ static const char *NAMESPACE = "tessera_net"; /* the boot guard only */
 #define AUTH_RETRY_MS (5 * 60 * 1000)
 #define BACKOFF_CAP_MS 60000
 #define GIVE_UP_AFTER 3
+#define WATCH_PERIOD_US (10LL * 1000000)       /* how often the link watchdog looks */
+#define PROBE_STEPS 15                         /* ARP questions to the router, 200 ms apart */
+#define RECOVER_RETRY_US (5LL * 1000000)       /* the C5 did not come back: the next reset */
+#define RECOVER_WAIT_US (10LL * 60 * 1000000)  /* three resets did not help, and a restart is not wanted */
+#define STUCK_US (60LL * 1000000)              /* a hosted call that never returns */
+#define SCAN_TIMEOUT_US (15LL * 1000000)
+/* The 5 GHz access point wins unless it is this much weaker (dB) than the 2.4 GHz one of the same name. */
+#define PREFER_5GHZ_DB 15
 
 typedef enum {
     EV_SET, EV_CLEAR, EV_STA_START, EV_STA_CONNECTED, EV_STA_DISCONNECTED, EV_GOT_IP,
     EV_RETRY, EV_DHCP_TIMEOUT, EV_RSSI, EV_TRANSPORT_FAILED, EV_BUSY, EV_IDLE,
+    EV_WATCH, EV_RECOVER, EV_SCAN, EV_SCAN_DONE, EV_SCAN_TIMEOUT,
 } wifi_msg_type_t;
 
 typedef struct {
@@ -59,10 +73,18 @@ static QueueHandle_t s_queue;
 static volatile bool s_wanted;      /* credentials stored and not cleared since; set by the caller's thread */
 static volatile bool s_bringing_up; /* the task is inside esp_hosted_init / connect / esp_wifi_init */
 static esp_timer_handle_t s_init_timer, s_retry_timer, s_dhcp_timer, s_rssi_timer;
+static esp_timer_handle_t s_watch_timer, s_recover_timer, s_stuck_timer, s_scan_timer;
+static volatile bool s_ever_connected; /* had an address since the panel started: a restart can bring that back */
+static volatile bool s_going_down;     /* the hosted stack is being taken down: its farewell events mean nothing */
+static wifi_svc_scan_t s_scan;         /* these three under s_lock */
+static wifi_svc_network_t s_networks[WIFI_SVC_NETWORKS_MAX];
+static int s_network_count;
 
 /* Task-only state. */
 static bool s_stack_up;        /* netif, event loop, hosted and esp_wifi_init done */
-static volatile bool s_parked; /* the C5 did not answer: leave it alone until AD_WIFI_SET or a reboot */
+static bool s_hosted_up;       /* esp_hosted_init was called and not undone */
+static bool s_scan_started;    /* esp_wifi_start was only for a scan: no network is stored */
+static link_watchdog_t s_watchdog;
 static bool s_started;         /* esp_wifi_start called and not stopped */
 static bool s_was_connected;   /* had an address since the last connect attempt began */
 static bool s_busy;            /* a device is connected: no power save */
@@ -83,6 +105,7 @@ static void set_state(wifi_svc_state_t state, wifi_svc_reason_t reason)
         changed = changed || s_status.ip[0];
         s_status.ip[0] = '\0';
         s_status.rssi = 0;
+        s_status.channel = 0;
     }
     portEXIT_CRITICAL(&s_lock);
     if (changed) ESP_LOGI(TAG, "Wi-Fi %s%s%s", wifi_service_state_name(state), reason ? ": " : "",
@@ -175,21 +198,23 @@ static void guard_write(uint8_t value)
 
 /* ---- events, timers ---- */
 
-static void post(wifi_msg_type_t type, uint16_t reason, uint32_t ip)
+static bool post(wifi_msg_type_t type, uint16_t reason, uint32_t ip)
 {
     const wifi_msg_t msg = {.type = (uint8_t)type, .reason = reason, .ip = ip};
-    if (s_queue) xQueueSend(s_queue, &msg, 0);
+    return s_queue && xQueueSend(s_queue, &msg, 0) == pdTRUE;
 }
 
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg;
+    if (s_going_down) return;
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) post(EV_STA_START, 0, 0);
     else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) post(EV_STA_CONNECTED, 0, 0);
     else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED)
         post(EV_STA_DISCONNECTED, data ? ((wifi_event_sta_disconnected_t *)data)->reason : 0, 0);
     else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP)
         post(EV_GOT_IP, 0, data ? ((ip_event_got_ip_t *)data)->ip_info.ip.addr : 0);
+    else if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) post(EV_SCAN_DONE, 0, 0);
     else if (base == ESP_HOSTED_EVENT && id == ESP_HOSTED_EVENT_TRANSPORT_FAILURE) post(EV_TRANSPORT_FAILED, 0, 0);
 }
 
@@ -200,6 +225,19 @@ static void on_init_timeout(void *arg)
 {
     (void)arg;
     if (s_bringing_up && s_wanted) set_state(WIFI_SVC_FAILED, WIFI_REASON_NO_COPROCESSOR);
+}
+
+static bool may_restart(void) { return s_ever_connected && !host_link_usb_active(); }
+
+/* A recovery that hangs inside a hosted call holds the task, so nothing but this timer can end it. */
+static void on_stuck(void *arg)
+{
+    (void)arg;
+    if (may_restart()) {
+        ESP_LOGE(TAG, "The Wi-Fi chip's driver hangs; restarting the panel");
+        esp_restart();
+    }
+    esp_timer_start_once(s_stuck_timer, (uint64_t)STUCK_US);
 }
 
 static esp_timer_handle_t make_timer(esp_timer_cb_t callback, wifi_msg_type_t type, const char *name)
@@ -226,6 +264,8 @@ static void stop_timers(void)
     timer_stop(s_retry_timer);
     timer_stop(s_dhcp_timer);
     timer_stop(s_rssi_timer);
+    timer_stop(s_watch_timer);
+    timer_stop(s_recover_timer);
 }
 
 /* 2, 4, 8, 16, 32, then 60 s, each +-20 %. */
@@ -283,14 +323,20 @@ static void own_disconnect(bool stop)
     else esp_wifi_disconnect();
 }
 
+/* Undoes the hosted stack, dead or alive. esp_hosted_init after it pulls the C5's reset line (GPIO54) again. */
+static void hosted_down(void)
+{
+    s_going_down = true;
+    if (s_hosted_up) esp_hosted_deinit();
+    s_hosted_up = s_stack_up = s_started = s_was_connected = s_scan_started = false;
+    vTaskDelay(pdMS_TO_TICKS(100)); /* its disconnect and stop events */
+    s_going_down = false;
+}
+
 /* Netif, event loop, the C5 and esp_wifi_init. Sets FAILED and returns false when any of it fails. */
 static bool bring_up(void)
 {
     if (s_stack_up) return true;
-    if (s_parked) {
-        set_state(WIFI_SVC_FAILED, WIFI_REASON_NO_COPROCESSOR);
-        return false;
-    }
     ESP_LOGI(TAG, "Starting Wi-Fi; DMA heap free %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA));
     static bool netif_ready = false;
     if (!netif_ready) {
@@ -313,20 +359,20 @@ static bool bring_up(void)
         netif_ready = true;
     }
     /* A crash from here to esp_wifi_init turns Wi-Fi off on the next boot (see crashed_last_boot). */
-    guard_write(1);
+    if (!s_ever_connected) guard_write(1); /* later a crash restarts the panel, and that start is guarded */
     s_bringing_up = true;
     timer_once(s_init_timer, INIT_TIMEOUT_US);
+    s_hosted_up = true;
     bool up = esp_hosted_init() == 0 && esp_hosted_connect_to_slave() == 0;
     const wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
     const esp_err_t result = up ? esp_wifi_init(&init) : ESP_FAIL;
     up = up && result == ESP_OK;
     timer_stop(s_init_timer);
     s_bringing_up = false;
-    guard_write(0);
+    if (!s_ever_connected) guard_write(0);
     if (!up) {
-        ESP_LOGW(TAG, "The Wi-Fi chip did not answer (%s); Wi-Fi stays off until new settings or a restart",
-                 esp_err_to_name(result));
-        s_parked = true;
+        ESP_LOGW(TAG, "The Wi-Fi chip did not answer (%s)", esp_err_to_name(result));
+        hosted_down(); /* or the next esp_hosted_init only repeats this answer */
         set_state(WIFI_SVC_FAILED, WIFI_REASON_NO_COPROCESSOR);
         return false;
     }
@@ -352,6 +398,7 @@ static void apply_and_connect(void)
     }
     set_ssid(credentials.ssid);
     if (!bring_up()) {
+        timer_once(s_recover_timer, RECOVER_RETRY_US);
         wipe(&credentials, sizeof(credentials));
         return;
     }
@@ -361,6 +408,10 @@ static void apply_and_connect(void)
     memcpy(config.sta.password, credentials.password, strlen(credentials.password));
     config.sta.threshold.authmode = credentials.password[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
     config.sta.pmf_cfg.capable = true;
+    /* Look at every channel of both bands and take the best, with 5 GHz ahead (docs/WIFI.md, band). */
+    config.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+    config.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+    config.sta.threshold.rssi_5g_adjustment = PREFER_5GHZ_DB;
     wipe(&credentials, sizeof(credentials));
     if (s_started) own_disconnect(false);
     esp_err_t result = esp_wifi_set_storage(WIFI_STORAGE_RAM);
@@ -377,7 +428,193 @@ static void apply_and_connect(void)
     if (result != ESP_OK) {
         ESP_LOGW(TAG, "Wi-Fi start failed: %s", esp_err_to_name(result));
         set_state(WIFI_SVC_FAILED, WIFI_REASON_INIT);
+        if (result == ESP_FAIL) { /* a command without a reply: the chip hangs. Other errors are about the settings */
+            hosted_down();
+            timer_once(s_recover_timer, RECOVER_RETRY_US);
+        }
     }
+}
+
+/* ---- the link watchdog ---- */
+
+static void recover(const char *why)
+{
+    ESP_LOGW(TAG, "Wi-Fi is dead: %s", why);
+    stop_timers();
+    const link_watchdog_action_t action = link_watchdog_dead(&s_watchdog, esp_timer_get_time(), may_restart());
+    if (action == LINK_WATCHDOG_RESTART) {
+        ESP_LOGE(TAG, "%d resets of the Wi-Fi chip did not help; restarting the panel", LINK_WATCHDOG_RESETS);
+        vTaskDelay(pdMS_TO_TICKS(100)); /* the log line */
+        esp_restart();
+    }
+    timer_once(s_stuck_timer, STUCK_US);
+    hosted_down();
+    if (action == LINK_WATCHDOG_WAIT) {
+        ESP_LOGW(TAG, "Trying the Wi-Fi chip again in %d minutes", (int)(RECOVER_WAIT_US / 60000000));
+        set_state(WIFI_SVC_FAILED, WIFI_REASON_NO_COPROCESSOR);
+        timer_once(s_recover_timer, RECOVER_WAIT_US);
+    } else {
+        ESP_LOGW(TAG, "Resetting the Wi-Fi chip");
+        set_state(WIFI_SVC_CONNECTING, WIFI_REASON_LOST);
+        apply_and_connect();
+    }
+    timer_stop(s_stuck_timer);
+}
+
+typedef struct {
+    esp_netif_t *netif;
+    ip4_addr_t router;
+    bool first, answered;
+} probe_t;
+
+/* On the TCP/IP task. The router's address is forgotten first, so only a fresh answer counts. */
+static esp_err_t probe_step(void *arg)
+{
+    probe_t *probe = (probe_t *)arg;
+    struct netif *netif = (struct netif *)esp_netif_get_netif_impl(probe->netif);
+    if (!netif) return ESP_FAIL;
+    struct eth_addr *mac;
+    const ip4_addr_t *ip;
+    if (probe->first) etharp_cleanup_netif(netif);
+    probe->answered = !probe->first && etharp_find_addr(netif, &probe->router, &mac, &ip) >= 0;
+    if (!probe->answered) etharp_request(netif, &probe->router);
+    probe->first = false;
+    return ESP_OK;
+}
+
+/* Whether the router answers ARP, which every router does (unlike ping). True when there is nobody to ask. */
+static bool router_answers(void)
+{
+    probe_t probe = {.netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF"), .first = true};
+    esp_netif_ip_info_t address;
+    if (!probe.netif || esp_netif_get_ip_info(probe.netif, &address) != ESP_OK || !address.gw.addr) return true;
+    probe.router.addr = address.gw.addr;
+    for (int step = 0; step <= PROBE_STEPS && !probe.answered; ++step) {
+        if (step) vTaskDelay(pdMS_TO_TICKS(200));
+        if (esp_netif_tcpip_exec(probe_step, &probe) != ESP_OK) return true;
+    }
+    return probe.answered;
+}
+
+/* Every 10 s while connected. Devices that are gone (a sleeping laptop) and a dead C5 look the same from here, so
+ * after 30 quiet seconds the router decides. Costs one ARP packet every 30 s while no device is connected. */
+static void watch_link(void)
+{
+    if (!wifi_service_connected() || s_scan == WIFI_SCAN_RUNNING) return;
+    if (!link_store_has_role(LINK_ROLE_PC) && !link_store_has_role(LINK_ROLE_SERVER)) return;
+    const int64_t heard = host_link_last_heard();
+    if (heard > s_watchdog.alive_us) link_watchdog_alive(&s_watchdog, heard);
+    if (!link_watchdog_silent(&s_watchdog, esp_timer_get_time())) return;
+    timer_once(s_stuck_timer, STUCK_US);
+    const bool alive = router_answers();
+    timer_stop(s_stuck_timer);
+    if (alive) link_watchdog_alive(&s_watchdog, esp_timer_get_time());
+    else if (wifi_service_connected()) recover("no device for 30 s, and the router does not answer");
+}
+
+/* ---- looking for networks ---- */
+
+static void set_scan(wifi_svc_scan_t state)
+{
+    portENTER_CRITICAL(&s_lock);
+    s_scan = state;
+    portEXIT_CRITICAL(&s_lock);
+}
+
+static void scan_end(wifi_svc_scan_t state)
+{
+    timer_stop(s_scan_timer);
+    set_scan(state);
+    if (s_scan_started) { /* no network is stored: the radio goes off again */
+        s_scan_started = false;
+        if (!s_wanted) {
+            own_disconnect(true);
+            s_started = false;
+        }
+    }
+    if (!s_wanted) set_state(WIFI_SVC_OFF, WIFI_REASON_NONE);
+    else if (s_started && !wifi_service_connected()) schedule_retry(1000); /* it was still joining */
+}
+
+static void scan_begin(void)
+{
+    if (!bring_up()) {
+        scan_end(WIFI_SCAN_FAILED);
+        if (s_wanted) timer_once(s_recover_timer, RECOVER_RETRY_US);
+        return;
+    }
+    esp_err_t result = ESP_OK;
+    if (!s_started) {
+        esp_wifi_set_storage(WIFI_STORAGE_RAM);
+        result = esp_wifi_set_mode(WIFI_MODE_STA);
+        if (result == ESP_OK) result = esp_wifi_start();
+        s_started = s_scan_started = result == ESP_OK;
+    } else if (!wifi_service_connected()) {
+        timer_stop(s_retry_timer);
+        own_disconnect(false); /* it cannot look around while it joins */
+    }
+    const wifi_scan_config_t config = {
+        .scan_type = WIFI_SCAN_TYPE_ACTIVE,
+        .scan_time = {.active = {.min = 40, .max = 80}, .passive = 120},
+    };
+    if (result == ESP_OK) result = esp_wifi_scan_start(&config, false);
+    if (result != ESP_OK) {
+        ESP_LOGW(TAG, "Looking for networks failed: %s", esp_err_to_name(result));
+        scan_end(WIFI_SCAN_FAILED);
+        return;
+    }
+    timer_once(s_scan_timer, SCAN_TIMEOUT_US);
+}
+
+/* One entry per name, strongest first. Hidden networks have no name to show. */
+static void add_network(wifi_svc_network_t *list, int *count, const wifi_ap_record_t *record)
+{
+    if (!record->ssid[0]) return;
+    wifi_svc_network_t network = {.rssi = record->rssi, .locked = record->authmode != WIFI_AUTH_OPEN,
+                                  .ghz5 = record->primary > 14};
+    strlcpy(network.ssid, (const char *)record->ssid, sizeof(network.ssid));
+    for (int i = 0; i < *count; ++i) {
+        if (strcmp(list[i].ssid, network.ssid) != 0) continue;
+        network.ghz5 |= list[i].ghz5;
+        if (list[i].rssi >= network.rssi) {
+            list[i].ghz5 = network.ghz5;
+            return;
+        }
+        memmove(list + i, list + i + 1, (size_t)(--*count - i) * sizeof(*list));
+        break;
+    }
+    int at = *count;
+    while (at && list[at - 1].rssi < network.rssi) --at;
+    if (at >= WIFI_SVC_NETWORKS_MAX) return;
+    if (*count == WIFI_SVC_NETWORKS_MAX) --*count;
+    memmove(list + at + 1, list + at, (size_t)(*count - at) * sizeof(*list));
+    list[at] = network;
+    ++*count;
+}
+
+static void scan_done(void)
+{
+    static wifi_svc_network_t found[WIFI_SVC_NETWORKS_MAX];
+    uint16_t total = 0;
+    int count = 0;
+    esp_err_t result = esp_wifi_scan_get_ap_num(&total);
+    if (total > 64) total = 64;
+    wifi_ap_record_t *records = NULL;
+    if (result == ESP_OK && total) {
+        records = heap_caps_calloc(total, sizeof(*records), MALLOC_CAP_SPIRAM);
+        result = records ? esp_wifi_scan_get_ap_records(&total, records) : ESP_ERR_NO_MEM;
+    }
+    if (result == ESP_OK) {
+        for (int i = 0; i < total; ++i) add_network(found, &count, &records[i]);
+        portENTER_CRITICAL(&s_lock);
+        memcpy(s_networks, found, sizeof(s_networks));
+        s_network_count = count;
+        portEXIT_CRITICAL(&s_lock);
+    } else {
+        esp_wifi_clear_ap_list();
+    }
+    heap_caps_free(records);
+    scan_end(result == ESP_OK ? WIFI_SCAN_DONE : WIFI_SCAN_FAILED);
 }
 
 /* tessera.local, _tessera._tcp on the link port, then the server itself. */
@@ -415,6 +652,7 @@ static void on_disconnected(uint16_t reason)
 {
     timer_stop(s_dhcp_timer);
     timer_stop(s_rssi_timer);
+    timer_stop(s_watch_timer);
     /* Our own disconnect (new settings, the DHCP timeout, AD_WIFI_CLEAR): whoever called it goes on. */
     if (reason == WIFI_REASON_ASSOC_LEAVE && esp_timer_get_time() - s_own_disconnect_us < 5LL * 1000000) return;
     ESP_LOGI(TAG, "Disconnected (reason %u)", (unsigned)reason);
@@ -468,12 +706,15 @@ static void on_got_ip(uint32_t address)
 {
     timer_stop(s_dhcp_timer);
     timer_stop(s_retry_timer);
-    s_was_connected = true;
+    s_was_connected = s_ever_connected = true;
+    link_watchdog_arm(&s_watchdog, esp_timer_get_time());
     s_auth_fails = s_no_ap_fails = s_backoff_step = 0;
     char ip[16];
     const uint8_t *octet = (const uint8_t *)&address;
     snprintf(ip, sizeof(ip), "%u.%u.%u.%u", octet[0], octet[1], octet[2], octet[3]);
     const int8_t rssi = read_rssi();
+    wifi_ap_record_t ap;
+    const uint8_t channel = esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.primary : 0;
     portENTER_CRITICAL(&s_lock);
     const bool changed = s_status.state != WIFI_SVC_CONNECTED || s_status.reason != WIFI_REASON_NONE ||
                          strcmp(s_status.ip, ip) != 0;
@@ -481,8 +722,13 @@ static void on_got_ip(uint32_t address)
     s_status.reason = WIFI_REASON_NONE;
     strlcpy(s_status.ip, ip, sizeof(s_status.ip));
     s_status.rssi = rssi;
+    s_status.channel = channel;
     portEXIT_CRITICAL(&s_lock);
-    ESP_LOGI(TAG, "Wi-Fi connected: %s, %d dBm", ip, rssi);
+    ESP_LOGI(TAG, "Wi-Fi connected: %s, %d dBm, channel %u", ip, rssi, channel);
+    if (s_watch_timer) {
+        esp_timer_stop(s_watch_timer);
+        esp_timer_start_periodic(s_watch_timer, WATCH_PERIOD_US);
+    }
     if (s_rssi_timer) {
         esp_timer_stop(s_rssi_timer);
         esp_timer_start_periodic(s_rssi_timer, RSSI_PERIOD_US);
@@ -510,7 +756,34 @@ static void handle(const wifi_msg_t *msg)
         stop_timers();
         s_auth_fails = s_no_ap_fails = s_backoff_step = 0;
         s_was_connected = false;
+        if (s_wanted && s_scan == WIFI_SCAN_RUNNING) { /* the new network does not wait for the look around */
+            timer_stop(s_scan_timer);
+            if (s_stack_up) esp_wifi_scan_stop();
+            set_scan(WIFI_SCAN_FAILED);
+        }
+        s_scan_started = false;
         if (s_wanted) apply_and_connect();
+        return;
+    }
+    if (msg->type == EV_SCAN) {
+        scan_begin();
+        return;
+    }
+    if (msg->type == EV_SCAN_DONE || msg->type == EV_SCAN_TIMEOUT) {
+        if (s_scan != WIFI_SCAN_RUNNING || !s_stack_up) return; /* a late one, or joining's own look around */
+        if (msg->type == EV_SCAN_DONE) scan_done();
+        else scan_end(WIFI_SCAN_FAILED);
+        return;
+    }
+    if (msg->type == EV_TRANSPORT_FAILED) {
+        if (!s_stack_up) return; /* one failure posts several of these */
+        if (s_scan == WIFI_SCAN_RUNNING) set_scan(WIFI_SCAN_FAILED);
+        if (s_wanted) recover("the link to the chip failed");
+        else hosted_down(); /* the next network or scan starts it afresh */
+        return;
+    }
+    if (msg->type == EV_RECOVER) {
+        if (s_wanted && !s_stack_up) recover("the chip did not come back");
         return;
     }
     if (!s_wanted || !s_started) return; /* left over from before AD_WIFI_CLEAR */
@@ -518,8 +791,9 @@ static void handle(const wifi_msg_t *msg)
     case EV_STA_START:
     case EV_RETRY:
         if (wifi_service_connected()) break;
+        if (s_scan == WIFI_SCAN_RUNNING) break; /* scan_end tries again */
         s_was_connected = false;
-        esp_wifi_connect();
+        if (esp_wifi_connect() == ESP_FAIL) recover("the chip does not answer"); /* an RPC without a reply */
         break;
     case EV_STA_CONNECTED:
         timer_once(s_dhcp_timer, DHCP_TIMEOUT_US);
@@ -542,11 +816,8 @@ static void handle(const wifi_msg_t *msg)
             start_network_time();  /* the zone may have come from a computer since the network came up */
         }
         break;
-    case EV_TRANSPORT_FAILED:
-        ESP_LOGW(TAG, "The link to the Wi-Fi chip failed; Wi-Fi stays off until new settings or a restart");
-        stop_timers();
-        s_parked = true;
-        set_state(WIFI_SVC_FAILED, WIFI_REASON_NO_COPROCESSOR);
+    case EV_WATCH:
+        watch_link();
         break;
     default:
         break;
@@ -590,6 +861,10 @@ esp_err_t wifi_service_init(void)
     s_retry_timer = make_timer(on_timer, EV_RETRY, "wifi_retry");
     s_dhcp_timer = make_timer(on_timer, EV_DHCP_TIMEOUT, "wifi_dhcp");
     s_rssi_timer = make_timer(on_timer, EV_RSSI, "wifi_rssi");
+    s_watch_timer = make_timer(on_timer, EV_WATCH, "wifi_watch");
+    s_recover_timer = make_timer(on_timer, EV_RECOVER, "wifi_recover");
+    s_stuck_timer = make_timer(on_stuck, EV_RECOVER, "wifi_stuck");
+    s_scan_timer = make_timer(on_timer, EV_SCAN_TIMEOUT, "wifi_scan");
 
     link_wifi_t stored;
     s_wanted = link_store_wifi(&stored);
@@ -601,7 +876,7 @@ esp_err_t wifi_service_init(void)
     }
     wipe(&stored, sizeof(stored));
     /* Internal stack (the default for xTaskCreate): hosted and flash calls must not run on PSRAM stacks. */
-    if (xTaskCreatePinnedToCore(wifi_task, "tessera_wifi", 4096, NULL, 2, NULL, 1) != pdPASS) {
+    if (xTaskCreatePinnedToCore(wifi_task, "tessera_wifi", 5120, NULL, 2, NULL, 1) != pdPASS) {
         ESP_LOGW(TAG, "Wi-Fi task not started");
         return ESP_ERR_NO_MEM;
     }
@@ -617,7 +892,6 @@ esp_err_t wifi_service_set(const link_wifi_t *wifi)
         return result;
     }
     s_wanted = true;
-    s_parked = false; /* a new AD_WIFI_SET gives the C5 another chance (also after a crash) */
     set_ssid(wifi->ssid);
     set_state(WIFI_SVC_CONNECTING, WIFI_REASON_NONE);
     post(EV_SET, 0, 0);
@@ -642,6 +916,31 @@ esp_err_t wifi_service_clear(void)
     set_state(WIFI_SVC_OFF, WIFI_REASON_NONE);
     post(EV_CLEAR, 0, 0);
     return ESP_OK;
+}
+
+esp_err_t wifi_service_scan(void)
+{
+    if (!s_queue) return ESP_ERR_INVALID_STATE;
+    portENTER_CRITICAL(&s_lock);
+    const bool running = s_scan == WIFI_SCAN_RUNNING;
+    s_scan = WIFI_SCAN_RUNNING;
+    if (!running) s_network_count = 0;
+    portEXIT_CRITICAL(&s_lock);
+    if (running || post(EV_SCAN, 0, 0)) return ESP_OK;
+    portENTER_CRITICAL(&s_lock);
+    s_scan = WIFI_SCAN_FAILED;
+    portEXIT_CRITICAL(&s_lock);
+    return ESP_FAIL;
+}
+
+wifi_svc_scan_t wifi_service_networks(wifi_svc_network_t out[WIFI_SVC_NETWORKS_MAX], int *count)
+{
+    portENTER_CRITICAL(&s_lock);
+    const wifi_svc_scan_t state = s_scan;
+    *count = state == WIFI_SCAN_DONE ? s_network_count : 0;
+    memcpy(out, s_networks, (size_t)*count * sizeof(*out));
+    portEXIT_CRITICAL(&s_lock);
+    return state;
 }
 
 void wifi_service_set_busy(bool busy) { post(busy ? EV_BUSY : EV_IDLE, 0, 0); }

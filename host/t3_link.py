@@ -10,13 +10,12 @@ threads. This module is the only place that talks to it. It turns what T3 says i
 
 The panel answers with {"type":"t3","do":"open|close|answer|reply|stop","id":handle,...}. Handles are short and
 stable (T3's ids are too long for the panel), and the panel never sees a request id: an answer names the thread and
-the option picked, and the bridge looks the question up again, so a stale tap can't answer a newer question.
+the option picked plus a short key for the displayed request. The bridge checks it against the live request.
 
 The MCP endpoint takes OAuth tokens only (authorization code with PKCE; `t3 auth session issue` tokens are refused),
 so signing in is a one-time approval in T3 Code: see `begin_login` and `finish_login`.
 
-Everything here is plain standard library, so the same file runs inside the PC host now and standalone on the
-home server later (when the panel talks over Wi-Fi).
+The optional prompt feed uses the app WebSocket and a separate app session. MCP tokens cannot access /ws.
 """
 from __future__ import annotations
 
@@ -321,6 +320,16 @@ def snooze_until(choice: str, now: float) -> str | None:
     return datetime.fromtimestamp(end, timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
 
 
+def tap_key(value) -> str:
+    # Six bytes fit even with three sets of four picks in the panel's 96-byte outgoing line.
+    identity = json.dumps(value, sort_keys=True).encode()
+    return base64.urlsafe_b64encode(hashlib.sha256(identity).digest()[:6]).decode()
+
+
+def request_key(request: dict) -> str:
+    return tap_key([request['requestId'], request['questions']])
+
+
 def detail_payload(thread: dict, projects: dict, request: dict | None, suggestion: str = '') -> str:
     """AD_T3_DETAIL: the opened thread, its waiting question(s) and T3's suggested next message, if it has one."""
     payload = {'id': handle(thread['threadId']), 'n': _clip(thread.get('title') or 'Untitled', 60),
@@ -333,6 +342,9 @@ def detail_payload(thread: dict, projects: dict, request: dict | None, suggestio
                           **({'m': 1} if question.get('multiSelect') else {})})
     if questions:
         payload['q'] = questions
+        payload['k'] = request_key(request)
+    elif payload['r']:
+        payload['k'] = tap_key(suggestion)
     line = _line(payload)
     # Non-ASCII text escapes to six bytes a character (twelve for an emoji): shorten step by step rather than send
     # a line the panel refuses, which would leave the opened thread on "Loading" for good.
@@ -400,13 +412,63 @@ def answers_for(request: dict, picks: list) -> dict:
 
 # --- the link: polling T3 and acting for the panel -----------------------------------------------------------------
 
+class PromptFeed:
+    """One Effect RPC stream for the open thread. The app session is scoped to its configured server."""
+
+    def __init__(self, server: str, token: str):
+        self.url = 'ws' + server[4:] + '/ws?orchestrationProtocol=2'
+        self.token = token
+        self.thread_id = ''
+        self.stop = threading.Event()
+        self.latest = {}
+
+    def watch(self, tid: str) -> str:
+        if tid != self.thread_id:
+            self.stop.set()
+            # Each worker owns a distinct mailbox. A late frame cannot update a reopened thread.
+            self.thread_id, self.stop, self.latest = tid, threading.Event(), {}
+            if tid:
+                threading.Thread(target=self._listen, args=(tid, self.stop, self.latest),
+                                 name='t3-suggestions', daemon=True).start()
+        return self.latest.get('text', '')
+
+    def _listen(self, tid, stop, latest):
+        from websockets.exceptions import WebSocketException
+        from websockets.sync.client import connect
+
+        request = {'_tag': 'Request', 'id': '1', 'tag': 'orchestration.subscribePromptSuggestion',
+                   'payload': {'threadId': tid}, 'headers': []}
+        while not stop.is_set():
+            try:
+                with connect(self.url, additional_headers={'Authorization': 'Bearer ' + self.token},
+                             open_timeout=5, close_timeout=1, max_size=MAX_REPLY, proxy=None) as ws:
+                    ws.send(_line(request))
+                    while not stop.is_set():
+                        try:
+                            frame = json.loads(ws.recv(timeout=0.5))
+                        except TimeoutError:
+                            continue
+                        if not isinstance(frame, dict) or frame.get('_tag') == 'Exit':
+                            break
+                        if frame.get('_tag') != 'Chunk' or frame.get('requestId') != '1':
+                            continue  # includes the server heartbeat
+                        for item in frame.get('values', []):
+                            text = item.get('text') if isinstance(item, dict) else None
+                            latest['text'] = text if isinstance(text, str) else ''
+                        ws.send(_line({'_tag': 'Ack', 'requestId': '1'}))
+            except (OSError, ValueError, TypeError, WebSocketException):
+                pass  # optional feed: a dropped socket must not interrupt MCP polling
+            latest.clear()
+            stop.wait(10)
+
+
 class T3Link:
     """Keeps the T3 screen current. `send(command, payload)` writes a panel line; it is called from tick() only.
 
     tick() is cheap when nothing changed: one thread-list call every LIST_EVERY seconds, one pending-question check
     per working thread every WAITING_EVERY seconds, and one message read per shown thread that changed."""
 
-    def __init__(self, client: McpClient, send, clock=time.time):
+    def __init__(self, client: McpClient, send, clock=time.time, feed=None):
         self.client, self.send, self.clock = client, send, clock
         self.projects: dict[str, str] = {}
         self.threads: dict[str, dict] = {}         # thread id -> last list entry
@@ -418,7 +480,7 @@ class T3Link:
         self.shown: list[dict] = []
         self.opened = ''                             # the thread the panel has open
         self.opened_key = None
-        self.suggestions: dict[str, str] = {}       # thread id -> T3's suggested next message (T3 app link)
+        self.feed = feed
         self.offered = ''                            # the suggestion the opened thread's detail showed
         self.last_line = ''
         self.listed_at = 0.0
@@ -457,6 +519,7 @@ class T3Link:
             self._poll(now)
             self.problem = ''
         except T3Error as error:
+            self.opened_key, self.offered = None, ''
             if str(error) != self.problem:
                 self.problem = str(error)
                 self.send('AD_T3', _line({'t3': [], 'e': _clip(error, 80), **({'auth': 1} if isinstance(error, T3AuthError) else {})}))
@@ -474,15 +537,15 @@ class T3Link:
             if thread.get('status') not in WORKING or thread.get('parentThreadId'):
                 self.waiting.discard(tid)
             elif now - self.checked.get(tid, 0) >= WAITING_EVERY:
-                self.checked[tid] = now
                 (self.waiting.add if self._pending(tid) else self.waiting.discard)(tid)
+                self.checked[tid] = now
         self.shown = pick_threads(threads, self.waiting, now)
         for thread in self.shown:
             tid = thread['threadId']
-            if self.read_at.get(tid) != thread.get('updatedAt'):
-                self.read_at[tid] = thread.get('updatedAt')
+            if tid not in self.read_at or self.read_at[tid] != thread.get('updatedAt'):
                 data = self.client.call('t3_thread_read', {'threadId': tid, 'limit': 4, 'maxCharsPerItem': 400})
                 self.activity[tid] = first_line(latest_text(data.get('items', [])))
+                self.read_at[tid] = thread.get('updatedAt')
         line = lanes_payload(self.shown, self.projects, self.activity)
         if line != self.last_line:
             self.last_line = line
@@ -504,27 +567,35 @@ class T3Link:
     def _send_detail(self, force: bool) -> None:
         thread = self._thread(handle(self.opened))
         if not thread:
-            self.opened = ''
+            self.close()
             return
-        suggestion = self.suggestions.get(thread['threadId'], '') if thread['_state'] not in ('working', 'waiting') else ''
+        suggestion = self.feed.watch(self.opened) if self.feed else ''
+        if thread['_state'] in ('working', 'waiting'):
+            suggestion = ''
         key = (thread.get('updatedAt'), thread['_state'], suggestion)
         if not force and key == self.opened_key:
             return
-        self.opened_key = key
         tid = thread['threadId']
+        self.opened_key, self.offered = None, ''
         request = self._request(tid) if thread['_state'] == 'waiting' else None
+        data = self.client.call('t3_thread_read', {'threadId': tid, 'limit': 6, 'maxCharsPerItem': TEXT_MAX})
         self.offered = suggestion
         self.send('AD_T3_DETAIL', detail_payload(thread, self.projects, request, suggestion))
-        data = self.client.call('t3_thread_read', {'threadId': tid, 'limit': 6, 'maxCharsPerItem': TEXT_MAX})
         for line in text_payloads(tid, latest_text(data.get('items', []))):
             self.send('AD_T3_TEXT', line)
+        self.opened_key = key
+
+    def close(self):
+        self.opened, self.opened_key, self.offered = '', None, ''
+        if self.feed:
+            self.feed.watch('')
 
     def act(self, message: dict) -> str:
         """Carry out one tap from the panel. Returns '' or a short reason it could not be done, for a notice."""
         what, tag = message.get('do'), str(message.get('id', ''))
         try:
             if what == 'close':
-                self.opened, self.opened_key = '', None
+                self.close()
                 return ''
             thread = self._thread(tag)
             if not thread and tag:
@@ -543,6 +614,9 @@ class T3Link:
                 request = self._request(tid)
                 if not request:
                     return 'The question was already answered'
+                if tid != self.opened or message.get('k') != request_key(request):
+                    self.opened_key = None  # refresh even if the thread timestamp hasn't changed
+                    return 'The question changed. Please check it again'
                 picks = message.get('a') if isinstance(message.get('a'), list) else []
                 self.client.call('t3_pending_request', {'action': 'respond', 'threadId': tid,
                                                         'requestId': request['requestId'],
@@ -551,10 +625,15 @@ class T3Link:
                 self.checked[tid] = 0
             elif what == 'reply':
                 # 'r': 0 is the suggestion the panel was shown (the full text, not the panel's shortened button)
-                text = self.offered.strip() if message.get('r') == 0 and tid == self.opened else str(message.get('t', '')).strip()
+                text = str(message.get('t', '')).strip()
+                if message.get('r') == 0 and tid == self.opened and self.offered:
+                    if message.get('k') != tap_key(self.offered) or self.feed.watch(tid) != self.offered:
+                        return 'The suggestion changed. Please check it again'
+                    text = self.offered.strip()
                 if not text:
                     return 'Nothing to send'
                 self.client.call('t3_thread_send', {'threadId': tid, 'message': text[:4000], 'mode': 'auto'})
+                self.offered = ''
             elif what == 'settle':
                 self.client.call('t3_thread_organize', {'threadId': tid, 'action': 'settle'})
             elif what == 'snooze':

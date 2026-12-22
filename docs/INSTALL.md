@@ -79,10 +79,11 @@ environment variable `TESSERA_PORT` (for example `COM7`) does the same and wins 
 | `Tessera.cmd --setup` | Install the dependencies and the Desktop shortcut |
 | `Tessera.cmd --diagnostics` | Write a support bundle: versions, counts and a cleaned log tail, no key contents |
 | `Tessera.cmd --sensors` and `--sensors-off` | Start or stop the optional sensor source at sign-in (see [Using Tessera](USING.md#live-gauges-and-sensors)) |
+| `Tessera.cmd --wifi-firewall` and `--wifi-firewall-off` | Only when Windows blocks outgoing connections: allow, or stop allowing, this PC to reach the panel over Wi-Fi (TCP port 5747, private networks) |
 | `Tessera.cmd --no-browser` | Start without opening a browser window and print the editor address |
 | `Tessera.cmd --uninstall` | See [Uninstall](#uninstall) |
 
-On Linux, `./Tessera.sh` takes the same options, apart from `--sensors` and `--sensors-off`. [Tessera on Linux](LINUX.md) has the rest.
+On Linux, `./Tessera.sh` takes the same options, apart from the `--sensors` and `--wifi-firewall` ones. [Tessera on Linux](LINUX.md) has the rest.
 
 ## Flash the panel
 

@@ -22,11 +22,38 @@ the first time. A second paired device, the Zima server, runs the T3 bridge so t
   so a broken C5 can't stop the panel.
 - Power save: none while a device is connected (modem sleep adds up to ~100 ms to a key press), maximum modem sleep
   while nobody is connected.
-- Band: whatever the router offers. The router is in the same room, so 5 GHz is expected.
+- Band: 5 GHz first. The C5 looks at every channel of both bands and takes the strongest access point with the stored
+  name, where a 5 GHz one wins unless it is more than 15 dB weaker (`threshold.rssi_5g_adjustment`, which ESP-Hosted
+  passes on to the C5). A router with 2.4 GHz only still works. `AD_WIFI_STATUS` reports the channel, and the editor
+  shows the band. Whether the C5's factory firmware (2.12.9) honours the setting is checked on the board. An older one
+  would ignore it and go by signal alone.
 - Cores: LVGL's task runs on core 0 with one drawing thread per core. The USB console sits above LVGL on core 0
   (key presses go out at once). The Wi-Fi link task and lwIP's TCP/IP task run on **core 1**, at the console's
   priority, so network work never waits behind a frame, and a long upload can't stall the UI task. The board's speed
   test (FQ_BENCH) checks this.
+
+- Memory (internal RAM is the scarce kind; about 44 KB were free on the board before Wi-Fi started):
+  - A received packet is copied out of its SDIO buffer at once (`LWIP_L2_TO_L3_COPY`), so unread data waits in PSRAM.
+  - The TCP receive window is 17,280 bytes: one whole 16 KB upload piece. The host waits for the answer to each piece,
+    so a larger window would never fill. The send buffer stays at 5,760 bytes: the panel sends short lines.
+  - ESP-Hosted's packet pool (`SDIO_USE_MEMPOOL`) stays off. It takes 47 KB of internal RAM in one piece, and the
+    driver aborts, which restarts the panel, when it cannot get it.
+
+## When the Wi-Fi chip hangs
+
+A C5 can stop passing data while everything still says "connected". `link/link_watchdog.c` decides, `wifi_service.c` acts:
+
+1. Nothing from any paired device for **30 seconds**: the panel asks the router for its address (ARP, up to 3 s). A
+   laptop that sleeps looks exactly like a dead link, and the router's answer tells them apart. With an answer nothing
+   happens, and the panel asks again after another 30 quiet seconds.
+2. No answer, a failed SDIO link or a chip that does not reply to a command: the hosted stack is taken down, the C5 is
+   reset through GPIO54, and Wi-Fi starts again.
+3. **Three resets within 10 minutes** without a working link in between: the panel restarts. It does not while a computer
+   uses it over USB, nor when Wi-Fi never worked since it started (a restart would not help a broken chip). Then it
+   leaves Wi-Fi alone for 10 minutes and tries again.
+
+USB, the keys and the screen keep working during 1 and 2: all of it runs on the Wi-Fi task. A driver call that hangs for
+a minute counts as step 3.
 
 ## Pairing (once per device, over USB)
 
@@ -37,6 +64,9 @@ The laptop's editor does this in **Panel → Wi-Fi and devices**:
    system's secret store, like the T3 token), and sends `AD_LINK_PAIR {"id":"<16 hex>","name":"Laptop","role":"pc","key":"<64 hex>"}`.
 3. The panel stores both in NVS. From then on the cable can go.
 
+*Find networks* asks the panel what it can see (`AD_WIFI_SCAN`, then `AD_WIFI_NETWORKS` until its state is `done` or
+`failed`): at most 20 names, strongest first. When no network is stored yet, this starts the C5 and stops it again.
+
 The Zima server is paired from the laptop: *Add device → Zima server* makes a second id and key, sends them to the
 panel the same way (over USB or over the laptop's encrypted link), and shows a one-time setup string to paste into the
 server container's settings. The key never travels in clear text over the network.
@@ -45,7 +75,9 @@ server container's settings. The key never travels in clear text over the networ
 |---|---|---|
 | `AD_WIFI_SET {"ssid","password"}` | `AD_WIFI_SET OK` / `INVALID` / `STORAGE` | USB, or a `pc` device |
 | `AD_WIFI_CLEAR` | `AD_WIFI_CLEAR OK` | USB, or a `pc` device |
-| `AD_WIFI_STATUS` | `{"type":"wifi","state","reason","ssid","ip","rssi","cp"}` | anyone |
+| `AD_WIFI_STATUS` | `{"type":"wifi","state","reason","ssid","ip","rssi","channel","cp"}` | anyone |
+| `AD_WIFI_SCAN` | `AD_WIFI_SCAN OK` / `FAILED`, at once. Looking takes about 5 s | USB, or a `pc` device |
+| `AD_WIFI_NETWORKS` | `{"type":"wifi_networks","state","networks":[{"ssid","rssi","locked","ghz5"}]}` | USB, or a `pc` device |
 | `AD_LINK_PAIR {"id","name","role","key"}` | `AD_LINK_PAIR OK` / `FULL` / `INVALID` / `STORAGE` | USB, or a `pc` device |
 | `AD_LINK_FORGET <id>` | `AD_LINK_FORGET OK` / `UNKNOWN` | USB, or a `pc` device |
 | `AD_LINK_LIST` | `{"type":"devices","devices":[{"id","name","role","online"}]}` | anyone |
@@ -105,6 +137,15 @@ The console reads lines from USB and from every Wi-Fi session. It switches sourc
 - The device id and key live in `link.local.json` next to `profiles.json`. The key is sealed and never goes into
   `profiles.json`, so exporting a profile can't leak it.
 
+- **Firmware updates** (*Panel → Panel firmware and updates…*) take the USB cable when it is in and the Wi-Fi link
+  otherwise. They start only on a click. The host stops, the editor sends the image over its own encrypted session
+  into the idle slot, waits up to 90 s for the panel to come back on the network, and checks which version runs. Its
+  first answer makes the panel keep the new firmware. A firmware that crashes before that goes back by itself, as over USB.
+  A full install needs the cable.
+- **Windows Firewall:** the panel listens and the laptop connects, so nothing has to be opened on a normal PC. On one that
+  blocks outgoing connections, `Tessera.cmd --wifi-firewall` allows TCP 5747 to the local network, on private networks only
+  (`tools/allow_wifi_link.ps1`; `-Show` prints the rule, `--wifi-firewall-off` removes it).
+
 ## Presence
 
 | Event | Panel |
@@ -140,7 +181,8 @@ at run time. None of it is ever in the image. How to set it up: [docker/t3-bridg
   RFC 8439's ChaCha20-Poly1305 test vector. Plus pairing storage, routing rules and the 6-second timeout.
 - **Virtual panel:** the real firmware with a stand-in Wi-Fi that's "connected" once credentials are set, listening
   on a local port. The host connects over TCP exactly as it would to the board: pairing over the pty (USB), then
-  Wi-Fi only, reconnect, USB↔Wi-Fi switch, wrong key, role limits.
+  Wi-Fi only, reconnect, USB↔Wi-Fi switch, wrong key, role limits, looking for networks, the link watchdog
+  and a firmware update from the editor. The C5 driver calls themselves (`wifi_service.c`) only run on the board.
 - **CI:** runs all of this on Linux, and the host side on Windows, with no board.
 
 ## To check on the board
@@ -150,3 +192,7 @@ at run time. None of it is ever in the image. How to set it up: [docker/t3-bridg
 3. No dropped frames during an upload over Wi-Fi.
 4. Windows firewall and mDNS on the laptop.
 5. A 24-hour soak, then SDIO at 40 MHz.
+6. The band it joins with one name on both bands, and *Find networks* before and after pairing.
+7. The watchdog: hold the C5 in reset (GPIO54 low) while connected. It must come back by itself, with the keys working over
+   USB meanwhile. Also free internal RAM (`heap`) while connected and during an update.
+8. A firmware update from the editor over Wi-Fi, on the real radio.

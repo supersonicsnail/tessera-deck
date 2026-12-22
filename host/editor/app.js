@@ -212,7 +212,7 @@ function actionRow(first,toActions,row) {
 }
 /* The same corner marks as the panel: a ring for a long press, two dots for a double press (150 px key, positions in %). */
 function gestureMarks(base) {
-  const marks=[];let right=150-11;
+  const marks=[];let right=150-11-(isPinned(base)?16:0);  // leave room for the pin diamond
   const add=(size,ring)=>{marks.push(element('span',{class:'gesture-mark'+(ring?' ring':''),'aria-hidden':'true',style:`width:${size/1.5}%;height:${size/1.5}%;left:${(right-size)/1.5}%;top:${10/1.5}%`}));right-=size+6;};
   if(base?.double_actions?.length){add(7);add(7);}
   if(base?.hold_actions?.length)add(13,true);
