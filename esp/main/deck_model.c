@@ -386,7 +386,7 @@ int deck_grid_convert(deck_button_t *buttons, int count, deck_grid_t from, deck_
     }
     /* Static, not on the stack (32 keys are about 5 KB): the callers never overlap. The boot restore runs before the
      * USB console task starts, and AD_GRID runs on that task. */
-    static deck_button_t kept[DECK_MAX_BUTTONS];
+    EXT_RAM_BSS_ATTR static deck_button_t kept[DECK_MAX_BUTTONS];
     int kept_count = 0;
     for (int first = 1; first <= to.cols * to.rows; ++first)
         for (int i = 0; i < count; ++i)
@@ -936,7 +936,7 @@ static int s_t3_count;
 static char s_t3_problem[96];
 static bool s_t3_auth;
 static uint32_t s_t3_version = 1, s_t3_detail_version = 1, s_t3_text_version = 1;
-static deck_t3_detail_t s_t3_detail;
+EXT_RAM_BSS_ATTR static deck_t3_detail_t s_t3_detail;
 static bool s_t3_open;
 /* The opened thread's message: pieces i of n arrive in order (the host sends them in one go). The UI task reads
  * s_t3_text_done; the console task only writes s_t3_text before it sets s_t3_text_done again. */
