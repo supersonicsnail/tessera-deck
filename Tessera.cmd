@@ -29,6 +29,8 @@ if "%~1"=="--terminal" goto terminal
 if "%~1"=="--tray" goto tray
 if "%~1"=="--sensors" goto sensors
 if "%~1"=="--sensors-off" goto sensorsoff
+if "%~1"=="--wifi-firewall" goto wififirewall
+if "%~1"=="--wifi-firewall-off" goto wififirewalloff
 if "%~1"=="--check" goto console
 if "%~1"=="--no-browser" goto console
 start "" /b "host\.venv\Scripts\pythonw.exe" "host\tessera_app.py" %*
@@ -43,6 +45,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "tools\enable_sensors.ps
 exit /b 0
 :sensorsoff
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "tools\enable_sensors.ps1" -Remove
+exit /b 0
+:wififirewall
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "tools\allow_wifi_link.ps1"
+exit /b 0
+:wififirewalloff
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "tools\allow_wifi_link.ps1" -Remove
 exit /b 0
 :tray
 start "" /b "host\.venv\Scripts\pythonw.exe" "host\tessera_tray.py"

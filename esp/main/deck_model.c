@@ -386,7 +386,7 @@ int deck_grid_convert(deck_button_t *buttons, int count, deck_grid_t from, deck_
     }
     /* Static, not on the stack (32 keys are about 5 KB): the callers never overlap. The boot restore runs before the
      * USB console task starts, and AD_GRID runs on that task. */
-    static deck_button_t kept[DECK_MAX_BUTTONS];
+    EXT_RAM_BSS_ATTR static deck_button_t kept[DECK_MAX_BUTTONS];
     int kept_count = 0;
     for (int first = 1; first <= to.cols * to.rows; ++first)
         for (int i = 0; i < count; ++i)
@@ -936,7 +936,7 @@ static int s_t3_count;
 static char s_t3_problem[96];
 static bool s_t3_auth;
 static uint32_t s_t3_version = 1, s_t3_detail_version = 1, s_t3_text_version = 1;
-static deck_t3_detail_t s_t3_detail;
+EXT_RAM_BSS_ATTR static deck_t3_detail_t s_t3_detail;
 static bool s_t3_open;
 /* The opened thread's message: pieces i of n arrive in order (the host sends them in one go). The UI task reads
  * s_t3_text_done; the console task only writes s_t3_text before it sets s_t3_text_done again. */
@@ -1044,6 +1044,9 @@ bool deck_model_t3_detail_from_json(const char *json_text)
     copy_text(parsed->name, sizeof(parsed->name), text_of(json, "n"));
     copy_text(parsed->project, sizeof(parsed->project), text_of(json, "p"));
     parsed->state = t3_state_of(text_of(json, "s"));
+    const char *key = text_of(json, "k");
+    if (key && strlen(key) == 8 && strspn(key, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") == 8)
+        copy_text(parsed->request_key, sizeof(parsed->request_key), key);
     const cJSON *questions = cJSON_GetObjectItemCaseSensitive(json, "q");
     if (questions && (!cJSON_IsArray(questions) || cJSON_GetArraySize(questions) > DECK_T3_QUESTIONS_MAX)) valid = false;
     for (const cJSON *item = questions ? questions->child : NULL; valid && item; item = item->next) {

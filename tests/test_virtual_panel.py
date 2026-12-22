@@ -424,39 +424,43 @@ class PagesAhead(PanelCase):
         self.link.layout(keys('Gamma'), page='three', step=1, of='two')
         self.panel.sleep(900)
         self.link.heartbeat()
-        self.panel.swipe(980, 690, 350, 690)
-        self.panel.sleep(400)
-        self.assertIn('Key 0', self.labels())
-        before = self.panel.screenshot().crop(bottom).tobytes()
-        self.panel.touch((910, 400))
-        for x in range(890, 599, -20):
-            self.panel.sleep(16)
-            self.panel.touch((x, 400))
-        self.panel.sleep(180)
-        self.assertEqual(before, self.panel.screenshot().crop(bottom).tobytes())
-        self.panel.touch()
-        self.panel.sleep(500)
+        with self.panel.frame_steps():
+            self.panel.swipe(980, 690, 350, 690)
+            self.panel.sleep(400)
+            self.assertIn('Key 0', self.labels())
+            before = self.panel.screenshot().crop(bottom).tobytes()
+            self.panel.touch((910, 400))
+            self.panel.sleep(50)  # sample the initial press before measuring the drag distance
+            for x in range(890, 599, -20):
+                self.panel.sleep(16)
+                self.panel.touch((x, 400))
+            self.panel.sleep(180)
+            self.assertEqual(before, self.panel.screenshot().crop(bottom).tobytes())
+            self.panel.touch()
+            self.panel.sleep(500)
         self.assertIn('Gamma', self.labels())
 
     def test_a_swipe_frame_put_together_from_the_pictures_is_the_one_lvgl_draws(self):
         on_keys = (132, 76, 1252, 782)
         copies = self.panel.state()['counters'].get('dma2d_picture_copies', 0)
-        self.panel.touch((900, 400))
-        for x in range(880, 599, -20):  # held a third of the way: both pages and the gap between them show
-            self.panel.sleep(16)
-            self.panel.touch((x, 400))
-        self.panel.sleep(300)
-        glided = self.panel.screenshot().crop(on_keys).tobytes()
-        self.assertGreater(self.panel.state()['counters'].get('dma2d_picture_copies', 0), copies, 'the swipe was not put together from the pictures')
-        self.panel.ctl('glide', on=False)
-        self.panel.touch((620, 400))  # moved: drawn again, by LVGL this time
-        self.panel.sleep(100)
-        self.panel.touch((600, 400))
-        self.panel.sleep(300)
-        drawn = self.panel.screenshot().crop(on_keys).tobytes()
-        self.panel.ctl('glide', on=True)
-        self.panel.touch()
-        self.panel.sleep(500)
+        with self.panel.frame_steps():
+            self.panel.touch((900, 400))
+            self.panel.sleep(50)  # sample the initial press before measuring the drag distance
+            for x in range(880, 599, -20):  # held a third of the way: both pages and the gap between them show
+                self.panel.sleep(16)
+                self.panel.touch((x, 400))
+            self.panel.sleep(300)
+            glided = self.panel.screenshot().crop(on_keys).tobytes()
+            self.assertGreater(self.panel.state()['counters'].get('dma2d_picture_copies', 0), copies, 'the swipe was not put together from the pictures')
+            self.panel.ctl('glide', on=False)
+            self.panel.touch((620, 400))  # moved: drawn again, by LVGL this time
+            self.panel.sleep(100)
+            self.panel.touch((600, 400))
+            self.panel.sleep(300)
+            drawn = self.panel.screenshot().crop(on_keys).tobytes()
+            self.panel.ctl('glide', on=True)
+            self.panel.touch()
+            self.panel.sleep(500)
         self.assertEqual(glided, drawn, 'the frame put together from the pictures differs from the one LVGL draws')
         self.assertAlive()
 
@@ -584,6 +588,27 @@ class Persistence(PanelCase):
             self.panel.sleep(100)
         self.assertTrue(layout.exists(), 'the layout was never written to flash')
 
+    def test_native_images_survive_restart(self):
+        import struct
+        import zlib
+        for grid, size in [('6x3', 160), ('8x4', 104), ('7x4', 112)]:
+            self.assertEqual(self.link.request('AD_GRID ' + grid, 'AD_GRID '), 'AD_GRID OK ' + grid)
+            info = self.link.info()
+            self.assertEqual((info['imgSize'], info['imgBpp'], info['imgCache']), (size, 3, 16 << 20))
+        name = 'im:0123456789ab'
+        lookup = 'AD_IMG_HAS ' + name
+        self.assertEqual(self.link.request(lookup, 'AD_IMG_HAS '), 'AD_IMG_HAS MISS')
+        runs = b''.join(bytes((min(255, 112*112-i), 0, 0, 255, 128)) for i in range(0, 112*112, 255))
+        blob = b'ADI1' + bytes((112, 112, 1)) + struct.pack('<HI', 100, len(runs)) + runs
+        self.link.send(f'AD_IMG_BEGIN {name} {len(blob)} {zlib.crc32(blob)}')
+        self.link.send('AD_IMG_DATA 0 ' + blob.hex())
+        self.assertEqual(self.link.request('AD_IMG_END', 'AD_IMG_END '), 'AD_IMG_END OK ' + name)
+        self.push_and_wait_saved([dict(self.BUTTONS[0], icon=name)])
+        self.panel.restart()
+        self.panel.wait_booted()
+        (self.panel.dir / 'images' / name).unlink()
+        self.assertEqual(self.link.request(lookup, 'AD_IMG_HAS '), 'AD_IMG_HAS OK')
+
     def test_a_layout_survives_a_restart(self):
         self.push_and_wait_saved(self.BUTTONS)
         self.panel.restart()
@@ -620,6 +645,21 @@ class Persistence(PanelCase):
 
 @needs_panel
 class Restarts(PanelCase):
+    def test_a_hung_console_triggers_the_watchdog_and_recovers(self):
+        import panel_serial
+        before = self.link.info()
+        self.panel.fault('hang:ad_usb_console')
+        deadline = time.monotonic() + 15
+        while len(self.panel.boots) == 1 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(len(self.panel.boots), 2)
+        self.panel.wait_booted()
+        after = self.link.info()
+        self.assertEqual(after['reset'], 'task_wdt')
+        self.assertEqual(self.panel.trace('task_wdt')[0]['task'], 'ad_usb_console')
+        _, notice = panel_serial.restart_report(before['bootId'], after)
+        self.assertIn('watchdog', notice)
+
     def test_a_crash_is_reported_to_the_host(self):
         import panel_serial
         before = self.link.info()
@@ -733,7 +773,7 @@ T3_LANES = json.dumps({'t3': [
     {'id': '0000000a', 'n': 'Pick the scroll approach', 'p': 'tessera-deck', 's': 'w', 'x': '', 'at': '11:05'},
     {'id': '0000000b', 'n': 'Port the touch driver', 'p': 'tessera-deck', 's': 'r', 'x': 'Running tests', 'at': '11:02'},
     {'id': '0000000c', 'n': 'Nightly build', 'p': 'tessera-deck', 's': 'f', 'x': 'dram0 overflowed', 'at': '08:15'}]})
-T3_QUESTION = json.dumps({'id': '0000000a', 'n': 'Pick the scroll approach', 'p': 'tessera-deck', 's': 'w',
+T3_QUESTION = json.dumps({'id': '0000000a', 'n': 'Pick the scroll approach', 'p': 'tessera-deck', 'k': 'abc123_-', 's': 'w',
                           'q': [{'h': 'Scrolling', 't': 'How should long messages scroll?', 'o': ['Snapshot', 'Label']},
                                 {'h': 'Fonts', 't': 'Which sizes?', 'o': ['24', '30', '34'], 'm': 1}],
                           'r': ['Now open a pull request']})
@@ -756,21 +796,24 @@ class QuickSettings(PanelCase):
 
     def test_drawer_uses_the_cached_page_only_when_keys_are_unchanged(self):
         self.link.heartbeat()
-        self.panel.sleep(500)
-        area = (132, 76, 1252, 782)
-        keys_before = self.panel.screenshot().crop(area).tobytes()
+        with self.panel.frame_steps():
+            self.panel.sleep(500)
+            area = (132, 76, 1252, 782)
+            keys_before = self.panel.screenshot().crop(area).tobytes()
         self.open_drawer()
-        self.panel.sleep(450)
-        copies = self.panel.state()['counters'].get('dma2d_picture_copies', 0)
-        self.panel.tap_text('Close')
-        self.panel.sleep(300)
+        with self.panel.frame_steps():
+            self.panel.sleep(450)
+            copies = self.panel.state()['counters'].get('dma2d_picture_copies', 0)
+            self.panel.tap_text('Close')
+            self.panel.sleep(300)
         self.assertGreater(self.panel.state()['counters'].get('dma2d_picture_copies', 0), copies)
         self.assertEqual(keys_before, self.panel.screenshot().crop(area).tobytes())
         self.open_drawer()
         self.link.layout(keys('Changed'))
-        self.panel.sleep(450)
-        self.panel.tap_text('Close')
-        self.panel.sleep(300)
+        with self.panel.frame_steps():
+            self.panel.sleep(450)
+            self.panel.tap_text('Close')
+            self.panel.sleep(300)
         self.assertIn('Changed', self.panel.texts())
         self.assertNotEqual(keys_before, self.panel.screenshot().crop(area).tobytes())
 
@@ -861,7 +904,7 @@ class T3Screen(PanelCase):
             self.panel.sleep(150)
         self.link.heartbeat()
         self.panel.tap_text('Send answer')
-        self.assertEqual(self.link.json('t3'), {'type': 't3', 'do': 'answer', 'id': '0000000a', 'a': [1, [0, 2]]})
+        self.assertEqual(self.link.json('t3'), {'type': 't3', 'do': 'answer', 'id': '0000000a', 'k': 'abc123_-', 'a': [1, [0, 2]]})
         self.panel.sleep(150)
         self.assertIsNotNone(self.panel.find('Sent') or self.panel.find('Your answers'))
         back = next(item['box'] for item in self.panel.ui_tree()
@@ -886,7 +929,7 @@ class T3Screen(PanelCase):
         self.assertIsNotNone(self.panel.find('Now open a pull request'))
         self.link.heartbeat()
         self.panel.tap_text('Send')
-        self.assertEqual(self.link.json('t3'), {'type': 't3', 'do': 'reply', 'id': '0000000b', 'r': 0})
+        self.assertEqual(self.link.json('t3'), {'type': 't3', 'do': 'reply', 'id': '0000000b', 'k': 'abc123_-', 'r': 0})
         self.link.request('AD_T3_DETAIL ' + json.dumps(dict(detail, n='Port the touch driver (2)')), 'AD_T3_DETAIL ')
         self.panel.sleep(200)  # the same state and no questions: the column keeps saying it was sent
         self.assertIsNotNone(self.panel.find('Sent'))
@@ -920,15 +963,21 @@ class T3Screen(PanelCase):
 
     def test_the_message_scrolls_and_keeps_its_place_when_sent_again(self):
         self.open_question()
-        before = self.panel.screenshot()
-        self.panel.swipe(450, 650, 450, 250, ms=300)
-        self.panel.sleep(800)
-        scrolled = self.panel.screenshot()
+        # Compare the message viewport, excluding the clock and connection indicator.
+        message = (170, 130, 710, 680)
+        self.link.heartbeat()
+        with self.panel.frame_steps():
+            before = self.panel.screenshot().crop(message)
+            self.panel.swipe(450, 650, 450, 250, ms=300)
+            self.panel.sleep(800)
+            scrolled = self.panel.screenshot().crop(message)
         self.assertNotEqual(before.tobytes(), scrolled.tobytes(), 'the message did not move')
+        self.link.heartbeat()
         for line in t3_text_lines('0000000a', T3_LONG):  # the host sends the same words again on every poll
             self.link.request(line, 'AD_T3_TEXT ')
-        self.panel.sleep(300)
-        self.assertEqual(scrolled.tobytes(), self.panel.screenshot().tobytes(), 'the same words moved the message')
+        with self.panel.frame_steps():
+            self.panel.sleep(300)
+        self.assertEqual(scrolled.tobytes(), self.panel.screenshot().crop(message).tobytes(), 'the same words moved the message')
         self.assertAlive()
 
     def test_text_pieces_out_of_order_or_for_another_thread_are_refused(self):

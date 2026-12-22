@@ -34,6 +34,7 @@ static int s_current = HOST_LINK_USB;
 static uint32_t s_current_generation;
 static int s_next_slot = 1;   /* round robin between sessions at line starts */
 static int64_t s_usb_line_us; /* last whole line from USB */
+static int64_t s_heard_us;    /* last byte from any session */
 static int s_t3_slot = -1;    /* the source that last sent AD_T3 (-1: none yet) */
 static char *s_out;
 static size_t s_out_len;
@@ -203,7 +204,7 @@ bool host_link_session_deliver(int slot, const uint8_t *data, size_t len)
     session_t *session = &s_sessions[slot];
     xSemaphoreTake(s_lock, portMAX_DELAY);
     const uint32_t generation = session->generation;
-    session->heard_us = esp_timer_get_time();
+    session->heard_us = s_heard_us = esp_timer_get_time();
     xSemaphoreGive(s_lock);
     while (len) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -233,6 +234,22 @@ void host_link_session_close(int slot)
     session->send = NULL;
     if (s_t3_slot == slot) s_t3_slot = -1;
     xSemaphoreGive(s_lock);
+}
+
+int64_t host_link_last_heard(void)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    const int64_t heard = s_heard_us;
+    xSemaphoreGive(s_lock);
+    return heard;
+}
+
+bool host_link_usb_active(void)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    const bool active = s_usb_line_us && esp_timer_get_time() - s_usb_line_us < HOST_LINK_IDLE_US;
+    xSemaphoreGive(s_lock);
+    return active;
 }
 
 int64_t host_link_session_heard(int slot)

@@ -150,8 +150,11 @@ int64_t sim_now_us(void) { std::lock_guard<std::mutex> hold(clock_lock); return 
 
 void sim_sleep_us(int64_t us) {
     if (us <= 0) { std::this_thread::yield(); return; }
+    sim_sleep_until_us(sim_now_us() + us);
+}
+
+void sim_sleep_until_us(int64_t target) {
     std::unique_lock<std::mutex> hold(clock_lock);
-    const int64_t target = now_locked() + us;
     for (;;) {
         const int64_t now = now_locked();
         if (now >= target) return;
@@ -173,13 +176,12 @@ void sim_clock_set(double new_speed, int frozen_mode) {
 }
 
 void sim_clock_advance(int64_t us) {
-    {
+    sim_wdt_jump([us] {  // the test's doing, not a hung task
         std::lock_guard<std::mutex> hold(clock_lock);
         reanchor_locked();
         anchor_virtual += us;
         clock_moved.notify_all();
-    }
-    sim_wdt_forgive();  // a jump is the test's doing, not a hung task
+    });
 }
 
 void sim_clock_info(double *out_speed, bool *out_frozen, int64_t *out_wall_base) {
@@ -502,6 +504,10 @@ extern "C" esp_err_t esp_task_wdt_add(TaskHandle_t) {
     return ESP_OK;
 }
 extern "C" esp_err_t esp_task_wdt_reset(void) {
+    // Block only this task, leaving the watchdog free to observe the missed deadline.
+    if (sim_fault(("hang:" + current_name()).c_str())) {
+        for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
     std::lock_guard<std::mutex> hold(wdt_lock);
     auto found = wdt_last.find(current_name());
     if (found == wdt_last.end()) return ESP_ERR_NOT_FOUND;
@@ -509,8 +515,10 @@ extern "C" esp_err_t esp_task_wdt_reset(void) {
     return ESP_OK;
 }
 void sim_wdt_remove_current() { std::lock_guard<std::mutex> hold(wdt_lock); wdt_last.erase(current_name()); }
-void sim_wdt_forgive() {
+// Moves the clock and forgives every task in one step: between the two, the watchdog would see them all late.
+void sim_wdt_jump(const std::function<void()> &move) {
     std::lock_guard<std::mutex> hold(wdt_lock);
+    move();
     const int64_t now = sim_now_us();
     for (auto &entry : wdt_last) entry.second = now;
 }

@@ -43,6 +43,20 @@ try {
   check(true, 'the deck renders the 7 x 4 grid');
   check(await page.locator('#deck-grid .deck-key:not(.empty)').count() > 0, 'the default profile has keys on the deck');
 
+  // The default profile shares Home and keeps conflicting legacy keys on their own pages.
+  const home = page.locator('#deck-grid [data-slot="28"]');
+  const clock = page.locator('#deck-grid [data-slot="22"]');
+  // Chromium rounds border widths at the editor's responsive zoom levels.
+  const bottomBorder = tile => tile.evaluate(el => {
+    const style = getComputedStyle(el);
+    return parseFloat(style.borderBottomWidth) >= 3 && style.borderBottomColor;
+  });
+  check(await bottomBorder(home) === 'rgb(117, 185, 238)', 'shared Home has a blue bottom edge');
+  check(await bottomBorder(clock) === 'rgb(255, 183, 77)', 'conflicting Clock has an amber bottom edge');
+  const pin = await home.locator('.pin-badge').boundingBox();
+  const hold = await home.locator('.gesture-mark.ring').boundingBox();
+  check(pin && hold && hold.x + hold.width < pin.x, 'Home hold ring clears the pin badge');
+
   const focused = () => page.evaluate(() => document.activeElement?.id || document.activeElement?.textContent?.trim() || '');
   async function dialogRoundTrip(name, open, dialog, close, opener) {
     await open();
@@ -74,6 +88,7 @@ try {
   await page.locator('#wifi-state .warn').waitFor({timeout: 8000});
   check(/not running/i.test(await page.locator('#wifi-state').innerText()), 'Wi-Fi and devices: says the host is not running');
   check(await page.locator('#wifi-pair').isDisabled(), 'Wi-Fi and devices: no pairing without a connected panel');
+  check(await page.locator('#wifi-scan').isDisabled(), 'Wi-Fi and devices: no looking for networks without a connected panel');
   await page.click('#wifi-dialog summary');
   const wifiAxe = await new AxeBuilder({page}).include('#wifi-dialog').analyze();
   for (const v of wifiAxe.violations.filter(item => ['serious', 'critical'].includes(item.impact) && item.id !== 'color-contrast'))
@@ -82,6 +97,27 @@ try {
   await page.keyboard.press('Escape');
   await page.locator('#wifi-dialog:not([open])').waitFor({state: 'attached', timeout: 5000});
   check(true, 'Wi-Fi and devices: opens and closes');
+  // The network picker, with a stand-in for the host's two answers.
+  const reply = body => route => route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify(body)});
+  await page.route('**/command/wifi', reply({paired: true, connected: true, supported: true, scan: true, link: 'usb', name: 'Desk', devices: [],
+    panel: {state: 'off', ssid: '', ip: '', rssi: 0, channel: 0}}));
+  await page.route('**/command/wifi-scan', reply({networks: [{ssid: 'Home', rssi: -48, locked: true, ghz5: true},
+    {ssid: '<b>Guest</b>', rssi: -70, locked: false, ghz5: false}]}));
+  await page.click('#panel-menu-toggle'); await page.click('#wifi-open');
+  await page.click('#wifi-scan:enabled');
+  await page.locator('.wifi-network').first().waitFor({timeout: 5000});
+  check(await page.locator('.wifi-network').count() === 2 && await page.locator('.wifi-network b').count() === 0, 'network picker: lists names as plain text');
+  check(await page.getByRole('button', {name: 'Home, signal 4 of 4, 5 GHz'}).count() === 1, 'network picker: says the signal and the band');
+  const pickerAxe = await new AxeBuilder({page}).include('#wifi-dialog').analyze();
+  for (const v of pickerAxe.violations.filter(item => ['serious', 'critical'].includes(item.impact) && item.id !== 'color-contrast'))
+    check(false, `axe on the network picker ${v.impact} ${v.id}: ${v.help}`);
+  if (process.env.SMOKE_SHOTS) await page.locator('#wifi-dialog').screenshot({path: join(process.env.SMOKE_SHOTS, 'wifi-networks.png')});
+  await page.locator('.wifi-network').nth(1).click();
+  check(await page.inputValue('#wifi-ssid') === '<b>Guest</b>' && await page.locator('#wifi-networks').isHidden(), 'network picker: a click fills in the name');
+  check(await page.evaluate(() => document.activeElement.id) === 'wifi-password', 'network picker: the password is next');
+  await page.keyboard.press('Escape');
+  await page.locator('#wifi-dialog:not([open])').waitFor({state: 'attached', timeout: 5000});
+  await page.unroute('**/command/wifi'); await page.unroute('**/command/wifi-scan');
 
   // The T3 Code page against a stand-in T3 Code: the address, the approval in a browser tab, the pasted address, the
   // sign-in and sign-out. The threads need the host, which is not running here.

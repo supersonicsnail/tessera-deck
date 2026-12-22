@@ -85,7 +85,34 @@ static void print_wifi_status(void)
     cJSON_AddStringToObject(reply, "ssid", status.ssid);
     cJSON_AddStringToObject(reply, "ip", status.ip);
     cJSON_AddNumberToObject(reply, "rssi", status.rssi);
+    cJSON_AddNumberToObject(reply, "channel", status.channel);
     cJSON_AddStringToObject(reply, "cp", status.cp_version);
+    char *text = cJSON_PrintUnformatted(reply);
+    if (text) {
+        link_printf("%s\n", text);
+        cJSON_free(text);
+    }
+    cJSON_Delete(reply);
+}
+
+static void print_networks(void)
+{
+    static const char *const states[] = {"idle", "running", "done", "failed"};
+    wifi_svc_network_t networks[WIFI_SVC_NETWORKS_MAX];
+    int count = 0;
+    const wifi_svc_scan_t state = wifi_service_networks(networks, &count);
+    cJSON *reply = cJSON_CreateObject();
+    cJSON_AddStringToObject(reply, "type", "wifi_networks");
+    cJSON_AddStringToObject(reply, "state", states[state]);
+    cJSON *list = cJSON_AddArrayToObject(reply, "networks");
+    for (int i = 0; i < count; ++i) {
+        cJSON *item = cJSON_CreateObject();
+        cJSON_AddStringToObject(item, "ssid", networks[i].ssid);
+        cJSON_AddNumberToObject(item, "rssi", networks[i].rssi);
+        cJSON_AddBoolToObject(item, "locked", networks[i].locked);
+        cJSON_AddBoolToObject(item, "ghz5", networks[i].ghz5);
+        cJSON_AddItemToArray(list, item);
+    }
     char *text = cJSON_PrintUnformatted(reply);
     if (text) {
         link_printf("%s\n", text);
@@ -151,6 +178,8 @@ bool link_command(const char *line)
     if (!strncmp(line, "AD_WIFI_SET ", 12)) wifi_set(line + 12);
     else if (!strcmp(line, "AD_WIFI_CLEAR")) link_printf("AD_WIFI_CLEAR %s\n", wifi_service_clear() == ESP_OK ? "OK" : "STORAGE");
     else if (!strcmp(line, "AD_WIFI_STATUS")) print_wifi_status();
+    else if (!strcmp(line, "AD_WIFI_SCAN")) link_printf("AD_WIFI_SCAN %s\n", wifi_service_scan() == ESP_OK ? "OK" : "FAILED");
+    else if (!strcmp(line, "AD_WIFI_NETWORKS")) print_networks();
     else if (!strncmp(line, "AD_LINK_PAIR ", 13)) link_pair(line + 13);
     else if (!strncmp(line, "AD_LINK_FORGET ", 15)) {
         uint8_t id[LINK_ID_LEN];
@@ -176,6 +205,7 @@ void link_add_info(cJSON *reply)
     link_device_t devices[LINK_DEVICES_MAX];
     cJSON_AddNumberToObject(reply, "devices", link_store_devices(devices));
     cJSON_AddNumberToObject(reply, "linkPort", LINK_PORT);
+    cJSON_AddNumberToObject(reply, "wifiScan", 1); /* takes AD_WIFI_SCAN */
 }
 
 int link_wifi_line(char *out, size_t size)

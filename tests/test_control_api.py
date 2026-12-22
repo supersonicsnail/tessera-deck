@@ -159,7 +159,7 @@ class ControlApiTests(unittest.TestCase):
         self.daemon.wifi_add_server.return_value = {'setup': 'tessera-link:{}'}
         self.assertEqual(self.call('POST', '/v1/wifi', {})[0], 200)
         token = self.api.add_grant('demo', {'var', 'vars', 'press', 'feedback', 'state', 'notify'}, 'demo.')
-        for route in ('wifi', 'wifi-pair', 'wifi-forget', 'wifi-clear', 'wifi-address', 'wifi-server'):
+        for route in ('wifi', 'wifi-pair', 'wifi-forget', 'wifi-clear', 'wifi-address', 'wifi-server', 'wifi-scan'):
             with self.subTest(route=route):
                 self.assertEqual(self.call('POST', '/v1/' + route, {}, token=token)[0], 403)
         for route, body in (('wifi-pair', {'ssid': '', 'password': 'long-enough'}),

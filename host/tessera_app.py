@@ -446,13 +446,14 @@ class Editor:
         version_file = ROOT / 'VERSION'
         return {'packages': firmware_update.find_packages(self.firmware_folders(), SUPPORTED_PROTOCOLS),
                 'device': {'firmware': status.get('firmware'), 'protocol': status.get('protocol'), 'board': status.get('board'),
-                           'connected': bool(status.get('connected'))},
+                           'connected': bool(status.get('connected')),
+                           'link': 'wifi' if str(status.get('port') or '').startswith('wifi:') else 'usb'},
                 'host': version_file.read_text(encoding='utf-8').strip() if version_file.is_file() else None,
                 'names': firmware_update.BOARD_NAMES, 'job': dict(self.firmware_job)}
 
     @staticmethod
     def identify_panel(port):
-        # get_info of the panel on `port`; None when it stays silent; PackageError for another device.
+        # get_info of the panel on the USB port `port`; None when it stays silent; PackageError for another device.
         try:
             panel = PanelSerial(port, lambda *_: None)
         except DeviceRejected as exc:
@@ -478,8 +479,13 @@ class Editor:
         if not self.firmware_lock.acquire(blocking=False):
             raise ValueError('A firmware install or a Tessera update is already running. Try again when it is done.')
         self.firmware_job = {'state': 'running', 'stage': 'checking', 'percent': 0, 'version': package.version}
-        threading.Thread(target=self.run_firmware_install, args=(package, mode, force),
-                         name='firmware-install', daemon=True).start()
+        try:
+            threading.Thread(target=self.run_firmware_install, args=(package, mode, force),
+                             name='firmware-install', daemon=True).start()
+        except Exception as exc:
+            self.firmware_job = {'state': 'failed', 'error': str(exc) or type(exc).__name__}
+            self.firmware_lock.release()
+            raise
         return {'message': f'Installing firmware {package.version} ...'}
 
     def ask_panel(self, port):
@@ -527,6 +533,65 @@ class Editor:
             raise firmware_update.InstallError('No USB port was found. Connect the panel with the USB cable.')
         raise firmware_update.InstallError(f'No Tessera panel answered on {", ".join(ports)}. Unplug the other '
                                            'USB serial devices, or connect only the panel, and try again.')
+
+    def open_wifi_panel(self):
+        """The panel over this computer's own Wi-Fi link (docs/WIFI.md). The host must be stopped: one link per device."""
+        import panel_link
+        return panel_link.open_wifi(self.path.parent, lambda *_: None)[0]
+
+    def wifi_port(self):
+        """'wifi:<address>' when this computer is paired and the panel answers on the network. None when it is not
+        paired, or a USB port is pinned (then only that port counts, as for the host)."""
+        import host_runtime
+        if host_runtime.pinned_port(self.path.parent):
+            return None
+        try:
+            import panel_link
+        except ImportError:  # no cryptography package: USB only
+            return None
+        if not panel_link.LinkSettings(self.path.parent).paired():
+            return None
+        try:
+            with contextlib.closing(self.open_wifi_panel()) as panel:
+                return panel.ser.port
+        except (OSError, ValueError) as exc:
+            raise firmware_update.InstallError(str(exc)) from exc
+
+    def install_target(self, mode):
+        """Where the panel is: its USB port when a cable is in, otherwise its Wi-Fi address (an update only)."""
+        try:
+            port, usb = self.firmware_port(), None
+        except firmware_update.InstallError as exc:
+            port, usb = None, exc
+        if mode != 'app':  # everything, bootloader included: only the cable can do that
+            if usb:
+                raise usb
+            return port
+        # A lone USB device that stays silent is something else when the panel answers on Wi-Fi
+        if port and (self.wifi_unpaired() or self.answers(port)):
+            return port
+        try:
+            wifi = self.wifi_port()
+        except firmware_update.InstallError as exc:
+            if port:
+                return port
+            raise firmware_update.InstallError(f'{usb} {exc}') from exc
+        if wifi or port:
+            return wifi or port
+        raise usb
+
+    def wifi_unpaired(self):
+        try:
+            import panel_link
+        except ImportError:
+            return True
+        return not panel_link.LinkSettings(self.path.parent).paired()
+
+    def answers(self, port):
+        try:
+            return self.identify_panel(port) is not None
+        except (firmware_update.PackageError, firmware_update.InstallError):
+            return True  # something is there: install() asks again and says what is wrong
 
     def usb_ports(self):
         """What Program settings shows for the USB port: the pinned port and the serial ports that are there. Opens none of them."""
@@ -599,9 +664,9 @@ class Editor:
                 FIRMWARE_FLAG_PATH.write_text(json.dumps({'pid': os.getpid()}), encoding='utf-8')
             if was_running:
                 self.controller.stop()
-            port = self.firmware_port()
+            port = self.install_target('app')
             self.restart_agreed = port if restart else None
-            info = self.ask_panel(port)
+            info = self.identify_wifi() if port.startswith('wifi:') else self.ask_panel(port)
             if info is not None:
                 board = info.get('boardId', firmware_update.BOARD_ID)
                 found = {'port': port, 'board': board, 'firmware': info.get('firmwareVersion'), 'boards': [board]}
@@ -613,16 +678,25 @@ class Editor:
             self.found_boards = found['boards']
             return found
         finally:
-            FIRMWARE_FLAG_PATH.unlink(missing_ok=True)  # before the restart, which the flag would refuse
             try:
+                FIRMWARE_FLAG_PATH.unlink(missing_ok=True)  # before the restart, which the flag would refuse
                 if was_running:
                     self.controller.start()
             finally:
                 self.firmware_lock.release()
 
+    def identify_wifi(self):
+        try:
+            with contextlib.closing(self.open_wifi_panel()) as panel:
+                return dict(panel.info)
+        except (OSError, ValueError) as exc:
+            raise firmware_update.InstallError(f'The panel did not answer on Wi-Fi: {exc}') from exc
+
     def identify_for_install(self, port):
         # identify_panel for an install, which restarts the device: a silent USB serial adapter only after the user
         # agreed to that in the look (detect_panel), as it may be an Arduino or a 3D printer.
+        if port.startswith('wifi:'):
+            return self.identify_wifi()
         info = self.ask_panel(port)
         device = self.usb_device(port) if info is None and port != self.restart_agreed else None
         if device is not None and device.vid != ESPRESSIF_VID:
@@ -634,21 +708,27 @@ class Editor:
         return info
 
     def run_firmware_install(self, package, mode, force):
-        was_running = bool(self.controller.processes())
+        was_running = False
         outcome = {'state': 'failed', 'error': 'The install was interrupted'}
         try:
+            was_running = bool(self.controller.processes())
             # the tray greys out Start host and holds its "host is not running" notice while this file exists
             try:
                 FIRMWARE_FLAG_PATH.write_text(json.dumps({'pid': os.getpid()}), encoding='utf-8')
             except OSError:
                 pass  # the editor still refuses Start; a missing flag must not block the install
             if was_running:
-                self.controller.stop()  # the host is the only owner of the USB port
+                self.controller.stop()  # the host is the only owner of the link to the panel
 
             def progress(stage, percent):
                 self.firmware_job = dict(self.firmware_job, stage=stage, percent=round(percent))
 
-            result = firmware_update.install(package, self.firmware_port(), self.identify_for_install, mode, force, progress)
+            port, ota = self.install_target(mode), None
+            if port.startswith('wifi:'):
+                def ota(_, data, percent):
+                    firmware_update.wifi_ota(self.open_wifi_panel, data, percent, package.version)
+                self.firmware_job = dict(self.firmware_job, link='wifi')
+            result = firmware_update.install(package, port, self.identify_for_install, mode, force, progress, ota=ota)
             outcome = {'state': 'done', 'stage': 'done', 'percent': 100, 'result': result}
         except Exception as exc:  # whatever went wrong, the job must not stay "running" forever
             outcome = {'state': 'failed', 'error': str(exc) or type(exc).__name__}
@@ -1196,7 +1276,7 @@ def make_server(editor, port=0, token=None):
 # This PC's own editor is never behind a proxy, whatever HTTP_PROXY or the Windows settings say.
 # The editor's Wi-Fi commands and the fields each passes on to the host.
 WIFI_COMMANDS = {'wifi': (), 'wifi-pair': ('ssid', 'password', 'name'), 'wifi-forget': ('id',), 'wifi-clear': (),
-                 'wifi-address': ('address',), 'wifi-server': ('name',)}
+                 'wifi-address': ('address',), 'wifi-server': ('name',), 'wifi-scan': ()}
 LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 

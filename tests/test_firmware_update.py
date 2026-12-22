@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 import zipfile
 from unittest.mock import Mock, patch
@@ -207,7 +208,7 @@ class InstallTests(unittest.TestCase):
                             ota=ota, progress=lambda stage, percent: stages.append((stage, percent)))
         self.assertEqual(sent, [('COM4', package.app.data)])
         runner.assert_not_called()
-        self.assertEqual(result, {'previous': '1.9.0', 'installed': '2.0.0', 'mode': 'app'})
+        self.assertEqual(result, {'previous': '1.9.0', 'installed': '2.0.0', 'mode': 'app', 'link': 'usb'})
         self.assertIn(('writing', 50.0), stages)
         self.assertEqual(stages[-1], ('done', 100))
 
@@ -263,6 +264,38 @@ class EditorFirmwareTests(unittest.TestCase):
         flag_patch = patch('tessera_app.FIRMWARE_FLAG_PATH', self.flag)  # never the real tray's flag
         flag_patch.start()
         self.addCleanup(flag_patch.stop)
+
+    def test_wifi_pair_sends_only_pairing_fields_and_status_omits_credentials(self):
+        fields = {'ssid': 'Home', 'password': 'example-pass', 'name': 'Desk'}
+        with patch('deckctl.load_info', return_value={}), patch('deckctl.call') as call:
+            self.editor.wifi_command('wifi-pair', dict(fields, address='ignored'))
+            call.assert_called_once_with({}, 'POST', '/v1/wifi-pair', fields, timeout=45.0)
+            self.editor.wifi_command('wifi', fields)
+            call.assert_called_with({}, 'POST', '/v1/wifi', {}, timeout=15.0)
+
+    def test_install_unlocks_if_worker_cannot_start(self):
+        with patch('tessera_app.threading.Thread.start', side_effect=RuntimeError('no worker')):
+            with self.assertRaisesRegex(RuntimeError, 'no worker'):
+                self.editor.install_firmware({'package': str(self.package_path)})
+        self.assertEqual(self.editor.firmware_job['state'], 'failed')
+        self.assertFalse(self.editor.firmware_lock.locked())
+
+    def test_install_unlocks_if_process_listing_fails(self):
+        self.controller.processes.side_effect = OSError('process list unavailable')
+        self.editor.firmware_lock.acquire()
+        self.editor.run_firmware_install(None, 'app', False)
+        self.assertEqual(self.editor.firmware_job['state'], 'failed')
+        self.assertIn('process list unavailable', self.editor.firmware_job['error'])
+        self.assertFalse(self.editor.firmware_lock.locked())
+        self.controller.start.assert_not_called()
+
+    def test_detect_unlocks_even_when_flag_cleanup_fails(self):
+        with patch.object(self.editor, 'firmware_port', return_value='COM8'), \
+                patch.object(self.editor, 'ask_panel', return_value={'boardId': 'test'}), \
+                patch.object(Path, 'unlink', side_effect=PermissionError('busy')):
+            with self.assertRaisesRegex(PermissionError, 'busy'):
+                self.editor.detect_panel()
+        self.assertFalse(self.editor.firmware_lock.locked())
 
     def port_with(self, installed, espressif, answers, pinned=None):
         import host_runtime
@@ -427,7 +460,7 @@ class EditorFirmwareTests(unittest.TestCase):
     def test_the_editor_lists_packages_and_the_device_firmware(self):
         with patch.object(self.editor, 'firmware_folders', return_value=[self.package_path.parent]):
             listing = self.editor.command('firmware-list', {})
-        self.assertEqual(listing['device'], {'firmware': '1.0.0', 'protocol': 5, 'board': None, 'connected': True})
+        self.assertEqual(listing['device'], {'firmware': '1.0.0', 'protocol': 5, 'board': None, 'connected': True, 'link': 'usb'})
         self.assertEqual([item['version'] for item in listing['packages']], ['1.2.3'])
 
     def test_a_panel_on_a_protocol_the_host_does_not_speak_is_marked_for_the_full_install(self):
@@ -473,6 +506,60 @@ class EditorFirmwareTests(unittest.TestCase):
         with patch.object(panel_serial, 'serial', types.SimpleNamespace(Serial=Garbled)), \
                 patch.object(panel_serial, 'HANDSHAKE_SECONDS', 0.3):
             self.assertIsNone(Editor.identify_panel('COM9'), 'no answer: the chip is asked next')
+
+    def pair(self):
+        import panel_link
+        panel_link.LinkSettings(self.folder).keep(bytes(8), 'sealed')
+
+    def slots_package(self):
+        return fw.build_package(fake_build(self.folder / 'ab', slots=True), self.folder / 'ab-dist', '1.2.3', 5)
+
+    def test_a_paired_panel_without_a_cable_is_updated_over_wifi(self):
+        self.pair()
+        panels = [WifiPanel('1.0.0', 1), WifiPanel('1.0.0', 1), WifiPanel('1.0.0', 1), WifiPanel('1.2.3', 2)]
+        opened = list(panels)
+        with patch.object(self.editor, 'firmware_port', side_effect=fw.InstallError('No USB port was found.')), \
+                patch.object(self.editor, 'open_wifi_panel', lambda: opened.pop(0)), patch.object(fw, 'time', Clock()), \
+                patch.object(fw, 'run_esptool', side_effect=AssertionError('esptool needs a cable')):
+            self.editor.command('firmware-install', {'package': str(self.slots_package())})
+            job = self.wait_for_job()
+        self.assertEqual((job['state'], job.get('error')), ('done', None))
+        self.assertEqual((job['result']['link'], job['result']['previous'], job['result']['installed']), ('wifi', '1.0.0', '1.2.3'))
+        self.assertEqual(panels[2].sent, b'app!' * 1000)
+        self.assertTrue(all(panel.closed for panel in panels))
+        self.controller.stop.assert_called_once()
+        self.controller.start.assert_called_once()
+
+    def test_the_cable_is_used_when_it_is_in_and_a_full_install_never_goes_over_wifi(self):
+        self.pair()
+        no_wifi = patch.object(self.editor, 'open_wifi_panel', side_effect=AssertionError('USB comes first'))
+        with patch.object(self.editor, 'firmware_port', return_value='COM4'), no_wifi, \
+                patch.object(Editor, 'identify_panel', staticmethod(lambda port: {'ota': 1})):
+            self.assertEqual(self.editor.install_target('app'), 'COM4')
+        with patch.object(self.editor, 'firmware_port', side_effect=fw.InstallError('No USB port was found.')), no_wifi:
+            with self.assertRaisesRegex(fw.InstallError, 'No USB port'):
+                self.editor.install_target('full')
+        package = fw.load_package(self.package_path, (5,))
+        with self.assertRaisesRegex(fw.InstallError, 'needs the USB cable'):
+            fw.install(package, 'wifi:10.0.0.2', lambda port: {'ota': 1}, 'full')
+
+    def test_an_unpaired_computer_or_a_pinned_port_does_not_look_on_wifi(self):
+        gone = patch.object(self.editor, 'firmware_port', side_effect=fw.InstallError('No USB port was found.'))
+        no_wifi = patch.object(self.editor, 'open_wifi_panel', side_effect=AssertionError('not asked'))
+        with gone, no_wifi, self.assertRaisesRegex(fw.InstallError, 'No USB port'):
+            self.editor.install_target('app')
+        self.pair()
+        with gone, no_wifi, patch.dict('os.environ', TESSERA_PORT='COM9'), self.assertRaisesRegex(fw.InstallError, 'No USB port'):
+            self.editor.install_target('app')
+
+    def test_a_silent_device_on_usb_does_not_hide_the_panel_on_wifi(self):
+        self.pair()
+        with patch.object(self.editor, 'firmware_port', return_value='COM7'), \
+                patch.object(Editor, 'identify_panel', staticmethod(lambda port: None)), \
+                patch.object(self.editor, 'open_wifi_panel', lambda: WifiPanel('1.0.0', 1)):
+            self.assertEqual(self.editor.install_target('app'), 'wifi:10.0.0.2')
+            self.assertEqual(self.editor.install_target('full'), 'COM7')
+            self.assertEqual(self.editor.detect_panel()['port'], 'wifi:10.0.0.2')
 
     def test_installing_stops_the_host_flashes_and_always_restarts_it(self):
         calls = []
@@ -865,6 +952,68 @@ class UpdateMessageTests(unittest.TestCase):
         self.assertIn(check, self.update(usb_gap=None, hangs=True))  # a UART board whose new firmware never answers
         for message in (went_back, self.update(usb_gap=float('inf')), self.update(usb_gap=None, hangs=True)):
             self.assertNotIn('keeps its current firmware', message, 'the image was written; that is not known')
+
+
+class WifiPanel:
+    """What wifi_ota and the editor use of a PanelLink."""
+
+    def __init__(self, version, boot, fails=None):
+        self.info = {'boardId': fw.BOARD_ID, 'firmwareVersion': version, 'bootId': boot, 'ota': 1}
+        self.ser = SimpleNamespace(port='wifi:10.0.0.2')
+        self.fails, self.sent, self.closed = fails, None, False
+
+    def ota_upload(self, data, progress):
+        self.sent = data
+        percent, error = self.fails or (100, None)
+        progress(percent)
+        if error:
+            raise error
+
+    def close(self):
+        self.closed = True
+
+
+class WifiOtaTests(unittest.TestCase):
+    def run_ota(self, *panels, version='2.0'):
+        waiting = list(panels)
+
+        def open_panel():
+            item = waiting.pop(0) if len(waiting) > 1 else waiting[0]
+            if isinstance(item, Exception):
+                raise item
+            return item
+        self.clock = Clock()
+        with patch.object(fw, 'time', self.clock):
+            fw.wifi_ota(open_panel, b'image', lambda percent: None, version)
+        return waiting
+
+    def test_it_waits_for_the_new_firmware_on_the_network(self):
+        old, new = WifiPanel('1.0', 1), WifiPanel('2.0', 2)
+        self.run_ota(old, OSError('not there yet'), OSError('still joining'), new)
+        self.assertEqual((old.sent, new.sent), (b'image', None))
+
+    def test_a_dropped_connection_starts_the_upload_once_more(self):
+        dropped, again = WifiPanel('1.0', 1, (40, ConnectionResetError('lost'))), WifiPanel('1.0', 1)
+        self.run_ota(dropped, again, WifiPanel('2.0', 2))
+        self.assertEqual(again.sent, b'image')
+        with self.assertRaisesRegex(ConnectionResetError, 'lost'):
+            self.run_ota(dropped, dropped)
+
+    def test_a_lost_last_answer_is_settled_by_what_the_panel_runs(self):
+        new = WifiPanel('2.0', 2)
+        self.run_ota(WifiPanel('1.0', 1, (100, ConnectionResetError('lost'))), new)
+        self.assertIsNone(new.sent, 'the image was not sent twice')
+
+    def test_a_refused_image_is_not_sent_again(self):
+        refused = WifiPanel('1.0', 1, (100, OSError('AD_OTA_END FAIL checksum')))
+        with self.assertRaisesRegex(OSError, 'checksum'):
+            self.run_ota(refused, AssertionError('asked again'))
+
+    def test_a_rollback_and_a_panel_that_stays_away_are_said(self):
+        with self.assertRaisesRegex(fw.InstallError, 'went back by itself'):
+            self.run_ota(WifiPanel('1.0', 1), WifiPanel('1.0', 3))
+        with self.assertRaisesRegex(fw.InstallError, 'did not come back on Wi-Fi'):
+            self.run_ota(WifiPanel('1.0', 1), OSError('gone'))
 
 
 class SerialOtaRetryTests(unittest.TestCase):

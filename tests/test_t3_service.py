@@ -36,6 +36,17 @@ class ServiceTest(unittest.TestCase):
         self.service._save({'url': 'http://zima:3773', 'token': 'sealed', 'expires_at': time.time() - 1})
         self.assertFalse(self.service.signed_in())  # expired
 
+    def test_app_session_is_used_only_for_its_configured_server(self):
+        self.service._save({'url': 'https://zima', 'token': 'sealed'})
+        with patch('secrets_store.unprotect', return_value='mcp'), patch.dict(
+                'os.environ', TESSERA_T3_APP_URL='https://zima/', TESSERA_T3_APP_TOKEN='app'):
+            link = self.service._make_link()
+            self.assertEqual(link.client.token, 'mcp')
+            self.assertEqual(link.feed.token, 'app')
+            self.assertEqual(link.feed.url, 'wss://zima/ws?orchestrationProtocol=2')
+            self.service._save({'url': 'https://other', 'token': 'sealed'})
+            self.assertIsNone(self.service._make_link().feed)
+
     def test_the_token_is_sealed_on_disk(self):
         self.service.set_url('http://zima:3773')
         self.service.pending_login = {'base': 'http://zima:3773', 'started': time.time()}
@@ -132,7 +143,7 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(len(sent), 1)  # told once, not on every tick
     def test_attach_leaves_the_link_to_the_t3_thread(self):
         # attach runs on the reader thread: it must not touch the link while the T3 thread is in a tick with it
-        link = type('Link', (), {})()
+        link = t3_link.T3Link(None, self.service._send)
         link.last_line, link.opened, link.listed_at, link.problem = 'old', 'a1', 5.0, 'x'
         self.service.link = link
         self.service.attach(lambda line: None)

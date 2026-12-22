@@ -257,6 +257,22 @@ class WifiPairing(unittest.TestCase):
         daemon.wifi_pair('Home', 'secret-pass', 'Laptop')  # pairing again keeps this computer's id and key
         self.assertEqual(json.loads(panel.sent[-3].split(' ', 1)[1])['id'], pair['id'])
 
+    def test_a_scan_waits_for_the_panel_and_drops_names_that_cannot_be_sent_back(self):
+        daemon = PairingDaemon(self.folder, PairingPanel())
+        home, broken = {'ssid': 'Home', 'rssi': -48}, {'ssid': 'Caf\ufffd', 'rssi': -60}
+        answers = ['AD_WIFI_SCAN OK', '{"type":"wifi_networks","state":"running","networks":[]}',
+                   json.dumps({'type': 'wifi_networks', 'state': 'done', 'networks': [home, broken]})]
+        with patch.object(daemon_wifi, 'SCAN_POLL_SECONDS', 0), \
+                patch.object(daemon, 'wifi_ask', side_effect=lambda *_: answers.pop(0)):
+            daemon.device_info = {'linkPort': 5747}
+            with self.assertRaisesRegex(OSError, 'cannot look'):
+                daemon.wifi_scan()
+            daemon.device_info = {'linkPort': 5747, 'wifiScan': 1}
+            self.assertEqual(daemon.wifi_scan(), {'networks': [home]})
+            answers[:] = ['AD_WIFI_SCAN OK', '{"type":"wifi_networks","state":"failed","networks":[]}']
+            with self.assertRaisesRegex(OSError, 'Try again'):
+                daemon.wifi_scan()
+
     def test_a_refused_key_is_not_kept(self):
         daemon = PairingDaemon(self.folder, PairingPanel('AD_LINK_PAIR FULL'))
         with self.assertRaisesRegex(ValueError, 'forget one first'):
@@ -463,6 +479,102 @@ class VirtualPanelWifi(unittest.TestCase):
         self.panel.wait_for(lambda _: len(self.panel.boots) > boots, 20, 'the restart into the new slot')
         # paired and with no computer talking, it shows the away clock rather than the keys
         self.panel.wait_for(lambda state: state['ota']['running'] == 1, 20, 'the new slot running')
+
+    def editor_with_link(self, device_id, key):
+        """The editor of a computer that is paired, with its host stopped and no cable."""
+        from unittest.mock import Mock
+        from tessera_app import Editor
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / 'profiles.json').write_text(json.dumps({'default_profile': 'Main', 'profiles': {'Main': {
+            'match': [], 'pages': {'First': []}}}}))
+        for patcher in (patch.object(panel_link.secrets_store, 'protect', lambda text: text),
+                        patch.object(panel_link.secrets_store, 'unprotect', lambda text: text),
+                        patch.dict('os.environ', {'TESSERA_PANEL_ADDRESS': f'127.0.0.1:{self.port}'}),
+                        patch('tessera_app.FIRMWARE_FLAG_PATH', folder / 'flag.local.json'),
+                        patch('host_runtime._installed_ports', return_value={}),
+                        patch('host_runtime._espressif_ports', return_value=[])):
+            self.enterContext(patcher)
+        panel_link.LinkSettings(folder).keep(device_id, key.hex())
+        controller = Mock()
+        controller.processes.return_value = [object()]
+        return Editor(folder / 'profiles.json', controller, dashboard=lambda: {'running': True, 'device': {}}), folder
+
+    def test_the_editor_updates_the_panel_over_wifi_and_the_panel_keeps_the_new_firmware(self):
+        import firmware_update
+        from panel_serial import SUPPORTED_PROTOCOLS
+        build = HERE.parent / 'esp' / 'build' / 'idf6'
+        if not (build / 'tessera.bin').exists():
+            self.skipTest('no firmware image: run `.local/devenv/dev fw`')
+        editor, folder = self.editor_with_link(*self.pair())
+        version = (HERE.parent / 'VERSION').read_text().strip()
+        package = firmware_update.build_package(build, folder / 'dist', version, SUPPORTED_PROTOCOLS[-1])
+        boots = len(self.panel.boots)
+        self.usb.close()  # nobody on USB: only the network is left
+        editor.command('firmware-install', {'package': str(package)})
+        deadline = time.monotonic() + 100
+        while editor.firmware_job['state'] == 'running' and time.monotonic() < deadline:
+            time.sleep(0.1)
+        job = editor.firmware_job
+        self.assertEqual((job['state'], job.get('error')), ('done', None))
+        self.assertEqual((job['result']['link'], job['result']['installed']), ('wifi', version))
+        self.assertGreater(len(self.panel.boots), boots)
+        ota = self.panel.state()['ota']
+        self.assertEqual((ota['running'], ota['state']), (1, 'valid'), 'the answer over Wi-Fi keeps the new firmware')
+        editor.controller.start.assert_called_once()
+
+    def test_a_scan_lists_the_networks_and_only_a_computer_may_ask(self):
+        self.assertEqual(json.loads(self.usb.request('AD_WIFI_NETWORKS', '{"type":"wifi_networks"'))['state'], 'idle')
+        self.assertEqual(self.usb.request('AD_WIFI_SCAN', 'AD_WIFI_SCAN'), 'AD_WIFI_SCAN OK')
+        self.assertEqual(json.loads(self.usb.request('AD_WIFI_NETWORKS', '{"type":"wifi_networks"')),
+                         {'type': 'wifi_networks', 'state': 'running', 'networks': []})
+        self.panel.advance(1100)
+        answer = json.loads(self.usb.request('AD_WIFI_NETWORKS', '{"type":"wifi_networks"'))
+        self.assertEqual(answer['state'], 'done')
+        self.assertEqual([item['ssid'] for item in answer['networks']], ['Home', 'Caf\u00e9 "Guest"', 'Neighbour'])
+        self.assertEqual(answer['networks'][0], {'ssid': 'Home', 'rssi': -48, 'locked': True, 'ghz5': True})
+        status = json.loads(self.usb.request('AD_WIFI_STATUS', '{"type":"wifi"'))
+        self.assertEqual(status['state'], 'off', 'looking around joins nothing')
+        server = self.connect(*self.pair(role='server', name='Zima'))
+        for line in ('AD_WIFI_SCAN', 'AD_WIFI_NETWORKS'):
+            self.assertEqual(self.answer(server, line, line), f'{line} DENIED')
+
+    def quiet(self, seconds=31):
+        """Half a minute without a device, then the watchdog's next look."""
+        self.panel.advance(seconds * 1000)
+        time.sleep(1.5)
+
+    def test_a_sleeping_laptop_never_resets_the_wifi_chip(self):
+        self.connect(*self.pair()).close()
+        for _ in range(4):
+            self.quiet()
+        self.assertGreaterEqual(len(self.panel.trace('router_answers')), 3)
+        self.assertEqual(self.panel.trace('c5_reset'), [])
+
+    def test_a_dead_link_resets_the_chip_three_times_and_then_restarts_the_panel(self):
+        self.connect(*self.pair()).close()
+        boots = len(self.panel.boots)
+        self.panel.ctl('fault', name='wifi_dead', count=-1)
+        for reset in (1, 2, 3):
+            self.quiet()
+            self.assertEqual(len(self.panel.trace('c5_reset')), reset)
+            self.assertEqual(len(self.panel.boots), boots)
+        self.quiet()
+        self.panel.wait_for(lambda _: len(self.panel.boots) > boots, 10, 'the restart')
+
+    def test_a_reset_that_helped_is_forgiven_and_a_panel_in_use_over_usb_is_not_restarted(self):
+        self.connect(*self.pair()).close()
+        boots = len(self.panel.boots)
+        self.panel.ctl('fault', name='wifi_dead', count=2)
+        for _ in range(3):  # two resets, then the router answers
+            self.quiet()
+        self.panel.ctl('fault', name='wifi_dead', count=-1)
+        for _ in range(4):
+            self.panel.advance(28 * 1000)
+            self.usb.heartbeat()
+            self.quiet(3)
+        self.assertEqual([event['n'] for event in self.panel.trace('c5_reset')], [1, 2, 1, 2, 3])
+        self.assertEqual(len(self.panel.trace('wifi_wait')), 1)
+        self.assertEqual(len(self.panel.boots), boots, 'the panel restarted under a computer on USB')
 
     def test_an_unknown_device_or_wrong_key_gets_no_session(self):
         device_id, key = self.pair()

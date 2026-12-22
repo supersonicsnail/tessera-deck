@@ -27,6 +27,7 @@ From a shell (`.local/devenv/dev sim ...` wraps these):
     python tests/virtual_panel.py tap --dir build/vp 640 400
 """
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -108,8 +109,9 @@ class VirtualPanel:
         self.frozen = frozen
         self._proc = None
         self._sim_sock = None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._stopping = False
+        self._watcher = None
         self._ctl = None
         self._ctl_lock = threading.Lock()
         self._master = self._slave = None
@@ -151,7 +153,8 @@ class VirtualPanel:
         (self.dir / 'control.name').write_text(self.control_name)
         self._launch(RESET_POWERON)
         threading.Thread(target=self._pump_to_panel, daemon=True).start()
-        threading.Thread(target=self._watch, daemon=True).start()
+        self._watcher = threading.Thread(target=self._watch, daemon=True)
+        self._watcher.start()
         self.wait_ready(timeout)
         return self
 
@@ -170,7 +173,8 @@ class VirtualPanel:
         stderr.close()
         with self._lock:
             self._proc, self._sim_sock = proc, parent
-            self._ctl = None
+        with self._ctl_lock:
+            self._close_control()
         self.boots.append({'reason': REASON_NAMES.get(reason, reason), 'started': time.time(), 'exit': None})
         threading.Thread(target=self._pump_to_host, args=(parent,), daemon=True).start()
 
@@ -199,7 +203,9 @@ class VirtualPanel:
                 self.failed = f'restarted {len(recent)} times in 20 s (last exit {code})'
                 return
             time.sleep(0.05)  # the chip's reset and boot, roughly
-            self._launch(reason)
+            with self._lock:  # stop must see the replacement process if a restart has begun
+                if not self._stopping:
+                    self._launch(reason)
 
     def stop(self):
         self._stopping = True
@@ -211,9 +217,13 @@ class VirtualPanel:
                 proc.wait(3)
             except subprocess.TimeoutExpired:
                 proc.kill()
-        for closeable in (sock, self._ctl):
+        if self._watcher:
+            self._watcher.join()
+        with self._ctl_lock:
+            self._close_control()
+        if sock:
             try:
-                closeable and closeable.close()
+                sock.close()
             except OSError:
                 pass
         for fd in (self._master, self._slave):
@@ -221,7 +231,8 @@ class VirtualPanel:
                 fd is not None and os.close(fd)
             except OSError:
                 pass
-        self.link_log.close()
+        with self._lock:
+            self.link_log.close()
 
     def cleanup(self):
         self.stop()
@@ -240,13 +251,19 @@ class VirtualPanel:
 
     # ------------------------------------------------------------------------------------------------ the link
     def _log(self, direction, data):
-        self.link_log.write(b'%.6f %s %s\n' % (time.time(), direction, data))
+        with self._lock:
+            if not self._stopping:
+                self.link_log.write(b'%.6f %s %s\n' % (time.time(), direction, data))
 
     def _pace(self, n):
         if self.baud:
             time.sleep(n * 10 / self.baud)
 
     def _pump_to_host(self, sock):
+        with sock:
+            self._read_from_panel(sock)
+
+    def _read_from_panel(self, sock):
         while True:
             try:
                 data = sock.recv(4096)
@@ -259,6 +276,8 @@ class VirtualPanel:
             for i in range(0, len(data), 256):
                 chunk = data[i:i + 256]
                 self._pace(len(chunk))
+                if self._stopping:
+                    return
                 try:
                     os.write(self._master, chunk)
                 except OSError:
@@ -269,6 +288,8 @@ class VirtualPanel:
         while not self._stopping:
             try:
                 ready, _, _ = select.select([self._master], [], [], 0.2)
+                if self._stopping:
+                    return
                 if not ready:
                     continue
                 data = os.read(self._master, 4096)
@@ -309,18 +330,27 @@ class VirtualPanel:
                         line += part
                     return json.loads(line)
                 except (OSError, ConnectionError) as exc:
-                    self._ctl = None
+                    self._close_control()
                     if cmd in ('restart', 'panic', 'power_cut'):
                         return {'ok': True}
                     if attempt:
                         raise PanelDied(f'the virtual panel is not answering ({self.failed or "restarting"})') from exc
                     self.wait_ready(10)
 
+    def _close_control(self):
+        if self._ctl is not None:
+            self._ctl.close()
+            self._ctl = None
+
     def _connect(self):
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.connect('\0' + self.control_name)
-        sock.settimeout(15)
-        return sock
+        try:
+            sock.connect('\0' + self.control_name)
+            sock.settimeout(15)
+            return sock
+        except OSError:
+            sock.close()
+            raise
 
     def wait_ready(self, timeout=20):
         """Until the control channel answers (the process is up; the firmware may still be booting)."""
@@ -442,9 +472,30 @@ class VirtualPanel:
         """Moves the panel's clock (in frozen mode the only way it moves; otherwise a jump)."""
         self.ctl('clock', advance_ms=ms)
 
+    _settle_frames = False
+
+    @contextmanager
+    def frame_steps(self):
+        """Step the panel clock while drawing a gesture. Resume real time before serial requests."""
+        previous = self._settle_frames
+        self.ctl('clock', freeze=True)
+        self._settle_frames = True
+        try:
+            yield
+        finally:
+            self._settle_frames = previous
+            self.ctl('clock', freeze=self.frozen or previous)
+
     def sleep(self, ms):
         """Lets `ms` of panel time pass, in either clock mode."""
-        if self.frozen:
+        if self._settle_frames:
+            while ms > 0:
+                step = min(10, ms)
+                self.advance(step)
+                if not self.ctl('settle')['ok']:
+                    raise TimeoutError('LVGL did not finish the frame')
+                ms -= step
+        elif self.frozen:
             step = 10
             for _ in range(int(ms // step)):
                 self.advance(step)

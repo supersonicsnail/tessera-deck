@@ -66,7 +66,8 @@ def write_config(folder, args, frames):
     assets = Assets(folder / 'profiles.json')
 
     def icon(seed):
-        return assets.import_image(base64.b64encode(icon_png(seed, frames)).decode())['id']
+        size = {6: 160, 7: 112, 8: 104}[args.grid.cols if args.grid else 7]
+        return assets.import_image(base64.b64encode(icon_png(seed, frames)).decode(), size=size)['id']
 
     shared = [icon(key) for key in range(1, args.shared + 1)]
     live = range(NEXT_KEY - args.live, NEXT_KEY)
@@ -336,7 +337,7 @@ def main():
     parser.add_argument('--pages', type=int, default=4)
     parser.add_argument('--shared', type=int, default=2, help='icons every page shows (default 2)')
     parser.add_argument('--live', type=int, default=3, help='keys whose label or gauge follows a variable (default 3)')
-    parser.add_argument('--frames', type=int, nargs='+', default=[1, 12], help='frames per icon, one scenario each')
+    parser.add_argument('--frames', type=int, nargs='+', default=[1, 4], help='frames per icon, one scenario each')
     parser.add_argument('--rounds', type=int, default=4, help='laps through the pages; the first fills the cache and is not timed')
     parser.add_argument('--tap-ms', type=int, default=1500, help='time from one switch to the next tap (default 1500)')
     parser.add_argument('--live-ms', type=int, default=500)
@@ -351,8 +352,8 @@ def main():
     args = parser.parse_args()
     if args.pages < 2 or args.rounds < 2 or not 0 <= args.shared <= 17 - args.live or args.live < 0:
         parser.error('use at least 2 pages and 2 rounds, and at most 17 shared and live keys together')
-    if any(not 1 <= frames <= 12 for frames in args.frames):
-        parser.error('icons have 1-12 frames')
+    if any(not 1 <= frames <= 4 for frames in args.frames):
+        parser.error('icons have 1-4 frames')
     results = []
     for frames in args.frames:
         with tempfile.TemporaryDirectory(prefix='tessera-bench-') as folder:

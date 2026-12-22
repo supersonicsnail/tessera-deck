@@ -140,7 +140,7 @@ class ControlServer:
                        'state': self.set_state, 'feedback': self.feedback, 'display': self.display,
                        'notify': self.notify, 'wifi': self.wifi, 'wifi-pair': self.wifi_pair,
                        'wifi-forget': self.wifi_forget, 'wifi-clear': self.wifi_clear, 'wifi-address': self.wifi_address,
-                       'wifi-server': self.wifi_server}
+                       'wifi-server': self.wifi_server, 'wifi-scan': self.wifi_scan}
 
     # --- scoped tokens for plugins -----------------------------------------------------
     def add_grant(self, name, routes, prefix=None, events=False, read=False) -> str:
@@ -291,6 +291,9 @@ class ControlServer:
 
     def wifi(self, data):
         return self._wifi(self.daemon.wifi_status)
+
+    def wifi_scan(self, data):
+        return self._wifi(self.daemon.wifi_scan)
 
     def wifi_pair(self, data):
         ssid, password, name = data.get('ssid'), data.get('password', ''), data.get('name')

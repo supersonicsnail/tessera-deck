@@ -64,7 +64,7 @@ python tests/virtual_panel.py host-script tests/hardware_smoke.py --port /dev/pt
 - **Flash.** `/store` (LittleFS) and NVS are files in the panel's directory and survive restarts; a fresh panel has
   empty flash and formats it as the board does on first boot. OTA writes the image into a slot file, checks it like
   the bootloader (magic, chip id, chip revision, checksum, SHA-256) and rolls back an image that is not confirmed.
-- **Faults.** `fault(name, count)`: `nvs_no_free_pages`, `store_mount_fail`, `store_full`, `power_cut_in_write`
+- **Faults.** `fault("hang:ad_usb_console")` stalls the console until the task watchdog restarts the panel. Other `fault(name, count)` options: `nvs_no_free_pages`, `store_mount_fail`, `store_full`, `power_cut_in_write`
   (half a file reaches flash, then the power goes), `ota_begin_fail`, `ota_write_fail`, `i2c_nack_45` (the backlight
   MCU stops answering), `touch_absent`. `touch_addr=0x14` or `'none'` changes the touch controller at boot.
 - **Hardware checks.** `trace()` lists what the firmware did to the hardware in order: the I2C bus, the LDO for the
@@ -80,7 +80,7 @@ python tests/virtual_panel.py host-script tests/hardware_smoke.py --port /dev/pt
 | Tool | What it does |
 | --- | --- |
 | `tests/test_virtual_panel.py` | End-to-end tests: bring-up order and registers, `get_info`, the host handshake, `hardware_smoke.py`, taps and wake, both touch addresses, brightness and its flash wear, every screen, layout persistence through restarts and power cuts, crash reports, OTA update, confirm and rollback, a damaged image, a UART flood, a protocol fuzz, touch target sizes, labels that fit, an idle screen that stays still. Skipped when the binary is missing. |
-| `tools/vp_shots.py` | Photographs every screen and state (pressed, pending, notices, lock, agents with a question, mixer, status, ambient, the three grids, host lost) into `index.html`. `--save-golden DIR` keeps them; `--golden DIR` compares later runs and writes `-diff.png` images of what changed. |
+| `tools/vp_shots.py` | Photographs every screen and state (pressed, pending, notices, lock, agents with a question, mixer, status, ambient, the three grids, host lost) into `index.html`. `--save-golden DIR` keeps them; `--golden DIR` compares later runs and writes `-diff.png` images of what changed. Comparison fails for missing or extra baseline PNGs. |
 | `tools/vp_bench.py` | Boot time, `get_info` round trip, CPU per full redraw, touch-to-frame, release-to-event, a 28-key layout push, idle redraws, OTA speed (`--ota`), stack use. Each run goes into a history file with its commit; the table shows the previous and the best run and marks changes beyond 15 %. |
 | `tools/fw_check.py` | Needs only a firmware build: the app against its OTA slot, the bootloader against its room, the partition table against the flash, sdkconfig settings the design depends on (rollback, the watchdog, PSRAM, rotation), and the constants the host and the firmware must share (chunk sizes, windows, cache size, layout size, baud rate, image size). |
 | `-DSIM_SANITIZE=ON` | Builds `build/sim-asan` with AddressSanitizer and UndefinedBehaviorSanitizer; run any of the above with `TESSERA_SIM_EXE=build/sim-asan/virtual_panel`. |

@@ -9,6 +9,7 @@ goes into profiles.json, so exporting or sharing a profile can't leak it.
 from __future__ import annotations
 
 import json
+import os
 import queue
 import threading
 import time
@@ -158,6 +159,8 @@ class T3Service:
 
     def _reset(self) -> None:
         with self.lock:
+            if self.link:
+                self.link.close()
             self.link = None
             self.retry_at = 0.0
         self.told = False
@@ -174,7 +177,12 @@ class T3Service:
             self.state['problem'] = 'Sign in to T3 Code'
             return None
         client = self.client_factory(data['url'].rstrip('/') + '/mcp', token)
-        return t3_link.T3Link(client, self._send)
+        server = data['url'].rstrip('/')
+        token = os.environ.get('TESSERA_T3_APP_TOKEN')
+        feed = None
+        if token and server == os.environ.get('TESSERA_T3_APP_URL', '').rstrip('/'):
+            feed = t3_link.PromptFeed(server, token)
+        return t3_link.T3Link(client, self._send, feed=feed)
 
     def _send(self, command: str, line: str) -> None:
         if command == 'AD_T3':
@@ -213,6 +221,7 @@ class T3Service:
 
     def detach(self) -> None:
         self.send_line = None
+        self.fresh_panel.set()  # release the open thread and its suggestion stream on the T3 thread
 
     def act(self, message: dict) -> None:
         try:
@@ -253,7 +262,8 @@ class T3Service:
                 link = self.link
             if link is not None and self.fresh_panel.is_set():
                 self.fresh_panel.clear()
-                link.last_line, link.opened, link.listed_at, link.problem = '', '', 0.0, ''
+                link.close()
+                link.last_line, link.listed_at, link.problem = '', 0.0, ''
             if link is None:
                 # Not set up or not signed in: tell a newly attached panel at once (its screen would otherwise say
                 # there are no threads), and again whenever it is tapped.
@@ -273,6 +283,8 @@ class T3Service:
             except Exception as error:  # noqa: BLE001 - this thread must outlive any surprise from the network
                 self.log(f'T3 Code: {error!r}')
                 time.sleep(2)
+        if self.link:
+            self.link.close()
 
 
 def clean_url(url: str) -> str:

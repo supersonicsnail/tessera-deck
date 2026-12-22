@@ -31,7 +31,7 @@ ASK_AGAIN_SECONDS = 1.0
 SETTLE_AFTER_RESET_SECONDS = 1.5
 # What the panel reports in get_info, for the moment before it has answered: CacheLimit in esp/main/deck_images.cpp,
 # the landscape screen, LAYOUT_MAX in esp/main/main.cpp.
-PANEL_CACHE_BYTES = 8 * 1024 * 1024
+PANEL_CACHE_BYTES = 16 * 1024 * 1024
 PANEL_SIZE = (1280, 800)
 OFFLINE_LAYOUT_BYTES = 16384
 OTA_CHUNK = 512  # image bytes per AD_OTA_DATA line; OTA_CHUNK in esp/main/main.cpp
@@ -222,7 +222,17 @@ class PanelSerial:
                 raise TimeoutError('The panel did not answer the change of key grid')
             if self.grid_reply != f'AD_GRID OK {grid}':
                 raise ValueError(f'The panel refused {grid} keys: {self.grid_reply}')
-            self.info = dict(self.info, cols=grid.cols, rows=grid.rows)
+            self._set_grid(grid)
+
+    @property
+    def image_size(self):
+        size = self.info.get('imgSize')
+        return size if type(size) is int and 1 <= size <= 160 else 72
+
+    def _set_grid(self, grid):
+        self.info = dict(self.info, cols=grid.cols, rows=grid.rows)
+        if self.info.get('imgBpp') == 3:
+            self.info['imgSize'] = {6: 160, 7: 112, 8: 104}[grid.cols]
 
     @property
     def cache_bytes(self):
@@ -373,7 +383,7 @@ class PanelSerial:
                 raise TimeoutError('The panel did not acknowledge the button layout')
             if self.cfg_reply.startswith('AD_CFG_END GRID '):  # switched from elsewhere: the host pushes the page again
                 grid = key_grid.parse_grid(self.cfg_reply[16:])
-                self.info = dict(self.info, cols=grid.cols, rows=grid.rows)
+                self._set_grid(grid)
                 raise GridChanged(grid)
             if not self.cfg_reply.startswith('AD_CFG_END OK'):
                 raise ValueError(self.cfg_reply)
@@ -408,22 +418,31 @@ class PanelSerial:
             with self.write_lock:
                 self.asset_done.clear()
                 self.asset_reply = ''
-                # As for firmware updates, the panel answers every IMG_WINDOW bytes and the host waits for it,
-                # so the 8 KB receive buffer cannot overrun and no pauses are needed.
-                self.send_line(f'AD_IMG_BEGIN {name} {len(raw)} {zlib.crc32(raw)} ack')
-                piece = self.binary_piece()
-                if piece:  # over Wi-Fi: raw pieces, half the bytes of hex, each acknowledged
-                    for offset in range(0, len(raw), piece):
-                        self.send_piece('AD_IMG_BIN', offset, raw[offset:offset + piece])
-                        self._image_answer(f'AD_IMG_DATA OK {min(len(raw), offset + piece)}', 'the image data')
-                for offset in range(0, len(raw) if not piece else 0, IMG_CHUNK):
-                    self.send_line(f'AD_IMG_DATA {offset} ' + raw[offset:offset + IMG_CHUNK].hex())
-                    done = min(len(raw), offset + IMG_CHUNK)
-                    if done % IMG_WINDOW == 0 or done == len(raw):
-                        self._image_answer(f'AD_IMG_DATA OK {done}', 'the image data')
-                self.send_line('AD_IMG_END')
-                self._image_answer('AD_IMG_END OK ' + name, 'the image')
-                self.assets_sent[name] = raw[4] * raw[5] * 4 * raw[6]  # width x height x RGBA x frames
+                present = False
+                if self.info.get('imgHas') == 1:
+                    self.send_line(f'AD_IMG_HAS {name}')
+                    if not self.asset_done.wait(self.image_seconds):
+                        raise TimeoutError('The panel did not answer the image lookup')
+                    present = self.asset_reply == 'AD_IMG_HAS OK'
+                    self._image_answer('AD_IMG_HAS OK' if present else 'AD_IMG_HAS MISS', 'the image lookup')
+                if not present:
+                    # As for firmware updates, the panel answers every IMG_WINDOW bytes and the host waits for it,
+                    # so the 8 KB receive buffer cannot overrun and no pauses are needed.
+                    self.send_line(f'AD_IMG_BEGIN {name} {len(raw)} {zlib.crc32(raw)} ack')
+                    piece = self.binary_piece()
+                    if piece:  # over Wi-Fi: raw pieces, half the bytes of hex, each acknowledged
+                        for offset in range(0, len(raw), piece):
+                            self.send_piece('AD_IMG_BIN', offset, raw[offset:offset + piece])
+                            self._image_answer(f'AD_IMG_DATA OK {min(len(raw), offset + piece)}', 'the image data')
+                    for offset in range(0, len(raw) if not piece else 0, IMG_CHUNK):
+                        self.send_line(f'AD_IMG_DATA {offset} ' + raw[offset:offset + IMG_CHUNK].hex())
+                        done = min(len(raw), offset + IMG_CHUNK)
+                        if done % IMG_WINDOW == 0 or done == len(raw):
+                            self._image_answer(f'AD_IMG_DATA OK {done}', 'the image data')
+                    self.send_line('AD_IMG_END')
+                    self._image_answer('AD_IMG_END OK ' + name, 'the image')
+                bpp = 3 if self.info.get('imgBpp') == 3 else 4
+                self.assets_sent[name] = raw[4] * raw[5] * bpp * raw[6]
             # The panel keeps cache_bytes of decoded images and drops the oldest ones no key shows; forget
             # those here too, so they are sent again when a page needs them.
             while sum(self.assets_sent.values()) > self.cache_bytes:

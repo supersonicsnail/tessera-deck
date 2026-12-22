@@ -9,6 +9,7 @@ extern "C" {
 #endif
 int64_t sim_now_us(void);                 /* the panel's clock: microseconds since boot, virtual (see sim_runtime.cpp) */
 void sim_sleep_us(int64_t us);            /* waits `us` of panel time */
+void sim_sleep_until_us(int64_t target);  /* absolute panel time */
 void sim_trace(const char *event, const char *json_fields_fmt, ...);  /* one line in trace.jsonl */
 void sim_count(const char *name, int64_t add);                       /* a counter in the `state` answer */
 const char *sim_dir(void);                /* the panel's flash and settings live here between restarts */
