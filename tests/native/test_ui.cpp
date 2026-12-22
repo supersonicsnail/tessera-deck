@@ -406,9 +406,19 @@ static void test_mixer(){
  {"id":"mic","name":"Mic","level":70,"mic":true,"color":"#4DD0E1"}]})"));
     ui_show_view(2);updates();assert(visible("Master")&&visible("62 %")&&visible("Muted")&&visible("Mic"));
     capture("mixer.ppm");
+    auto *digits=find(lv_screen_active(),"62 %");
     tap(fader_x(),fader_y());const std::string moved=taken();
     assert(moved.rfind(R"({"type":"fader","id":"speaker","level":7)",0)==0);while(!taken().empty()){}
     assert(!visible("62 %"));
+    /* The number holds between samples during a drag, then catches up immediately on release. */
+    touch_at={fader_x(),fader_y()+track_h/4};touching=true;step();
+    const std::string middle=lv_label_get_text(digits);
+    touch_at.y+=track_h/4;step();step();step();  /* 120 ms after the previous sample */
+    assert(middle==lv_label_get_text(digits));
+    step();assert(middle!=lv_label_get_text(digits));
+    touch_at.y-=track_h/4;step();assert(middle!=lv_label_get_text(digits));
+    touching=false;step();assert(middle==lv_label_get_text(digits));
+    while(!taken().empty()){}
     tap(fader_x(),mute_y());assert(taken()==R"({"type":"mute","id":"speaker"})");
     assert(!deck_model_faders_from_json(R"({"faders":[{"id":"x","name":"x","color":"red"}]})"));
 }

@@ -43,6 +43,20 @@ try {
   check(true, 'the deck renders the 7 x 4 grid');
   check(await page.locator('#deck-grid .deck-key:not(.empty)').count() > 0, 'the default profile has keys on the deck');
 
+  // The default profile shares Home and keeps conflicting legacy keys on their own pages.
+  const home = page.locator('#deck-grid [data-slot="28"]');
+  const clock = page.locator('#deck-grid [data-slot="22"]');
+  // Chromium rounds border widths at the editor's responsive zoom levels.
+  const bottomBorder = tile => tile.evaluate(el => {
+    const style = getComputedStyle(el);
+    return parseFloat(style.borderBottomWidth) >= 3 && style.borderBottomColor;
+  });
+  check(await bottomBorder(home) === 'rgb(117, 185, 238)', 'shared Home has a blue bottom edge');
+  check(await bottomBorder(clock) === 'rgb(255, 183, 77)', 'conflicting Clock has an amber bottom edge');
+  const pin = await home.locator('.pin-badge').boundingBox();
+  const hold = await home.locator('.gesture-mark.ring').boundingBox();
+  check(pin && hold && hold.x + hold.width < pin.x, 'Home hold ring clears the pin badge');
+
   const focused = () => page.evaluate(() => document.activeElement?.id || document.activeElement?.textContent?.trim() || '');
   async function dialogRoundTrip(name, open, dialog, close, opener) {
     await open();
