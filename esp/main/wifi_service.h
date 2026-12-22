@@ -37,12 +37,28 @@ typedef struct {
     char ssid[LINK_SSID_MAX + 1]; /* the stored network, "" when none; never the password */
     char ip[16];                  /* dotted IPv4 when CONNECTED, else "" */
     int8_t rssi;                  /* dBm when CONNECTED, else 0; refreshed every 30 s */
+    uint8_t channel;              /* when CONNECTED: 1-14 is 2.4 GHz, 36 and up 5 GHz; else 0 */
     char cp_version[16];          /* the C5's ESP-Hosted version, "" until known */
 } wifi_svc_status_t;
+
+#define WIFI_SVC_NETWORKS_MAX 20
+
+typedef struct {
+    char ssid[LINK_SSID_MAX + 1];
+    int8_t rssi; /* the strongest access point of that name */
+    bool locked; /* needs a password */
+    bool ghz5;   /* offered at 5 GHz (too) */
+} wifi_svc_network_t;
+
+typedef enum { WIFI_SCAN_IDLE = 0, WIFI_SCAN_RUNNING, WIFI_SCAN_DONE, WIFI_SCAN_FAILED } wifi_svc_scan_t;
 
 esp_err_t wifi_service_init(void); /* once, after nvs_flash_init and link_store_load; never blocks, never aborts */
 esp_err_t wifi_service_set(const link_wifi_t *wifi); /* stores the network, then connects (or reconnects) */
 esp_err_t wifi_service_clear(void);                  /* forgets the network, stops Wi-Fi, state OFF */
+/* Looks for networks (about 5 s; it starts the C5 when no network is stored, and stops it again). Returns at once. */
+esp_err_t wifi_service_scan(void);
+/* How the last scan went, and its networks, strongest first. */
+wifi_svc_scan_t wifi_service_networks(wifi_svc_network_t out[WIFI_SVC_NETWORKS_MAX], int *count);
 void wifi_service_status(wifi_svc_status_t *out);
 bool wifi_service_connected(void);
 /* Power save: none while a device is connected (key latency), maximum modem sleep while nobody is. */
