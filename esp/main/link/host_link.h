@@ -50,6 +50,10 @@ void host_link_session_open(int slot, link_role_t role, void (*send)(int slot, c
 /* Blocks (in small sleeps) while the slot's buffer is full; false when the slot was closed meanwhile. */
 bool host_link_session_deliver(int slot, const uint8_t *data, size_t len);
 void host_link_session_close(int slot);
+/* esp_timer time of the last byte from any session, open or closed since; 0 before the first. */
+int64_t host_link_last_heard(void);
+/* A computer spoke over USB in the last HOST_LINK_IDLE_US. */
+bool host_link_usb_active(void);
 int64_t host_link_session_heard(int slot);  /* esp_timer time of its last byte, 0 when closed */
 
 #ifdef __cplusplus

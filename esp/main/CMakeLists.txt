@@ -10,6 +10,7 @@ idf_component_register(
         "link/host_link.c"
         "link/link_server.c"
         "link/link_store.c"
+        "link/link_watchdog.c"
         "link/noise.c"
         "link/monocypher.c"
         "link/monocypher-ed25519.c"

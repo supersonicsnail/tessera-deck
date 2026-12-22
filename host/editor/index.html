@@ -64,6 +64,8 @@
 <dl id="wifi-state" class="wifi-state" aria-live="polite"></dl>
 <section class="wifi-section" aria-labelledby="wifi-pair-title"><h3 id="wifi-pair-title">Pair this computer</h3>
 <form id="wifi-pair-form" autocomplete="off"><label class="form-field">Wi-Fi network<input id="wifi-ssid" maxlength="32" required spellcheck="false"></label>
+<div class="dialog-buttons wifi-scan-row"><button id="wifi-scan" class="outline" type="button">Find networks</button></div>
+<div id="wifi-networks" class="wifi-networks" role="group" aria-label="Networks the panel sees" aria-live="polite" hidden></div>
 <label class="form-field">Password<input id="wifi-password" type="password" maxlength="64" autocomplete="off" spellcheck="false"><small>Empty for an open network. It goes to the panel only; Tessera does not keep it.</small></label>
 <label class="form-field">This computer's name on the panel<input id="wifi-name" maxlength="24" spellcheck="false"></label>
 <div class="dialog-buttons"><button id="wifi-pair" class="primary" type="submit">Pair over USB</button></div></form></section>

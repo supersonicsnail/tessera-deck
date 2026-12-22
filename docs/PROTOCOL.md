@@ -43,7 +43,8 @@ The host and the panel talk over UART0 of the ESP32-P4 at 921600 baud, through t
 | `AD_RAIL {"rail":[…]}` | `AD_RAIL OK` or `INVALID` | The rail's buttons, at most 7 (protocol 4). |
 | `AD_TODO {"i":N,"n":N,"ack":N,"items":[…]}` | `AD_TODO OK` or `INVALID` | Piece `i` of `n` of the to-do list, up to `todoMax` (40) tasks. Sent only to a panel with `todoMax`. See [To-do screen](#to-do-screen). |
 | `AD_VIEW keys`, `t3`, `mixer`, `status` or `todo` | `AD_VIEW OK` or `INVALID` | Brings one screen forward (protocol 4; `todo` with `todoMax`). |
-| `AD_OTA_BEGIN <bytes> <sha256>`, `AD_OTA_DATA <offset> <hex>`, `AD_OTA_END`, `AD_OTA_ABORT` | see [Firmware update](#firmware-update) | Updates the firmware over USB. |
+| `AD_WIFI_SCAN`, `AD_WIFI_NETWORKS` | `AD_WIFI_SCAN OK`/`FAILED`, `{"type":"wifi_networks",…}` | Needs `"wifiScan":1`. Looks for Wi-Fi networks, and reads what was found (docs/WIFI.md). Not for a server device. |
+| `AD_OTA_BEGIN <bytes> <sha256>`, `AD_OTA_DATA <offset> <hex>`, `AD_OTA_END`, `AD_OTA_ABORT` | see [Firmware update](#firmware-update) | Updates the firmware over USB, or over Wi-Fi from a paired computer. |
 | `AD_PRESS <id>` | `AD_PRESS OK` or `UNKNOWN` | A synthetic key press. Only `tests/hardware_smoke.py` uses it. |
 | `FQ_UI_STATUS` | `FQ_UI_STATUS {"screen":N,"labels":"…"}` | A debug dump of the visible text. The host never sends it. |
 | `FQ_BENCH` | `FQ_BENCH {"budgetMs":16.7,"refreshHz":60.0,"turned":true,"screens":[…],"memory":{…}}` | A speed test, never sent by the host. `budgetMs` is one scan of the panel (`refreshHz`). For each screen: a whole redraw as shown (`frame`) and LVGL's drawing alone (`draw`), in ms, and the same with stripes drawn upright and turned by the PPA (`uprightFrame`, `uprightDraw`). `memory`: on the board, how long the PPA, DMA and CPU take to move one full frame. Takes a few seconds and ends on the keys screen. |
@@ -118,6 +119,7 @@ A color is a hex string. A wrong color, an unknown `k` or a missing name makes t
 | `w`, `h`, `imgCache` | The screen size in pixels and the size of the image cache in bytes. 1280 × 800 and 16 MiB. |
 | `reset` | Why the panel last started: `poweron`, `sw`, `panic`, `int_wdt`, `task_wdt`, `wdt`, `brownout`, `deepsleep`, `ext` or `unknown`. The host warns about `panic`, `int_wdt`, `task_wdt`, `wdt` and `brownout`. |
 | `ota` | `1` when the panel accepts `AD_OTA_*`. Missing on older firmware. |
+| `wifiScan` | `1` when the panel accepts `AD_WIFI_SCAN`. |
 | `bin` | The most bytes one binary piece (`AD_IMG_BIN`, `AD_OTA_BIN`) may carry: 16384. The host uses binary pieces only over Wi-Fi. |
 | `imgAck` | `1` when `AD_IMG_BEGIN` takes `ack` and the panel then acknowledges image data. Missing on older firmware: the host sends 160-byte lines and pauses 10 ms after every 4. |
 | `layoutSaved` | Unix time of the saved offline layout, 0 when unknown. Missing on older firmware. |

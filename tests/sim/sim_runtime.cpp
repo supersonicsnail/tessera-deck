@@ -176,13 +176,12 @@ void sim_clock_set(double new_speed, int frozen_mode) {
 }
 
 void sim_clock_advance(int64_t us) {
-    {
+    sim_wdt_jump([us] {  // the test's doing, not a hung task
         std::lock_guard<std::mutex> hold(clock_lock);
         reanchor_locked();
         anchor_virtual += us;
         clock_moved.notify_all();
-    }
-    sim_wdt_forgive();  // a jump is the test's doing, not a hung task
+    });
 }
 
 void sim_clock_info(double *out_speed, bool *out_frozen, int64_t *out_wall_base) {
@@ -516,8 +515,10 @@ extern "C" esp_err_t esp_task_wdt_reset(void) {
     return ESP_OK;
 }
 void sim_wdt_remove_current() { std::lock_guard<std::mutex> hold(wdt_lock); wdt_last.erase(current_name()); }
-void sim_wdt_forgive() {
+// Moves the clock and forgives every task in one step: between the two, the watchdog would see them all late.
+void sim_wdt_jump(const std::function<void()> &move) {
     std::lock_guard<std::mutex> hold(wdt_lock);
+    move();
     const int64_t now = sim_now_us();
     for (auto &entry : wdt_last) entry.second = now;
 }
