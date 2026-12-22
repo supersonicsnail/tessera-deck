@@ -108,6 +108,21 @@ def scenes(panel, link):
     send(link, 'AD_STATS ' + cockpit.stats_payload(shown, raw, limit=12))
     send(link, 'AD_VIEW status', wait='AD_VIEW')
     yield 'status', 'twelve PC readings, two over their warning level'
+    discord_payload = json.dumps({
+        'title': 'Squad Voice', 'ready': True, 'mute': False, 'deaf': False, 'selfSpeaking': True,
+        'page': 1, 'pages': 2, 'channels': ['Lobby', 'Raid Team', 'AFK'],
+        'users': [
+            {'id': '101', 'name': 'Alex', 'level': 180, 'speaking': True},
+            {'id': '102', 'name': 'BriannaWithALongName', 'level': 100, 'speaking': False},
+            {'id': '103', 'name': 'Charlie', 'level': 65, 'speaking': True},
+            {'id': '104', 'name': 'Dana', 'level': 130, 'speaking': False},
+            {'id': '105', 'name': 'Evan', 'level': 40, 'speaking': False},
+            {'id': '106', 'name': 'Frank', 'level': 200, 'speaking': False},
+        ],
+    }, separators=(',', ':'))
+    send(link, 'AD_DISCORD ' + discord_payload, wait='AD_DISCORD')
+    send(link, 'AD_VIEW discord', wait='AD_VIEW')
+    yield 'discord', 'Discord voice with six participants, two speaking, paging and quick-join channels'
     send(link, 'AD_VIEW keys')
     send(link, 'AD_SCREEN ambient')
     yield 'ambient', 'the ambient clock'

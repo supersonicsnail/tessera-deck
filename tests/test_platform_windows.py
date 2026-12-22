@@ -40,6 +40,7 @@ EXPECTED = {
     'platform_windows.tray': ['prepare', 'choose_backend'],
     'platform_windows.regional': ['clock_format'],
     'platform_windows.filelock': ['lock', 'unlock'],
+    'platform_windows.named_pipe': ['peek'],
 }
 WINDOWS_API = re.compile(r'ctypes\.(?:windll|WinDLL|wintypes)|\bwindll\b|\bwinreg\b|\bwinsound\b|\bmsvcrt\b|os\.startfile|'
                          r'\bMessageBoxW\b|\btaskkill\b|SHGetFolderPath|\bpycaw\b|\bwinrt\b|\bwin32pdh\b')

@@ -273,15 +273,27 @@ class BackgroundMixin:
             self.push_page(force=True)
 
     def cockpit_tick(self, now):
-        """Keep the mixer and status screens of a cockpit panel current: once a second, only what changed.
+        """Keep the mixer, status and Discord screens of a cockpit panel current: once a second, only what changed.
         (The T3 screen has its own thread: t3_service.py.)"""
-        if (self.panel is None or self.connection_failed.is_set() or not self.uses_cockpit()
-                or now - self.cockpit_at < 1):
+        if self.panel is None or self.connection_failed.is_set() or not self.uses_cockpit():
+            return
+        choice = self.config.get('panel', {})
+        if self.device_info.get('discordMax') and 'discord' in choice.get('screens', ()):
+            # Fast updates while the Discord screen is open; quiet when another screen is shown.
+            discord_open = getattr(self, 'panel_view', None) == 5
+            discord_at = getattr(self, 'discord_at', 0.0)
+            if 'AD_DISCORD' not in self.cockpit_sent or (discord_open and now - discord_at >= 0.1) or now - discord_at >= 5:
+                payload = self.discord.payload
+                if self.cockpit_sent.get('AD_DISCORD') != payload:
+                    self.panel.send_line('AD_DISCORD ' + payload)
+                    self.cockpit_sent['AD_DISCORD'] = payload
+                    self.discord_at = now
+        if now - self.cockpit_at < 1:
             return
         self.cockpit_at = now
-        choice = self.config.get('panel', {})
         version = tuple(int(part) for part in re.findall(r'\d+', str(self.device_info.get('firmwareVersion') or ''))[:3])
         self.rail_items = cockpit.rail_items(choice, self.config['profiles'], actions=version >= (0, 6, 3),
+                                             discord=bool(self.device_info.get('discordMax')),
                                              todo=bool(self.device_info.get('todoMax')))
         lines = {'AD_RAIL': cockpit.rail_payload(self.rail_items),
                  'AD_STATS': cockpit.stats_payload(self.stats.display, self.stats.raw, cockpit.saved_stats(choice),
