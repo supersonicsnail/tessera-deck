@@ -618,5 +618,5 @@ html body input[type=checkbox]:disabled{opacity:.5;cursor:default}
 }
 
 /* The blue edge marks the seven shared slots even when they are empty. */
-#deck-grid .deck-key.fixed-key { border-bottom: 4px solid #75b9ee; }
-#deck-grid .deck-key.row-conflict { border-bottom: 4px solid #ffb74d; }
+html body #deck-grid .deck-key.fixed-key { border-bottom: 4px solid #75b9ee !important; }
+html body #deck-grid .deck-key.row-conflict { border-bottom: 4px solid #ffb74d !important; }
