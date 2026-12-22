@@ -45,6 +45,41 @@ def setup_line(panel='192.168.1.40', device_id=None, key=None):
     return 'tessera-link:' + json.dumps(data)
 
 
+class SnoozeTest(unittest.TestCase):
+    def test_all_firmware_snoozes_reach_t3_over_host_and_bridge(self):
+        from unittest.mock import Mock
+        import tesserad
+        import t3_link
+        from test_t3_link import FakeT3, NOW, link_with, thread
+
+        choices = ('1h', '3h', 'morning')
+        lines = [json.dumps({'type': 't3', 'do': 'snooze', 'id': t3_link.handle('d'), 'for': choice},
+                            separators=(',', ':')) for choice in choices]
+        for route in ('host', 'bridge'):
+            with self.subTest(route=route):
+                fake = FakeT3([thread('d', 'Done', 'completed')])
+                link, _ = link_with(fake)
+                link.tick()
+                stop = threading.Event()
+                panel = Mock()
+
+                def read(stop=stop):
+                    stop.set()
+                    return lines
+
+                panel.read_lines.side_effect = read
+                if route == 'host':
+                    daemon = Mock(panel=panel, stop=stop, t3=link)
+                    daemon.note_answer.return_value = False
+                    tesserad.Daemon.reader_loop(daemon, panel)
+                else:
+                    service = Mock(act=link.act)
+                    bridge.serve_panel(panel, service, stop)
+                self.assertEqual([args for tool, args in fake.calls if tool == 't3_thread_organize'],
+                                 [{'threadId': 'd', 'action': 'snooze', 'snoozedUntil': t3_link.snooze_until(c, NOW)}
+                                  for c in choices])
+
+
 class SetupLine(unittest.TestCase):
     def test_the_editors_line_is_read_and_a_damaged_one_refused(self):
         self.assertEqual(bridge.parse_setup(setup_line())['panel'], '192.168.1.40')
@@ -148,7 +183,7 @@ class BridgeOverWifi(unittest.TestCase):
         stored = json.loads((self.folder / 't3.local.json').read_text())
         self.assertTrue(stored['token'])
 
-    def test_the_bridge_signs_in_and_drives_the_t3_screen(self):
+    def start_bridge(self):
         line = self.pair_server()
         with patch.dict(os.environ, {'TESSERA_DATA': str(self.folder)}):
             os.environ.pop('TESSERA_LINK', None)
@@ -163,6 +198,9 @@ class BridgeOverWifi(unittest.TestCase):
         self.usb.heartbeat()
         self.usb.send('AD_VIEW t3')
         self.panel.wait_for(lambda _: 'Fix the Wi-Fi link' in self.panel.texts(), 15, 'the threads from T3 Code')
+
+    def test_the_bridge_signs_in_and_drives_the_t3_screen(self):
+        self.start_bridge()
         calls = len(self.t3.calls)
         self.panel.tap_text('Fix the Wi-Fi link')
         deadline = time.monotonic() + 10
@@ -170,6 +208,34 @@ class BridgeOverWifi(unittest.TestCase):
             self.usb.heartbeat()
             time.sleep(0.2)
         self.assertIn('t3_thread_read', self.t3.calls[calls:], 'the tap reached the bridge, which opened the thread')
+
+    def test_live_suggestion_round_trip_through_the_panel(self):
+        from websockets.sync.client import connect
+        from websockets.sync.server import serve
+
+        def suggest(ws):
+            request = json.loads(ws.recv())
+            if request['payload']['threadId'] == 'thread-done-3':
+                ws.send(json.dumps({'_tag': 'Chunk', 'requestId': request['id'],
+                                    'values': [{'text': 'Check the docs'}]}))
+                ws.wait_closed()
+
+        # The stand-in serves MCP and the app socket on separate ephemeral ports.
+        listener = self.enterContext(serve(suggest, '127.0.0.1', 0))
+        threading.Thread(target=listener.serve_forever, daemon=True).start()
+        self.addCleanup(listener.shutdown)
+        port = listener.socket.getsockname()[1]
+        self.enterContext(patch('websockets.sync.client.connect',
+                                side_effect=lambda url, **kw: connect(url.replace(str(self.t3.server_port), str(port)), **kw)))
+        self.enterContext(patch.dict(os.environ, TESSERA_T3_APP_URL=self.t3.url, TESSERA_T3_APP_TOKEN='app'))
+        tool = self.enterContext(patch.object(self.t3, 'tool', wraps=self.t3.tool))
+        self.start_bridge()
+        self.panel.tap_text('Docs pass')
+        self.panel.wait_for(lambda _: 'Check the docs' in self.panel.texts(), 15, 'live suggestion')
+        self.usb.heartbeat()
+        self.panel.tap_text('Send')
+        self.panel.wait_for(lambda _: 't3_thread_send' in self.t3.calls, 10, 'suggested reply')
+        tool.assert_any_call('t3_thread_send', {'threadId': 'thread-done-3', 'message': 'Check the docs', 'mode': 'auto'})
 
     def test_a_server_key_cannot_change_the_keys(self):
         setup = bridge.parse_setup(self.pair_server())

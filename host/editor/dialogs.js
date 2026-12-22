@@ -81,7 +81,7 @@ async function openFirmware() {
   } catch (error) { showError(error); }
 }
 async function detectPanel(restart = false) {
-  $('#firmware-device').textContent = 'Looking for the panel on USB …';
+  $('#firmware-device').textContent = 'Looking for the panel on USB, then on Wi-Fi …';
   $('#firmware-detect').hidden = $('#firmware-install').disabled = true;
   let failed = '';
   try { firmwareFound = await api('command/firmware-detect', {restart}); }
@@ -121,8 +121,8 @@ async function refreshFirmware() {
   // The protocol number only matters to the user when it differs from the newest package's.
   const protocol = newest && device.connected && device.protocol != null && newest.protocol !== device.protocol ? ` · protocol ${device.protocol}, package needs ${newest.protocol}` : '';
   const tessera = `Tessera ${info.host || '?'}`;
-  $('#firmware-device').textContent = device.connected ? `Panel connected · firmware ${device.firmware || 'unknown'}${protocol} · ${tessera}`
-    : found?.board ? `Panel found on ${found.port} · firmware ${found.firmware || 'unknown'} · ${tessera}`
+  $('#firmware-device').textContent = device.connected ? `Panel connected ${device.link === 'wifi' ? 'over Wi-Fi' : 'by USB'} · firmware ${device.firmware || 'unknown'}${protocol} · ${tessera}`
+    : found?.board ? `Panel found on ${String(found.port).replace(/^wifi:/, 'Wi-Fi at ')} · firmware ${found.firmware || 'unknown'} · ${tessera}`
     : found ? `New panel on ${found.port}: ${chipName(found.chip)} revision v${found.revision}, no Tessera firmware answers · ${tessera}`
     : `The panel is not connected · ${tessera}`;
   $('#firmware-detect').hidden = device.connected;
@@ -137,7 +137,8 @@ async function installFirmware() {
   const where = firmwareFound?.chip ? `${firmwareFound.port} has an ${chipName(firmwareFound.chip)} revision v${firmwareFound.revision} and no Tessera firmware answers.`
     : 'No Tessera firmware answers on the panel. The chip type is checked before anything is written.';
   const [title, text] = force ? ['Write the firmware to this panel?', `${where} Everything on it is replaced: bootloader, partitions and app. Do not unplug the panel until it has finished.`]
-    : ['Write the firmware now?', 'Do not unplug the panel until it has finished.'];
+    : mode === 'app' ? ['Update the firmware now?', 'Tessera uses the USB cable when it is plugged in, otherwise Wi-Fi. Keep the panel powered until it has finished. It keeps its old firmware too, and goes back to it if the new one does not start.']
+    : ['Write the firmware now?', 'A full install needs the USB cable. Do not unplug the panel until it has finished.'];
   if (!path || !await confirmDialog(title, text, {ok: 'Write firmware'})) return;
   try { await api('command/firmware-install', {package: path, mode, force}); }
   catch (error) { showError(error); return; }
@@ -152,10 +153,10 @@ async function pollFirmware() {
   const label = $('#firmware-state');
   if (job.state === 'running') {
     delete label.dataset.refreshed;
-    label.textContent = `${job.stage === 'checking' ? 'Checking the panel' : 'Writing'} … ${job.percent || 0}%`;
+    label.textContent = `${job.stage === 'checking' ? 'Checking the panel' : job.percent >= 100 ? 'Sent. Waiting for the panel to restart' : job.link === 'wifi' ? 'Sending over Wi-Fi' : 'Writing'} … ${job.percent >= 100 ? '' : `${job.percent || 0}%`}`.trim();
     firmwareTimer = setTimeout(pollFirmware, 700);
   } else if (job.state === 'done') {
-    label.textContent = `Installed ${job.result.installed}${job.result.previous ? ` (was ${job.result.previous})` : ''}.`
+    label.textContent = `Installed ${job.result.installed}${job.result.link === 'wifi' ? ' over Wi-Fi' : ''}${job.result.previous ? ` (was ${job.result.previous})` : ''}.`
       + (job.restarted ? ' The host has started again.' : job.restart_error ? ` The host did not start again: ${job.restart_error}` : '');
     // the line at the top still names the firmware from before: read it again when the host has found the panel
     if (!label.dataset.refreshed) { label.dataset.refreshed = '1'; firmwareFound = null; setTimeout(() => refreshFirmware().catch(() => {}), 5000); }
@@ -1237,6 +1238,7 @@ async function openWifi() {
   $('#wifi-setup').hidden = true;
   $('#wifi-setup-line').value = '';
   $('#wifi-password').value = '';
+  $('#wifi-networks').hidden = true;
   delete $('#wifi-address').dataset.edited;
   wifiState = null;
   wifiButtons();
@@ -1247,6 +1249,8 @@ async function openWifi() {
 function wifiButtons() {
   const ready = !!(wifiState?.connected && wifiState?.supported) && !wifiBusy;
   for (const id of ['#wifi-pair', '#wifi-server-add', '#wifi-clear']) $(id).disabled = !ready;
+  $('#wifi-scan').hidden = !!wifiState?.connected && !wifiState.scan;  // an older firmware: only typing
+  $('#wifi-scan').disabled = !ready || !wifiState.scan;
   $('#wifi-address-save').disabled = !wifiState || !!wifiState.problem || wifiBusy;  // kept by the host, panel or not
 }
 async function renderWifi(state) {
@@ -1271,7 +1275,7 @@ async function renderWifi(state) {
   else add('Panel', 'Not connected', 'warn');
   if (!state.supported && state.connected) add('Wi-Fi', 'This panel firmware has no Wi-Fi yet. Update the firmware first.', 'warn');
   if (state.panel) {
-    const where = panel.state === 'connected' ? ` to ${panel.ssid} · ${panel.ip}${signalWords(panel.rssi)}` : panel.ssid ? ` (${panel.ssid})` : '';
+    const where = panel.state === 'connected' ? ` to ${panel.ssid} · ${panel.ip}${panel.channel ? panel.channel > 14 ? ' · 5 GHz' : ' · 2.4 GHz' : ''}${signalWords(panel.rssi)}` : panel.ssid ? ` (${panel.ssid})` : '';
     add('Panel Wi-Fi', (WIFI_STATES[panel.state] || panel.state) + where, panel.state === 'connected' ? 'good' : panel.state === 'failed' ? 'warn' : '');
   }
   add('This computer', state.paired ? 'Paired' : 'Not paired yet', state.paired ? 'good' : '');
@@ -1307,7 +1311,7 @@ async function wifiCall(command, data, done, buttonNode) {
   try {
     const state = await api('command/' + command, data);
     if (done) toast(done);
-    if (command === 'wifi-server') return state;
+    if (command === 'wifi-server' || command === 'wifi-scan') return state;
     await renderWifi(state.paired !== undefined ? state : undefined);
     return state;
   } catch (error) { showError(error); }
@@ -1317,6 +1321,30 @@ async function wifiCall(command, data, done, buttonNode) {
     wifiButtons();  // from the newest state, after the button's own
   }
 }
+/* The networks the panel itself can see. One click fills in the name; the password stays to be typed. */
+function signalBars(rssi) { return rssi >= -55 ? 4 : rssi >= -67 ? 3 : rssi >= -78 ? 2 : 1; }
+async function scanWifi(node) {
+  const box = $('#wifi-networks');
+  box.hidden = false;
+  box.replaceChildren(text('p', 'The panel is looking for networks. This takes a few seconds …', 'hint'));
+  const result = await wifiCall('wifi-scan', {}, '', node);
+  if (!result) { box.hidden = true; return; }
+  if (!result.networks.length) { box.replaceChildren(text('p', 'The panel found no networks. Move it closer to the router, or type the name.', 'hint')); return; }
+  box.replaceChildren(...result.networks.map(network => {
+    const bars = signalBars(network.rssi), about = [network.locked ? '' : 'open', network.ghz5 ? '5 GHz' : '2.4 GHz'].filter(Boolean).join(' · ');
+    const row = button('', () => {
+      $('#wifi-ssid').value = network.ssid;
+      box.hidden = true;
+      $('#wifi-password').focus();
+    }, 'wifi-network');
+    row.setAttribute('aria-label', `${network.ssid}, signal ${bars} of 4, ${about}`);
+    row.append(text('strong', network.ssid), text('small', about),
+      element('span', {class: 'wifi-bars', 'aria-hidden': 'true'}, ...[1, 2, 3, 4].map(n => element('i', n <= bars ? {class: 'on'} : {}))));
+    return row;
+  }));
+  if (document.activeElement === document.body || document.activeElement === node) box.querySelector('button').focus();
+}
+$('#wifi-scan').onclick = event => scanWifi(event.currentTarget).catch(showError);
 $('#wifi-open').onclick = () => openWifi().catch(showError);
 $('#wifi-close').onclick = () => $('#wifi-dialog').close();
 $('#wifi-dialog').addEventListener('close', () => { $('#wifi-password').value = ''; $('#wifi-setup-line').value = ''; $('#wifi-setup').hidden = true; });

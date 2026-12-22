@@ -62,3 +62,16 @@ volumes:
   `/data`, readable only by its user (uid 10001). Keep the volume private. To revoke the bridge, forget it in the
   editor's device list. The panel then refuses its key.
 - **Logs**: `docker logs tessera-t3-bridge`. Passwords and keys are never logged.
+
+### Optional T3 prompt suggestions
+
+Enable prompt suggestions in T3 Code. The host and bridge can subscribe to the open thread on T3's app
+WebSocket when both environment variables are set in the running process.
+
+- `TESSERA_T3_APP_URL` must match the configured T3 server address, including the scheme and any path prefix.
+- `TESSERA_T3_APP_TOKEN` is a private T3 app bearer session with orchestration read access. T3 refuses the
+  normal MCP sign-in token on this endpoint. Keep the session secret and use HTTPS across untrusted networks.
+
+Without these settings, or if the app stream is unavailable, regular T3 actions continue without suggestions.
+Update the panel firmware alongside the host or bridge. Answers from older firmware lack a question key and
+will be refused to prevent a delayed tap from answering a different question.

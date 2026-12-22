@@ -1,6 +1,7 @@
 // Shared between the virtual panel's own files (not the firmware's).
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -21,7 +22,7 @@ void sim_ota_boot();
 std::string sim_ota_state();
 void sim_link_start(int fd);
 void sim_wdt_start();
-void sim_wdt_forgive();
+void sim_wdt_jump(const std::function<void()> &move);
 void sim_wdt_remove_current();
 void sim_clock_set(double speed, int frozen);  // speed <= 0 keeps it; frozen -1 keeps it
 void sim_clock_advance(int64_t us);

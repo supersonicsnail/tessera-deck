@@ -352,7 +352,7 @@ static bool layout_load(const char *path)
     fclose(file);
     if (size == 0 || size > LAYOUT_MAX) return false;
     json.resize(size);
-    static deck_button_t buttons[DECK_MAX_BUTTONS];  /* static: up to 5 KB, and this runs once, at boot */
+    EXT_RAM_BSS_ATTR static deck_button_t buttons[DECK_MAX_BUTTONS];  /* static: up to 5 KB, and this runs once, at boot */
     int count = 0;
     deck_grid_t saved{};
     if (deck_model_layout_from_json(json.c_str(), nullptr, buttons, DECK_MAX_BUTTONS, &count, &saved) != DECK_LAYOUT_OK)
@@ -362,6 +362,7 @@ static bool layout_load(const char *path)
     const deck_grid_t grid = deck_model_grid();
     if (!deck_grid_equal(saved, grid)) count = deck_grid_convert(buttons, count, saved, grid);
     if (!deck_model_replace_buttons(buttons, count)) return false;
+    for(int i=0;i<count;++i)deck_image_restore(buttons[i].icon);
     struct stat info = {};
     if (stat(path, &info) == 0 && info.st_mtime > 1600000000) s_layout_saved_unix = info.st_mtime;
     ESP_LOGI(TAG, "restored the last layout from %s: %d buttons", path, count);
@@ -904,7 +905,9 @@ static void usb_console_task(void *)
                 cJSON_AddNumberToObject(reply,"notify",1);  /* shows AD_NOTIFY as a banner; older firmware gets a Windows notification */
                 cJSON_AddNumberToObject(reply,"statsMax",DECK_STATS_MAX);  /* readings on the status screen; a host that finds none sends 8 */
                 /* Sizes the host would otherwise assume (docs/GRID.md); the 1280 x 800 layout raises some of them. */
-                cJSON_AddNumberToObject(reply,"layoutMax",LAYOUT_MAX);cJSON_AddNumberToObject(reply,"imgSize",72);
+                cJSON_AddNumberToObject(reply,"layoutMax",LAYOUT_MAX);cJSON_AddNumberToObject(reply,"imgSize",deck_image_size(deck_model_grid().cols));
+                cJSON_AddNumberToObject(reply,"imgHas",1);
+                cJSON_AddNumberToObject(reply,"imgBpp",3);
                 cJSON_AddNumberToObject(reply,"railMax",DECK_RAIL_MAX);cJSON_AddNumberToObject(reply,"fadersMax",DECK_FADERS_MAX);
                 cJSON_AddNumberToObject(reply,"t3Max",DECK_T3_MAX);
                 cJSON_AddNumberToObject(reply,"todoMax",DECK_TODO_MAX);  /* the to-do screen: AD_TODO, and "todo" on the rail */
@@ -1382,6 +1385,19 @@ extern "C" void app_main(void)
     link_store_load();
     (void)wifi_service_init();  /* off until a network is stored; never blocks the boot */
     store_mount();
+#ifdef SIM_SDKCONFIG
+    if(const char* root=getenv("SIM_DIR")){
+        const std::string path=std::string(root)+"/images";
+        mkdir(path.c_str(),0755);
+        deck_image_store(path);
+    }
+#else
+    esp_vfs_littlefs_conf_t images = {};
+    images.base_path="/images";
+    images.partition_label="images";
+    images.format_if_mount_failed=true;
+    if(esp_vfs_littlefs_register(&images)==ESP_OK)deck_image_store(images.base_path);
+#endif
     grid_setup();
     layout_restore();
     todo_restore();
@@ -1464,7 +1480,5 @@ extern "C" void app_main(void)
     if (xTaskCreatePinnedToCore(usb_console_task, "ad_usb_console", 24576, nullptr, CONSOLE_TASK_PRIORITY, nullptr, 1) != pdPASS)
         ESP_LOGW(TAG, "USB console unavailable");
 
-    while (true) {
-        vTaskDelay(pdMS_TO_TICKS(1000));
-    }
+    /* Returning ends the main task and gives its 10 KB stack back: internal RAM that starting Wi-Fi needs. */
 }

@@ -1,4 +1,5 @@
 """Checks on the sensor install scripts and the workflows that build, audit and publish releases."""
+import json
 from pathlib import Path
 import re
 import shutil
@@ -10,7 +11,8 @@ import unittest
 from platform_marks import windows_only
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ('tools/lhm_release.ps1', 'tools/setup_sensors.ps1', 'tools/enable_sensors.ps1')
+sys.path.insert(0, str(ROOT / 'host'))
+SCRIPTS = ('tools/lhm_release.ps1', 'tools/setup_sensors.ps1', 'tools/enable_sensors.ps1', 'tools/allow_wifi_link.ps1')
 
 # Runs the elevated part of enable_sensors.ps1 (its last try block) with the scheduled task, process and console
 # cmdlets replaced by functions that print what was asked. Libre Hardware Monitor's exe requires administrator, so a
@@ -69,6 +71,25 @@ class SensorScriptTests(unittest.TestCase):
             result = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', command],
                                     capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, f'{script}: {result.stdout}{result.stderr}')
+
+    def test_the_wifi_rule_allows_only_the_panels_port_on_private_networks(self):
+        import panel_link
+        script = read('tools/allow_wifi_link.ps1')
+        self.assertRegex(script, rf"RemotePort\s+= {panel_link.PORT}\n")
+        for name, value in (('Direction', 'Outbound'), ('RemoteAddress', 'LocalSubnet'), ('Profile', 'Private')):
+            self.assertRegex(script, rf"{name}\s+= '{value}'\n")
+        self.assertNotIn('Inbound', script)  # the panel listens, this PC does not
+        # -Show returns before anything asks for administrator rights or touches the firewall
+        self.assertLess(script.index('if ($Show)'), script.index('Start-Process'))
+        self.assertLess(script.index('if ($Show)'), script.index('Get-NetFirewallRule'))
+
+    @unittest.skipUnless(shutil.which('powershell.exe'), 'needs Windows PowerShell')
+    def test_the_wifi_rule_can_be_shown_without_changing_the_firewall(self):
+        result = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+                                 str(ROOT / 'tools/allow_wifi_link.ps1'), '-Show'], capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rule = json.loads(result.stdout)
+        self.assertEqual((rule['Protocol'], rule['RemotePort'], rule['Profile']), ('TCP', 5747, 'Private'))
 
     def test_the_logon_task_runs_a_copy_only_administrators_can_change(self):
         # The Tessera folder is writable by every program the user runs: an elevated task started from there runs

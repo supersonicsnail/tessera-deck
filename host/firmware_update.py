@@ -1,4 +1,4 @@
-"""Firmware packages and USB installation for the Tessera panel.
+"""Firmware packages and installation over USB or Wi-Fi for the Tessera panel.
 
 A package is a zip with the ESP-IDF images and a manifest that names the board, the chip, the
 version, the host protocol and the SHA-256 of every image. Installing verifies all of that before a
@@ -7,7 +7,8 @@ stored on the panel survive) and reports progress.
 
 A panel that reports "ota":1 in its handshake receives the application over its own USB line protocol
 into the idle A/B slot; it verifies the image, boots it and goes back to the previous slot if the new
-firmware never confirms itself. Everything else uses esptool through the chip's ROM bootloader, which
+firmware never confirms itself. A paired panel without a cable gets it the same way over the encrypted Wi-Fi
+link (wifi_ota). Everything else uses esptool through the chip's ROM bootloader, which
 stays available however the flash ends up, so a failed update can always be retried.
 """
 from __future__ import annotations
@@ -338,6 +339,62 @@ def serial_ota(port: str, data: bytes, progress: Callable[[float], None], versio
         time.sleep(2)
 
 
+WIFI_BACK_SECONDS = 90  # restart, join the network again (every channel of both bands) and answer
+
+
+def wifi_ota(open_panel: Callable, data: bytes, progress: Callable[[float], None], version: str | None = None) -> None:
+    """Send the application over the encrypted Wi-Fi link, then wait until the panel is back and runs it.
+
+    `open_panel()` returns a connected PanelLink. The panel keeps its running firmware until it has checked a whole
+    image, so a connection that drops on the way costs nothing and the upload starts afresh once.
+    """
+    for attempt in (1, 2):
+        with contextlib.closing(open_panel()) as panel:
+            boot, sent = panel.info.get('bootId'), 0.0
+
+            def note(percent):
+                nonlocal sent
+                sent = percent
+                progress(percent)
+            try:
+                panel.ota_upload(data, note)
+            except OSError as exc:
+                if str(exc).startswith('AD_OTA_') or (attempt == 2 and sent < 100):
+                    raise  # the panel refused the image, or the link is too poor
+                if sent < 100:
+                    time.sleep(2)
+                    continue
+                # Everything arrived; only the answer to AD_OTA_END is missing. What the panel runs next tells.
+        info = await_wifi_panel(open_panel, boot)
+        if info is None:
+            raise InstallError('The panel took the new firmware and restarted, but it did not come back on Wi-Fi within '
+                               f'{WIFI_BACK_SECONDS} seconds. Connect the USB cable to see what it runs.')
+        if info.get('bootId') != boot and (not version or info.get('firmwareVersion') == version):
+            return
+        if info.get('bootId') != boot:
+            raise InstallError(f'The panel took firmware {version}, but runs {info.get("firmwareVersion")} after the '
+                               'restart: the new firmware did not start properly, and the panel went back by itself.')
+        if attempt == 2:
+            raise InstallError('The panel did not restart into the new firmware. It keeps the one it has.')
+
+
+def await_wifi_panel(open_panel: Callable, boot) -> dict | None:
+    """get_info of the panel once it has restarted. The old answer when it still runs since `boot` at the end of the
+    wait; None when it was not there at all."""
+    deadline, info = time.monotonic() + WIFI_BACK_SECONDS, None
+    while time.monotonic() < deadline:
+        time.sleep(1)
+        try:
+            with contextlib.closing(open_panel()) as panel:
+                info = panel.info
+        except (OSError, ValueError):  # restarting, or joining the network
+            info = None
+            continue
+        if info.get('bootId') != boot:
+            return info
+    return info
+
+
 def install(package: Package, port: str, identify: Callable[[str], dict | None], mode: str = 'app',
             force: bool = False, progress: Callable[[str, float], None] = lambda stage, percent: None,
             runner: Callable | None = None, ota: Callable | None = None) -> dict:
@@ -347,11 +404,18 @@ def install(package: Package, port: str, identify: Callable[[str], dict | None],
     firmware: allowed only with force=True after the chip check done by esptool) and raises
     PackageError for a device that is clearly not a Tessera panel. In 'app' mode a panel that reports
     "ota":1 is updated over its USB connection with `ota` (serial_ota by default) instead of esptool.
+    A `port` that starts with "wifi:" is the panel on the network: only 'app' works there, with `ota` given.
     A Tessera panel whose protocol this host does not speak comes back as {"protocolUnknown": True}
     and can only get the full install.
     """
+    wifi = port.startswith('wifi:')
+    if wifi and mode != 'app':
+        raise InstallError('A full install needs the USB cable: it rewrites the bootloader too. Connect the panel by USB, '
+                           'or choose "Update".')
     progress('checking', 0)
     info = identify(port)
+    if wifi and info is None:
+        raise InstallError('The panel did not answer on Wi-Fi. Try again, or connect the USB cable.')
     if info is None and not force:
         raise InstallError(f'{port} did not answer as a Tessera panel. If it is new, blank or its firmware is broken, '
                            'choose "Full install" and install again. '
@@ -377,10 +441,13 @@ def install(package: Package, port: str, identify: Callable[[str], dict | None],
             send = ota or (lambda *arguments: serial_ota(*arguments, version=package.version))
             send(port, package.app.data, lambda percent: progress('writing', percent))
         except (OSError, ValueError) as exc:  # TimeoutError is an OSError
+            if wifi:
+                raise InstallError(f'The update over Wi-Fi failed ({exc}). The panel keeps its current firmware. Try '
+                                   'again closer to the router, or connect the USB cable.') from exc
             raise InstallError(f'The update over USB failed ({exc}). The panel keeps its current firmware; '
                                'unplug and plug in the cable and try again.') from exc
         progress('done', 100)
-        return {'previous': previous, 'installed': package.version, 'mode': mode}
+        return {'previous': previous, 'installed': package.version, 'mode': mode, 'link': 'wifi' if wifi else 'usb'}
     with tempfile.TemporaryDirectory(prefix='tessera-firmware-') as folder:
         for image in package.images:
             (Path(folder) / image.name).write_bytes(image.data)

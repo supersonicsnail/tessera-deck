@@ -474,7 +474,9 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
 
     def resolve_icon(self, button):
         """Icon the panel can show; 'app' and missing images come from the open action."""
-        return self.assets.icon_for(button)
+        name = self.assets.icon_for(button)
+        size = getattr(self.panel, 'image_size', None)
+        return self.assets.panel_icon(name, size) if isinstance(size, int) else name
 
     def page_audio(self):
         """On the PC polling thread, read sessions only for pages with mixer widgets."""
@@ -594,6 +596,8 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                 self.note_grid(exc.grid)
                 buttons = self.current_buttons()
                 payload = json.dumps(buttons, sort_keys=True)
+                if hasattr(self.panel, 'push_assets'):
+                    self.panel.push_assets(buttons, self.assets)
                 self.panel.push_buttons(buttons, **named)
                 force = True  # the pages kept ahead were placed on the old grid
             self.panel.send_line('AD_CONTEXT ' + json.dumps({'profile': self.profile, 'page': self.page,
@@ -966,7 +970,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                     if line.startswith('AD_GRID '):
                         panel.grid_reply = line
                         panel.grid_done.set()
-                    if line.startswith(('AD_IMG_DATA ', 'AD_IMG_END ')):
+                    if line.startswith(('AD_IMG_DATA ', 'AD_IMG_END ', 'AD_IMG_HAS ')):
                         panel.asset_reply = line
                         panel.asset_done.set()
                         if line.startswith('AD_IMG_DATA OK '):
@@ -1016,7 +1020,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                             self.enqueue(('mute', message['id'][:80]))
                         elif message.get('type') == 't3' and message.get('do') in T3_ACTIONS and isinstance(message.get('id', ''), str):
                             self.last_activity = time.monotonic()
-                            self.t3.act({key: message[key] for key in ('do', 'id', 'a', 'r', 'w', 'for') if key in message})
+                            self.t3.act({key: message[key] for key in ('do', 'id', 'a', 'r', 'w', 'for', 'k') if key in message})
                         elif message.get('type') == 'todo':
                             self.todo.act(message)
                         elif message.get('type') == 'info' and message.get('bootId') != self.device_info.get('bootId'):

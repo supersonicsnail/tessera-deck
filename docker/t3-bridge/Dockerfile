@@ -18,7 +18,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 TESSERA_DATA=/data TESSERA_HOST
 # Only the pinned packages the bridge imports, with the hashes from the host's lock file.
 COPY host/requirements.lock /tmp/requirements.lock
 COPY docker/t3-bridge/pick_requirements.py /tmp/pick_requirements.py
-RUN python /tmp/pick_requirements.py /tmp/requirements.lock cryptography cffi pycparser pyserial > /tmp/bridge.txt \
+RUN python /tmp/pick_requirements.py /tmp/requirements.lock cryptography cffi pycparser pyserial websockets > /tmp/bridge.txt \
     && pip install --no-cache-dir --require-hashes --only-binary=:all: -r /tmp/bridge.txt \
     && rm /tmp/requirements.lock /tmp/pick_requirements.py /tmp/bridge.txt
 

@@ -219,6 +219,7 @@ typedef struct {
     char project[64];
     uint8_t state;
     deck_t3_question_t questions[DECK_T3_QUESTIONS_MAX];
+    char request_key[9];
     uint8_t question_count;
     char replies[DECK_T3_REPLIES_MAX][256];
     uint8_t reply_count;

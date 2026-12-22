@@ -25,7 +25,7 @@ The host and the panel talk over UART0 of the ESP32-P4 at 921600 baud, through t
 | `AD_NIGHT HH:MM HH:MM <level>` or `AD_NIGHT off` | `AD_NIGHT OK` or `INVALID` | The night hours (from, to, level 1–100), sent on connect and when they change. The panel keeps them and uses them by itself for the away clock. |
 | `AD_CFG_BEGIN`, `AD_CFG_DATA <chunk>`, `AD_CFG_END` | `AD_CFG_BEGIN OK`, none, then `AD_CFG_END OK <keys>`, `INVALID`, `TOO_BIG <layoutMax>` or (protocol 5) `GRID <cols>x<rows>` | Pushes the key layout (JSON, chunked). See [Layout](#layout). |
 | `AD_GRID <cols>x<rows>` | `AD_GRID OK <cols>x<rows>` or `AD_GRID INVALID` | Switches to one of the panel's `grids` and keeps the choice (protocol 5). The keys on show are rearranged by the rules in [Key grids](GRID.md). The host takes the grid from the answer and pushes the page for the new grid. |
-| `AD_IMG_BEGIN <id> <bytes> <crc32> [ack]`, `AD_IMG_DATA <offset> <hex>`, `AD_IMG_END` | `AD_IMG_END OK <id>`, `INVALID` or `FULL`; with `ack` also `AD_IMG_DATA OK <bytes received>` or `AD_IMG_DATA INVALID` | Uploads a key image. `FULL` means the image cache (8 MiB) cannot hold it. See [Image upload](#image-upload). |
+| `AD_IMG_BEGIN <id> <bytes> <crc32> [ack]`, `AD_IMG_DATA <offset> <hex>`, `AD_IMG_END` | `AD_IMG_END OK <id>`, `INVALID` or `FULL`; with `ack` also `AD_IMG_DATA OK <bytes received>` or `AD_IMG_DATA INVALID` | Uploads a key image. `FULL` means the image cache (16 MiB) cannot hold it. See [Image upload](#image-upload). |
 | `AD_CONTEXT {"profile":"…","page":"…","canBack":true}` | `AD_CONTEXT OK` or `INVALID` | Profile, page and back state for the header. It may also carry `pageNo` and `pages` (the page's place among the pages a swipe moves between, from 1; left out inside a folder) and `profileNo` and `profiles`: the panel draws the page dots from them and asks for no step past either end. |
 | `AD_FEEDBACK ok <id>` or `AD_FEEDBACK alert <id>` | `AD_FEEDBACK OK` or `INVALID` | Ends the pressed highlight with a green or red flash. |
 | `AD_BRIGHTNESS <1-100>` | `AD_BRIGHTNESS OK <level>`, `FAILED <level>` or `INVALID` | Sets the backlight and stores the level on the panel. |
@@ -44,7 +44,8 @@ The host and the panel talk over UART0 of the ESP32-P4 at 921600 baud, through t
 | `AD_RAIL {"rail":[…]}` | `AD_RAIL OK` or `INVALID` | The rail's buttons, at most 7 (protocol 4). |
 | `AD_TODO {"i":N,"n":N,"ack":N,"items":[…]}` | `AD_TODO OK` or `INVALID` | Piece `i` of `n` of the to-do list, up to `todoMax` (40) tasks. Sent only to a panel with `todoMax`. See [To-do screen](#to-do-screen). |
 | `AD_VIEW keys`, `t3`, `mixer`, `status` or `todo` | `AD_VIEW OK` or `INVALID` | Brings one screen forward (protocol 4; `todo` with `todoMax`). |
-| `AD_OTA_BEGIN <bytes> <sha256>`, `AD_OTA_DATA <offset> <hex>`, `AD_OTA_END`, `AD_OTA_ABORT` | see [Firmware update](#firmware-update) | Updates the firmware over USB. |
+| `AD_WIFI_SCAN`, `AD_WIFI_NETWORKS` | `AD_WIFI_SCAN OK`/`FAILED`, `{"type":"wifi_networks",…}` | Needs `"wifiScan":1`. Looks for Wi-Fi networks, and reads what was found (docs/WIFI.md). Not for a server device. |
+| `AD_OTA_BEGIN <bytes> <sha256>`, `AD_OTA_DATA <offset> <hex>`, `AD_OTA_END`, `AD_OTA_ABORT` | see [Firmware update](#firmware-update) | Updates the firmware over USB, or over Wi-Fi from a paired computer. |
 | `AD_PRESS <id>` | `AD_PRESS OK` or `UNKNOWN` | A synthetic key press. Only `tests/hardware_smoke.py` uses it. |
 | `FQ_UI_STATUS` | `FQ_UI_STATUS {"screen":N,"labels":"…"}` | A debug dump of the visible text. The host never sends it. |
 | `FQ_BENCH` | `FQ_BENCH {"budgetMs":16.7,"refreshHz":60.0,"turned":true,"screens":[…],"memory":{…}}` | A speed test, never sent by the host. `budgetMs` is one scan of the panel (`refreshHz`). For each screen: a whole redraw as shown (`frame`) and LVGL's drawing alone (`draw`), in ms, and the same with stripes drawn upright and turned by the PPA (`uprightFrame`, `uprightDraw`). `memory`: on the board, how long the PPA, DMA and CPU take to move one full frame. Takes a few seconds and ends on the keys screen. |
@@ -94,7 +95,7 @@ A color is a hex string. A wrong color, an unknown `k` or a missing name makes t
 
 | Message | When | What the host does |
 |---|---|---|
-| `{"type":"info","boardId":"tessera-p4-ws10","firmwareVersion":"…","protocol":5,"bootId":N,"uptime":N,"heap":N,"psramFree":N,"w":N,"h":N,"imgCache":N,"reset":"…","ota":1,"imgAck":1,"notify":1,"statsMax":12,"layoutMax":N,"imgSize":72,"railMax":7,"fadersMax":5,"t3Max":6,"layoutSaved":N,"draws":N,"drawMaxMs":N,"cols":7,"rows":4,"grids":[[6,3],[7,4],[8,4]]}` | The answer to `get_info` | Accepts a board id from `BOARD_IDS` in `host/panel_serial.py` and a supported protocol. See [Handshake fields](#handshake-fields). |
+| `{"type":"info","boardId":"tessera-p4-ws10","firmwareVersion":"…","protocol":5,"bootId":N,"uptime":N,"heap":N,"psramFree":N,"w":N,"h":N,"imgCache":N,"reset":"…","ota":1,"imgAck":1,"notify":1,"statsMax":12,"layoutMax":N,"imgSize":112,"imgBpp":3,"imgHas":1,"railMax":7,"fadersMax":5,"t3Max":6,"layoutSaved":N,"draws":N,"drawMaxMs":N,"cols":7,"rows":4,"grids":[[6,3],[7,4],[8,4]]}` | The answer to `get_info` | Accepts a board id from `BOARD_IDS` in `host/panel_serial.py` and a supported protocol. See [Handshake fields](#handshake-fields). |
 | `{"type":"deck_event","id":N,"button":N,"label":"…","hold":true}` | A key was pressed. `hold` is present for a long press. `button` is the key's slot in the panel's grid. | Runs the key's actions. |
 | `{"type":"wake"}` | A touch woke the dimmed panel. | Resets the idle timer. No key is pressed. |
 | `{"type":"brightness","level":N}` | The brightness slider was released. | Stores the level (1 to 100). |
@@ -116,9 +117,10 @@ A color is a hex string. A wrong color, an unknown `k` or a missing name makes t
 | `boardId`, `firmwareVersion`, `protocol` | Identify the panel. The protocol number is the panel's own. |
 | `bootId`, `uptime` | A new `bootId` tells the host the panel restarted. `uptime` is in seconds. |
 | `heap`, `psramFree` | Free internal and external memory in bytes. |
-| `w`, `h`, `imgCache` | The screen size in pixels and the size of the image cache in bytes. 1280 × 800 and 8 MiB. |
+| `w`, `h`, `imgCache` | The screen size in pixels and the size of the image cache in bytes. 1280 × 800 and 16 MiB. |
 | `reset` | Why the panel last started: `poweron`, `sw`, `panic`, `int_wdt`, `task_wdt`, `wdt`, `brownout`, `deepsleep`, `ext` or `unknown`. The host warns about `panic`, `int_wdt`, `task_wdt`, `wdt` and `brownout`. |
 | `ota` | `1` when the panel accepts `AD_OTA_*`. Missing on older firmware. |
+| `wifiScan` | `1` when the panel accepts `AD_WIFI_SCAN`. |
 | `bin` | The most bytes one binary piece (`AD_IMG_BIN`, `AD_OTA_BIN`) may carry: 16384. The host uses binary pieces only over Wi-Fi. |
 | `imgAck` | `1` when `AD_IMG_BEGIN` takes `ack` and the panel then acknowledges image data. Missing on older firmware: the host sends 160-byte lines and pauses 10 ms after every 4. |
 | `layoutSaved` | Unix time of the saved offline layout, 0 when unknown. Missing on older firmware. |
@@ -128,7 +130,7 @@ A color is a hex string. A wrong color, an unknown `k` or a missing name makes t
 | `cols`, `rows`, `grids` | Protocol 5 only: the panel's key grid, and every grid `AD_GRID` can switch to, as `[[6,3],[7,4],[8,4]]`. A panel without them is 6 × 3. See [Key grids](GRID.md). |
 | `ahead` | `1` when the panel keeps the pages either side of the shown one. See [Pages kept ahead](#pages-kept-ahead). Missing on older firmware. |
 | `layoutMax` | The largest layout in bytes `AD_CFG` takes. Missing on older firmware, which takes 8,192. |
-| `imgSize`, `railMax`, `fadersMax` | The key image size in pixels (72), and how many rail buttons (7) and faders (5) the panel shows. Missing on older firmware, which has those values. |
+| `imgSize`, `railMax`, `fadersMax` | The key image size in pixels (160 for 6×3, 112 for 7×4, 104 for 8×4, 72 on older panels), and how many rail buttons (7) and faders (5) the panel shows. Missing on older firmware, which has those values. |
 | `t3Max` | How many threads the T3 screen shows (6). Only a panel that sends it gets `AD_T3`. |
 | `todoMax` | How many tasks the to-do screen keeps (40). Only a panel that sends it gets `AD_TODO` and a `todo` rail button. |
 | `wifi`, `link`, `devices`, `linkPort` | Protocol 6 only: `{"state","ssid","ip","rssi"}` (`off`, `connecting`, `connected` or `failed`; never the password), which link asked (`usb` or `wifi`), how many devices are paired, and the TCP port of the link (5747). See [Wi-Fi link](WIFI.md). |
@@ -147,11 +149,17 @@ The panel sorts the list itself (important, then by day due, then Google's order
 
 The T3 screen shows your [T3 Code](https://github.com/pingdotgg/t3code) threads. The host reads them over T3 Code's MCP endpoint (`/mcp`) with a token it gets once, when you sign in on the editor's T3 Code page: your browser opens T3 Code's approval page (OAuth with PKCE), and you paste the address it lands on into the editor. The token is sealed (Windows DPAPI, Linux keyring) in `host/t3.local.json`, which never goes into a profile or an export. The host shows the working and waiting threads and those finished in the last three hours, waiting ones first; a thread's delegates are left out.
 
-The panel can show one suggested next message from the `r` list in `AD_T3_DETAIL`. The current host does not fetch suggestions from T3, so this list stays empty.
+The host includes an eight-character key `k` in `AD_T3_DETAIL` for a question or suggestion. The panel echoes it on `answer` and suggested `reply` taps. Update firmware and host together. The host rejects missing or stale keys.
+
+The panel can show one suggested next message from the `r` list in `AD_T3_DETAIL`. The host or bridge subscribes to the open thread through the [optional T3 app WebSocket](../docker/t3-bridge/README.md#optional-t3-prompt-suggestions). Without an app session the list stays empty.
 
 ## Image upload
 
-`AD_IMG_BEGIN <id> <bytes> <crc32>` starts an upload of an ADI1 image of at most 320,000 bytes. `AD_IMG_DATA <offset> <hex>` lines follow in order, and `AD_IMG_END` stores the image and is the only line answered.
+With `imgHas: 1`, the host sends `AD_IMG_HAS <id>` before sending an unknown image. The panel replies `AD_IMG_HAS OK` if the image is in RAM or was restored from LittleFS, otherwise `AD_IMG_HAS MISS`. The host uploads only on a miss. The panel restores the saved layout's images at boot. Flash storage is best effort.
+
+ADI1 carries up to four frames, each at most 160 × 160. The run format stays BGRA. With `imgBpp: 3`, cache accounting uses three decoded bytes per pixel (RGB565 followed by a separate alpha plane). Older panels use four.
+
+`AD_IMG_BEGIN <id> <bytes> <crc32>` starts an upload of an ADI1 image of at most 512,031 bytes. `AD_IMG_DATA <offset> <hex>` lines follow in order, and `AD_IMG_END` stores the image and is the only line answered.
 
 **Binary pieces (Wi-Fi).** Over the encrypted Wi-Fi link the host sends the data of an upload begun with `ack`, or of a firmware update, as raw bytes instead of hex: a line `AD_IMG_BIN <offset> <length>` (or `AD_OTA_BIN <offset> <length>`) followed at once by exactly `<length>` bytes, at most `bin` (16384). The panel takes those bytes before reading lines again and answers each piece as it answers data lines: `AD_IMG_DATA OK <bytes received>` or `AD_IMG_DATA INVALID`, `AD_OTA_DATA OK <bytes received>` or `AD_OTA_DATA FAIL <reason>`. A piece whose bytes stop for 2 seconds is given up and refused. A device that may not upload (a server) gets `AD_IMG_BIN DENIED` and its bytes are dropped, never read as lines. Over USB the hex lines stay: the binary pieces halve the bytes, which matters on Wi-Fi with its larger messages.
 

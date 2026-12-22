@@ -1,5 +1,8 @@
 #include "deck_images.h"
 #include <map>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <cstdlib>
 #include <set>
 #include <mutex>
 #include <cstring>
@@ -32,12 +35,10 @@ bool id_ok(const char* id) {
     for(int i=3;i<15;++i)if(hex(id[i])<0)return false;
     return true;
 }
-// Decoded RGBA bytes kept between pages; PANEL_CACHE_BYTES in host/panel_serial.py, which get_info's "imgCache" overrides.
-constexpr size_t CacheLimit=8*1024*1024;
-// The host uploads a page's images before its layout and trims its own record only afterwards, so an upload may
-// pass CacheLimit by one page of images (18 keys of 72x72x12 frames at 8 MiB, the same share of a smaller cache);
-// beyond that an upload is refused.
-constexpr size_t UploadLimit=CacheLimit+size_t(uint64_t(18*72*72*4*12)*CacheLimit/(8*1024*1024));
+// One additional 6x3 page of four-frame images can be in flight before its layout.
+constexpr size_t CacheLimit=16*1024*1024, UploadLimit=CacheLimit+18*160*160*3*4;
+constexpr size_t MaxBlob=7+4*(6+160*160*5);
+std::string store;
 std::map<std::string,uint32_t> last_used;  // insertion order, renewed when a layout uses the image (as on the host)
 uint32_t use_tick=0;
 uint32_t generation=0;  // bumped per insert: a full cache swaps one image for another without changing the count
@@ -61,14 +62,15 @@ bool admit(const std::string& id,const std::shared_ptr<const DeckImage>& image) 
     if(incoming>CacheLimit)return false;
     auto same=images.find(id);
     const size_t replaced=same==images.end()?0:image_bytes(*same->second);  // a replacement frees its predecessor
-    while(cache_bytes()-replaced+incoming>UploadLimit)if(!evict_oldest({},true,id))return false;
+    while(cache_bytes()-replaced+incoming>UploadLimit || (!replaced && images.size()>=1024))if(!evict_oldest({},true,id))return false;
     images[id]=image;last_used[id]=++use_tick;++generation;
     return true;
 }
-std::shared_ptr<DeckImage> decode() {
-    if(staging.size()!=expected||crc32(staging)!=crc||expected<7||memcmp(staging.data(),"ADI1",4))return {};
+std::shared_ptr<DeckImage> decode(const std::vector<uint8_t>& staging,uint32_t crc) {
+    const size_t expected=staging.size();
+    if(expected<7||crc32(staging)!=crc||memcmp(staging.data(),"ADI1",4))return {};
     const int w=staging[4],h=staging[5],count=staging[6];
-    if(w<1||w>72||h<1||h>72||count<1||count>12)return {};
+    if(w<1||w>160||h<1||h>160||count<1||count>4)return {};
     auto image=std::make_shared<DeckImage>();image->width=w;image->height=h;
     size_t at=7;
     for(int f=0;f<count;++f) {
@@ -77,17 +79,57 @@ std::shared_ptr<DeckImage> decode() {
         uint32_t len=0;for(int i=0;i<4;++i)len|=uint32_t(staging[at+2+i])<<(8*i);
         at+=6;
         if(duration<40||duration>60000||len%5||len>expected-at)return {};
-        const size_t end=at+len;std::vector<uint8_t> pixels;pixels.reserve(w*h*4);
+        const size_t end=at+len;const size_t area=w*h;
+        // LVGL RGB565A8 is a packed little-endian color plane followed by one alpha byte per pixel.
+        std::vector<uint8_t> pixels(area*3);
+        size_t pos=0;
         while(at<end) {
             const int run=staging[at++];
-            if(!run||pixels.size()+run*4>size_t(w*h*4))return {};
-            for(int n=0;n<run;++n)pixels.insert(pixels.end(),staging.data()+at,staging.data()+at+4);
+            if(!run||pos+run>area)return {};
+            const uint16_t color=((staging[at+2]&248)<<8)|((staging[at+1]&252)<<3)|(staging[at]>>3);
+            for(int n=0;n<run;++n,++pos) {
+                pixels[pos*2]=color&255;
+                pixels[pos*2+1]=color>>8;
+                pixels[area*2+pos]=staging[at+3];
+            }
             at+=4;
         }
-        if(pixels.size()!=size_t(w*h*4))return {};
+        if(pos!=area)return {};
         image->frames.push_back(std::move(pixels));image->durations.push_back(duration);
     }
     return at==expected?image:nullptr;
+}
+// The flash cache is expendable. Publish only complete files, reclaiming an old
+// entry on space pressure. Never hold the UI's image mutex during filesystem I/O.
+bool drop_oldest_file() {
+    DIR* dir=opendir(store.c_str());
+    if(!dir)return false;
+    std::string oldest;
+    time_t stamp=0;
+    while(auto* entry=readdir(dir)) {
+        if(!id_ok(entry->d_name))continue;
+        auto path=store+"/"+entry->d_name;
+        struct stat info{};
+        if(!stat(path.c_str(),&info)&&(oldest.empty()||info.st_mtime<stamp)){
+            oldest=path;stamp=info.st_mtime;
+        }
+    }
+    closedir(dir);
+    return !oldest.empty()&&!remove(oldest.c_str());
+}
+void persist() {
+    if(store.empty())return;
+    const auto temp=store+"/pending",path=store+"/"+pending;
+    do {
+        FILE* file=fopen(temp.c_str(),"wb");
+        if(!file)return;
+        bool ok=fwrite(&crc,1,sizeof crc,file)==sizeof crc &&
+                fwrite(staging.data(),1,expected,file)==expected;
+        if(!fclose(file)&&ok&&!rename(temp.c_str(),path.c_str()))return;
+        const int error=errno;
+        remove(temp.c_str());
+        if(error!=ENOSPC)return;
+    } while(drop_oldest_file());
 }
 // Appends one AD_IMG_DATA line's hex digits at `offset`; false refuses the upload.
 bool append(unsigned offset,const char* raw) {
@@ -101,6 +143,25 @@ std::shared_ptr<const DeckImage> deck_image_get(const char* id) {
     std::lock_guard<std::mutex> guard(lock);
     auto it=images.find(id);
     return it==images.end()?nullptr:it->second;
+}
+void deck_image_store(const std::string& directory) {store=directory;}
+bool deck_image_restore(const char* id) {
+    if(!id_ok(id))return false;
+    if(deck_image_get(id))return true;
+    if(store.empty())return false;
+    const auto path=store+"/"+id;
+    struct stat info{};
+    if(stat(path.c_str(),&info)||info.st_size<11||size_t(info.st_size)>MaxBlob+4)return false;
+    FILE* file=fopen(path.c_str(),"rb");
+    if(!file)return false;
+    uint32_t checksum;
+    std::vector<uint8_t> blob(info.st_size-4);
+    bool ok=fread(&checksum,1,4,file)==4&&fread(blob.data(),1,blob.size(),file)==blob.size();
+    fclose(file);
+    auto image=ok?decode(blob,checksum):nullptr;
+    if(!image)return false;
+    std::lock_guard<std::mutex> guard(lock);
+    return admit(id,image);
 }
 size_t deck_image_cache_limit() {return CacheLimit;}
 void deck_image_cache_stats(size_t* bytes,size_t* count) {
@@ -126,12 +187,14 @@ void deck_image_bytes(unsigned offset,const uint8_t* data,size_t length,std::str
     response="AD_IMG_DATA OK "+std::to_string(staging.size());
 }
 bool deck_image_command(const char* line,std::string& response) {
-    if(!strncmp(line,"AD_IMG_BEGIN ",13)) {
+    if(!strncmp(line,"AD_IMG_HAS ",11)) {
+        response=deck_image_restore(line+11)?"AD_IMG_HAS OK":"AD_IMG_HAS MISS";
+    } else if(!strncmp(line,"AD_IMG_BEGIN ",13)) {
         char id[32]{},mode[4]{},extra;unsigned length=0,checksum=0;
         pending.clear();staging.clear();expected=0;
         const int fields=sscanf(line+13,"%31s %u %u %3s %c",id,&length,&checksum,mode,&extra);
         acking=fields==4&&!strcmp(mode,"ack");  // a refused upload with "ack" still answers its first line
-        if((fields==3||acking)&&id_ok(id)&&length>=7&&length<=320000) {
+        if((fields==3||acking)&&id_ok(id)&&length>=7&&length<=MaxBlob) {
             pending=id;expected=length;crc=checksum;staging.reserve(length);
         }
     } else if(!strncmp(line,"AD_IMG_DATA ",12)) {
@@ -145,13 +208,14 @@ bool deck_image_command(const char* line,std::string& response) {
             pending.clear();acking=false;response="AD_IMG_DATA INVALID";
         }
     } else if(!strcmp(line,"AD_IMG_END")) {
-        auto image=pending.empty()?nullptr:decode();
+        auto image=pending.empty()?nullptr:decode(staging,crc);
         bool full=false;
         if(image) {
             std::lock_guard<std::mutex> guard(lock);
             full=!admit(pending,image);
             if(!full)response="AD_IMG_END OK "+pending;
         }
+        if(image&&!full)persist();
         if(response.empty())response=full?"AD_IMG_END FULL":"AD_IMG_END INVALID";
         pending.clear();std::vector<uint8_t>().swap(staging);expected=0;acking=false;
     } else return false;

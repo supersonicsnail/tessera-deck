@@ -6,10 +6,13 @@ import json
 import queue
 import socket
 import threading
+import time
 from pathlib import Path
 
 
 ANSWER_SECONDS = 5
+SCAN_SECONDS = 35  # the panel gives up after 15 s, and the Wi-Fi chip may have to start first
+SCAN_POLL_SECONDS = 0.5
 
 
 def _link():
@@ -45,7 +48,8 @@ class WifiMixin:
 
     def note_answer(self, panel, line: str) -> bool:
         """Reader thread: keep a Wi-Fi answer for wifi_ask. True when the line was one."""
-        if line.startswith(('AD_WIFI_', 'AD_LINK_')) or line.startswith(('{"type":"wifi"', '{"type":"devices"')):
+        if line.startswith(('AD_WIFI_', 'AD_LINK_')) or line.startswith(('{"type":"wifi"', '{"type":"wifi_networks"',
+                                                                             '{"type":"devices"')):
             answers = getattr(panel, 'answers', None)
             if answers is not None:
                 try:
@@ -83,7 +87,8 @@ class WifiMixin:
         result = {'paired': settings.paired(), 'address': data.get('address', ''), 'manual': data.get('manual', ''),
                   'link': 'wifi' if self.on_wifi_link() else 'usb' if self.panel is not None else 'none',
                   'connected': self.panel is not None and not self.connection_failed.is_set(),
-                  'supported': bool(self.device_info.get('linkPort')), 'name': device_label()}
+                  'supported': bool(self.device_info.get('linkPort')), 'name': device_label(),
+                  'scan': bool(self.device_info.get('wifiScan'))}
         if result['connected'] and result['supported']:
             with self.wifi_lock:
                 try:
@@ -95,6 +100,24 @@ class WifiMixin:
         for device in result.get('devices', []):
             device['this'] = device.get('id') == own
         return result
+
+    def wifi_scan(self) -> dict:
+        """The networks the panel can see, strongest first: what it will be able to join, not what this computer sees."""
+        if not self.device_info.get('wifiScan'):
+            raise OSError('This panel firmware cannot look for networks: type the name, or update the firmware')
+        with self.wifi_lock:
+            if self.wifi_ask('AD_WIFI_SCAN', 'AD_WIFI_SCAN') != 'AD_WIFI_SCAN OK':
+                raise OSError('The panel could not look for networks. Type the name instead.')
+            deadline = time.monotonic() + SCAN_SECONDS
+            while time.monotonic() < deadline:
+                time.sleep(SCAN_POLL_SECONDS)
+                answer = json.loads(self.wifi_ask('AD_WIFI_NETWORKS', '{"type":"wifi_networks"'))
+                if answer.get('state') == 'done':
+                    # A name that is not UTF-8 arrives with replacement characters and could not be sent back.
+                    return {'networks': [item for item in answer['networks'] if '\ufffd' not in item['ssid']]}
+                if answer.get('state') == 'failed':
+                    break
+        raise OSError('The panel could not look for networks. Try again, or type the name.')
 
     def wifi_pair(self, ssid: str, password: str, name: str | None = None) -> dict:
         """Give the panel the network and this computer's key. Over USB, or over this computer's own Wi-Fi link."""

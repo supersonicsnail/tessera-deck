@@ -588,6 +588,27 @@ class Persistence(PanelCase):
             self.panel.sleep(100)
         self.assertTrue(layout.exists(), 'the layout was never written to flash')
 
+    def test_native_images_survive_restart(self):
+        import struct
+        import zlib
+        for grid, size in [('6x3', 160), ('8x4', 104), ('7x4', 112)]:
+            self.assertEqual(self.link.request('AD_GRID ' + grid, 'AD_GRID '), 'AD_GRID OK ' + grid)
+            info = self.link.info()
+            self.assertEqual((info['imgSize'], info['imgBpp'], info['imgCache']), (size, 3, 16 << 20))
+        name = 'im:0123456789ab'
+        lookup = 'AD_IMG_HAS ' + name
+        self.assertEqual(self.link.request(lookup, 'AD_IMG_HAS '), 'AD_IMG_HAS MISS')
+        runs = b''.join(bytes((min(255, 112*112-i), 0, 0, 255, 128)) for i in range(0, 112*112, 255))
+        blob = b'ADI1' + bytes((112, 112, 1)) + struct.pack('<HI', 100, len(runs)) + runs
+        self.link.send(f'AD_IMG_BEGIN {name} {len(blob)} {zlib.crc32(blob)}')
+        self.link.send('AD_IMG_DATA 0 ' + blob.hex())
+        self.assertEqual(self.link.request('AD_IMG_END', 'AD_IMG_END '), 'AD_IMG_END OK ' + name)
+        self.push_and_wait_saved([dict(self.BUTTONS[0], icon=name)])
+        self.panel.restart()
+        self.panel.wait_booted()
+        (self.panel.dir / 'images' / name).unlink()
+        self.assertEqual(self.link.request(lookup, 'AD_IMG_HAS '), 'AD_IMG_HAS OK')
+
     def test_a_layout_survives_a_restart(self):
         self.push_and_wait_saved(self.BUTTONS)
         self.panel.restart()
@@ -752,7 +773,7 @@ T3_LANES = json.dumps({'t3': [
     {'id': '0000000a', 'n': 'Pick the scroll approach', 'p': 'tessera-deck', 's': 'w', 'x': '', 'at': '11:05'},
     {'id': '0000000b', 'n': 'Port the touch driver', 'p': 'tessera-deck', 's': 'r', 'x': 'Running tests', 'at': '11:02'},
     {'id': '0000000c', 'n': 'Nightly build', 'p': 'tessera-deck', 's': 'f', 'x': 'dram0 overflowed', 'at': '08:15'}]})
-T3_QUESTION = json.dumps({'id': '0000000a', 'n': 'Pick the scroll approach', 'p': 'tessera-deck', 's': 'w',
+T3_QUESTION = json.dumps({'id': '0000000a', 'n': 'Pick the scroll approach', 'p': 'tessera-deck', 'k': 'abc123_-', 's': 'w',
                           'q': [{'h': 'Scrolling', 't': 'How should long messages scroll?', 'o': ['Snapshot', 'Label']},
                                 {'h': 'Fonts', 't': 'Which sizes?', 'o': ['24', '30', '34'], 'm': 1}],
                           'r': ['Now open a pull request']})
@@ -883,7 +904,7 @@ class T3Screen(PanelCase):
             self.panel.sleep(150)
         self.link.heartbeat()
         self.panel.tap_text('Send answer')
-        self.assertEqual(self.link.json('t3'), {'type': 't3', 'do': 'answer', 'id': '0000000a', 'a': [1, [0, 2]]})
+        self.assertEqual(self.link.json('t3'), {'type': 't3', 'do': 'answer', 'id': '0000000a', 'k': 'abc123_-', 'a': [1, [0, 2]]})
         self.panel.sleep(150)
         self.assertIsNotNone(self.panel.find('Sent') or self.panel.find('Your answers'))
         back = next(item['box'] for item in self.panel.ui_tree()
@@ -908,7 +929,7 @@ class T3Screen(PanelCase):
         self.assertIsNotNone(self.panel.find('Now open a pull request'))
         self.link.heartbeat()
         self.panel.tap_text('Send')
-        self.assertEqual(self.link.json('t3'), {'type': 't3', 'do': 'reply', 'id': '0000000b', 'r': 0})
+        self.assertEqual(self.link.json('t3'), {'type': 't3', 'do': 'reply', 'id': '0000000b', 'k': 'abc123_-', 'r': 0})
         self.link.request('AD_T3_DETAIL ' + json.dumps(dict(detail, n='Port the touch driver (2)')), 'AD_T3_DETAIL ')
         self.panel.sleep(200)  # the same state and no questions: the column keeps saying it was sent
         self.assertIsNotNone(self.panel.find('Sent'))
@@ -942,17 +963,21 @@ class T3Screen(PanelCase):
 
     def test_the_message_scrolls_and_keeps_its_place_when_sent_again(self):
         self.open_question()
+        # Compare the message viewport, excluding the clock and connection indicator.
+        message = (170, 130, 710, 680)
+        self.link.heartbeat()
         with self.panel.frame_steps():
-            before = self.panel.screenshot()
+            before = self.panel.screenshot().crop(message)
             self.panel.swipe(450, 650, 450, 250, ms=300)
             self.panel.sleep(800)
-            scrolled = self.panel.screenshot()
+            scrolled = self.panel.screenshot().crop(message)
         self.assertNotEqual(before.tobytes(), scrolled.tobytes(), 'the message did not move')
+        self.link.heartbeat()
         for line in t3_text_lines('0000000a', T3_LONG):  # the host sends the same words again on every poll
             self.link.request(line, 'AD_T3_TEXT ')
         with self.panel.frame_steps():
             self.panel.sleep(300)
-        self.assertEqual(scrolled.tobytes(), self.panel.screenshot().tobytes(), 'the same words moved the message')
+        self.assertEqual(scrolled.tobytes(), self.panel.screenshot().crop(message).tobytes(), 'the same words moved the message')
         self.assertAlive()
 
     def test_text_pieces_out_of_order_or_for_another_thread_are_refused(self):
