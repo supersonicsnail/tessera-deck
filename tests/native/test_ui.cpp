@@ -320,7 +320,7 @@ static const char* const T3Lanes=R"({"t3":[
  {"id":"0000000a","n":"Pick the scroll approach","p":"tessera-deck","s":"w","x":"","at":"11:05"},
  {"id":"0000000b","n":"Port the touch driver","p":"tessera-deck","s":"r","x":"Running tests","at":"11:02"},
  {"id":"0000000c","n":"Nightly build","p":"tessera-deck","s":"d","x":"Merged","at":"09:40"}]})";
-static const char* const T3Question=R"({"id":"0000000a","n":"Pick the scroll approach","p":"tessera-deck","s":"w",
+static const char* const T3Question=R"({"id":"0000000a","n":"Pick the scroll approach","p":"tessera-deck","k":"abc123_-","s":"w",
  "q":[{"h":"Scrolling","t":"How should long messages scroll?","o":["Snapshot","Label","Pages"]}],"r":["Now open a pull request"]})";
 static void press(const char* text){auto* found=find(lv_screen_active(),text);if(!found)fprintf(stderr,"no label %s\n",text);assert(found);lv_area_t area;lv_obj_get_coords(found,&area);tap((area.x1+area.x2)/2,(area.y1+area.y2)/2);}
 static void t3_back(){press(LV_SYMBOL_LEFT);}  /* the opened thread's Back button (the keys' one is on a hidden screen) */
@@ -372,13 +372,22 @@ static void test_t3_open_answer_close(){
     updates();assert(visible("How should long messages scroll?")&&visible("Snapshot")&&visible("Stop the thread"));
     char text[128];uint32_t version=0;assert(deck_model_t3_text("0000000a",text,sizeof(text),&version)>0&&strstr(text,"**message**"));
     capture("t3-question.ppm");
-    press("Label");assert(taken()==R"({"type":"t3","do":"answer","id":"0000000a","a":[1]})"&&taken().empty());
+    press("Label");assert(taken()==R"({"type":"t3","do":"answer","id":"0000000a","k":"abc123_-","a":[1]})"&&taken().empty());
     assert(visible("Sent")&&!visible("Stop the thread"));  /* once sent, the column waits for the thread to move on */
+    /* The largest keyed answer still fits the outgoing line. */
+    const std::string multi=R"({"h":"Choose","t":"Which?","m":1,"o":["Alpha","Beta","Gamma","Delta"]})";
+    const std::string many=R"({"id":"0000000a","n":"Pick","k":"12345678","s":"w","q":[)"+multi+","+multi+","+multi+"]}";
+    assert(deck_model_t3_detail_from_json(many.c_str()));updates();
+    for(int q=0;q<3;++q){
+        deck_model_note_host();  /* keep the simulated link alive throughout the 15 taps */
+        press("Alpha");press("Beta");press("Gamma");press("Delta");press(q==2?"Send answer":"Next");
+    }
+    assert(taken()==R"({"type":"t3","do":"answer","id":"0000000a","k":"12345678","a":[[0,1,2,3],[0,1,2,3],[0,1,2,3]]})");
     /* The thread finished: T3's suggested next message shows, with Send; there are no canned replies. */
     std::string done=T3Question;done.replace(done.find(R"("s":"w")"),7,R"("s":"d")");
     assert(deck_model_t3_detail_from_json(done.c_str()));updates();
     assert(visible("Suggested next message")&&visible("Now open a pull request")&&!visible("Continue")&&!visible("Reply"));
-    press("Send");assert(taken()==R"({"type":"t3","do":"reply","id":"0000000a","r":0})");
+    press("Send");assert(taken()==R"({"type":"t3","do":"reply","id":"0000000a","k":"abc123_-","r":0})");
     /* No suggestion: the column is empty. */
     std::string bare=done;bare.replace(bare.find(R"(,"r":["Now open a pull request"])"),strlen(R"(,"r":["Now open a pull request"])"),"");
     assert(deck_model_t3_detail_from_json(bare.c_str()));updates();

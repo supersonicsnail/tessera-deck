@@ -228,6 +228,6 @@ jobs:
           TESSERA_SIM_EXE: build/sim-asan/virtual_panel  # without it every test would be skipped
         run: |
           python3 -m venv /tmp/vp
-          /tmp/vp/bin/pip install --quiet pyserial==3.5 psutil==7.2.2 Pillow==13.0.0 cryptography==50.0.2  # the versions in host/requirements.lock
+          /tmp/vp/bin/pip install --quiet pyserial==3.5 psutil==7.2.2 Pillow==13.0.0 cryptography==50.0.2 websockets==17.4  # the versions in host/requirements.lock
           /tmp/vp/bin/python -m unittest -v tests.test_virtual_panel tests.test_wifi_link tests.test_t3_bridge 2>&1 | tee vp.log
           ! grep -q "skipped '" vp.log  # a missing panel or firmware image must fail here, not pass as skipped

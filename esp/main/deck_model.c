@@ -1044,6 +1044,9 @@ bool deck_model_t3_detail_from_json(const char *json_text)
     copy_text(parsed->name, sizeof(parsed->name), text_of(json, "n"));
     copy_text(parsed->project, sizeof(parsed->project), text_of(json, "p"));
     parsed->state = t3_state_of(text_of(json, "s"));
+    const char *key = text_of(json, "k");
+    if (key && strlen(key) == 8 && strspn(key, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") == 8)
+        copy_text(parsed->request_key, sizeof(parsed->request_key), key);
     const cJSON *questions = cJSON_GetObjectItemCaseSensitive(json, "q");
     if (questions && (!cJSON_IsArray(questions) || cJSON_GetArraySize(questions) > DECK_T3_QUESTIONS_MAX)) valid = false;
     for (const cJSON *item = questions ? questions->child : NULL; valid && item; item = item->next) {
