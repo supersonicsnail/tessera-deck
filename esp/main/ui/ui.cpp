@@ -193,7 +193,7 @@ int TodoRowH=79,TodoGap=10,TodoClearW=212,TodoUpX=0;  /* set by build_todo */
 lv_obj_t *todo_area=nullptr,*todo_summary=nullptr,*todo_title=nullptr,*todo_clear=nullptr,*todo_up=nullptr,*todo_down=nullptr,*todo_page_label=nullptr,*todo_empty=nullptr;
 lv_obj_t *todo_row[TodoRows]{},*todo_ring[TodoRows]{},*todo_tick[TodoRows]{},*todo_star[TodoRows]{},*todo_text[TodoRows]{},*todo_due[TodoRows]{};
 lv_obj_t *todo_empty_icon=nullptr,*todo_empty_title=nullptr,*todo_empty_hint=nullptr;
-deck_todo_t todo_list[DECK_TODO_MAX]{};
+EXT_RAM_BSS_ATTR deck_todo_t todo_list[DECK_TODO_MAX]{};
 int todo_order[DECK_TODO_MAX]{},todo_count=0,todo_page=0;
 uint32_t todo_version=0;int todo_today=-1;bool todo_dirty=true,todo_linked=false;
 
@@ -424,7 +424,8 @@ void wake_touch(lv_event_t *event) {
 /* The deck: the panel's grid of keys (6 x 3, or 7 x 4 and 8 x 4 on a board that offers them), each in the slot its id
  * names, so the panel shows what the editor shows. */
 uint32_t image_generation=0;bool image_missing=false;  /* a key waits for an image the host has not sent yet */
-char asked_images[DECK_MAX_BUTTONS][64]{};uint32_t asked_layout=0,asked_at=0;
+EXT_RAM_BSS_ATTR char asked_images[DECK_MAX_BUTTONS][64]{};
+uint32_t asked_layout=0,asked_at=0;
 bool ask_once(const char *icon) {  /* each rebuild while images stream in would ask again and crowd out touches */
     if(asked_layout!=deck_model_buttons_version()||millis()-asked_at>60000){memset(asked_images,0,sizeof(asked_images));asked_layout=deck_model_buttons_version();asked_at=millis();}
     for(auto& asked:asked_images){if(!strncmp(asked,icon,sizeof(asked_images[0])-1))return false;if(!asked[0]){snprintf(asked,sizeof(asked_images[0]),"%s",icon);return true;}}
@@ -1245,7 +1246,8 @@ void build_t3() {
  * picture, so a frame copies pixels instead of laying out and drawing text (spec: .local/SPEC_T3_SCREEN.md). */
 constexpr int T3TextMaxH=4800;  /* about 170 lines; the host already cuts a message at 6000 characters */
 char t3_open_id[9]="";deck_t3_lane_t t3_open_lane{};
-deck_t3_detail_t t3_info{};bool t3_has_info=false;
+EXT_RAM_BSS_ATTR deck_t3_detail_t t3_info{};
+bool t3_has_info=false;
 uint32_t t3_info_seen=0,t3_text_seen=0,t3_text_hash=0;
 int t3_question=0;uint8_t t3_picks[DECK_T3_QUESTIONS_MAX]{};
 char t3_sent_text[80]="";const char *t3_sent=nullptr;  /* what the panel just sent (t3_sent_text), until the thread moves on */
@@ -1452,7 +1454,7 @@ void sync_t3_open() {
     if(!t3_open_id[0])return;
     if(t3_info_seen!=deck_model_t3_detail_version()){
         t3_info_seen=deck_model_t3_detail_version();
-        static deck_t3_detail_t next;  /* 2.5 KB: off the LVGL task's stack */
+        EXT_RAM_BSS_ATTR static deck_t3_detail_t next;  /* 2.5 KB: off the LVGL task's stack */
         if(deck_model_t3_detail(&next)&&!strcmp(next.id,t3_open_id)){
             const bool same=t3_has_info&&next.state==t3_info.state&&next.question_count==t3_info.question_count&&
                             !memcmp(next.questions,t3_info.questions,sizeof(next.questions));

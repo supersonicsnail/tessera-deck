@@ -114,6 +114,10 @@ CONFIG_ESP_HOSTED_HOST_FEAT_WIFI=y
 # No fixed pool for SDIO packets: it takes 31 x 1536 bytes (47 KB) of internal RAM in one piece and aborts the panel
 # when that is missing. The board had about 44 KB free before Wi-Fi started (docs/WIFI.md, memory).
 # CONFIG_ESP_HOSTED_HOST_SDIO_USE_MEMPOOL is not set
+# The driver's two 30 KB receive buffers and its task stacks live in PSRAM. In internal RAM they need about 90 KB, and
+# next to the draw stripes only about 10 KB is free: esp_hosted_init() failed before it ever spoke to the C5.
+CONFIG_EH_HOST_PORT_DMA_PREFER_SPIRAM=y
+CONFIG_ESP_HOSTED_DFLT_TASK_FROM_SPIRAM=y
 # lwIP's buffers may live in PSRAM: internal RAM is kept for SDIO, the display and the PPA.
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 # A received packet is copied out of its internal SDIO buffer at once, so unread data waits in PSRAM. The receive window

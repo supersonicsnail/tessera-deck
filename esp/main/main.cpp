@@ -352,7 +352,7 @@ static bool layout_load(const char *path)
     fclose(file);
     if (size == 0 || size > LAYOUT_MAX) return false;
     json.resize(size);
-    static deck_button_t buttons[DECK_MAX_BUTTONS];  /* static: up to 5 KB, and this runs once, at boot */
+    EXT_RAM_BSS_ATTR static deck_button_t buttons[DECK_MAX_BUTTONS];  /* static: up to 5 KB, and this runs once, at boot */
     int count = 0;
     deck_grid_t saved{};
     if (deck_model_layout_from_json(json.c_str(), nullptr, buttons, DECK_MAX_BUTTONS, &count, &saved) != DECK_LAYOUT_OK)
@@ -1460,7 +1460,5 @@ extern "C" void app_main(void)
     if (xTaskCreatePinnedToCore(usb_console_task, "ad_usb_console", 24576, nullptr, CONSOLE_TASK_PRIORITY, nullptr, 1) != pdPASS)
         ESP_LOGW(TAG, "USB console unavailable");
 
-    while (true) {
-        vTaskDelay(pdMS_TO_TICKS(1000));
-    }
+    /* Returning ends the main task and gives its 10 KB stack back: internal RAM that starting Wi-Fi needs. */
 }
