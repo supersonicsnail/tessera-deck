@@ -203,6 +203,8 @@ class T3Service:
                 pass
 
     def _note(self, payload: dict) -> None:
+        if payload.get('history'):
+            return
         lanes = payload.get('t3', [])
         self.state.update(connected='e' not in payload, problem=payload.get('e', ''), lanes=lanes,
                           waiting=sum(lane.get('s') == 'w' for lane in lanes),

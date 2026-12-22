@@ -106,7 +106,7 @@ bool host_link_source_is_pc(void)
 bool host_link_allowed(const char *line)
 {
     if (host_link_source_is_pc()) return true;
-    static const char *const server_lines[] = {"AD_T3 ", "AD_T3_DETAIL ", "AD_T3_TEXT ", "AD_PING", "AD_NOTIFY ",
+    static const char *const server_lines[] = {"AD_T3 ", "AD_T3_DETAIL ", "AD_T3_TEXT ", "AD_T3_TILE ", "AD_PING", "AD_NOTIFY ",
                                                "AD_WIFI_STATUS", "AD_LINK_LIST", "{\"cmd\":\"get_info\"}"};
     for (size_t i = 0; i < sizeof(server_lines) / sizeof(server_lines[0]); ++i)
         if (strncmp(line, server_lines[i], strlen(server_lines[i])) == 0) return true;

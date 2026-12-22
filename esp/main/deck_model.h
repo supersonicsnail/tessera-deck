@@ -232,6 +232,9 @@ bool deck_model_t3_detail_from_json(const char *json_text);  /* {id,n,p,s,q:[{h,
 bool deck_model_t3_detail(deck_t3_detail_t *out);             /* false: no thread is open */
 void deck_model_t3_detail_clear(void);                        /* the panel closed the thread */
 uint32_t deck_model_t3_detail_version(void);
+int deck_model_t3_history(deck_t3_lane_t *out, bool *prev, bool *more);
+bool deck_model_t3_tile_from_json(const char *line);
+uint8_t *deck_model_t3_take_picture(const char *id, int width, int *height);
 bool deck_model_t3_text_from_json(const char *json_text);    /* {id,i,n,t}: piece i of n of the message */
 /* Copies the opened thread's message once all its pieces arrived and returns its length; -1 while pieces are missing
  * or nothing is open. A copy, because the console task writes the next message into the same buffer. */

@@ -17,6 +17,7 @@
 #include "lvgl_private.h"  /* lv_cover_check_info_t, for the swipe's slide */
 #include "deck_images.h"
 #include "deck_model.h"
+#include "esp_heap_caps.h"
 #include "time_service.h"
 #include "ui_palette.h"
 #include <Arduino.h>
@@ -1204,6 +1205,45 @@ void t3_lane_pressed(lv_event_t *event) {
     t3_close_snooze();
     open_t3(t3_shown[index]);
 }
+bool t3_history=false;
+void t3_history_control(const char *title,int x,int y,int width,int action) {
+    auto *button=lv_button_create(t3_area);flat(button,RailOn);
+    lv_obj_set_pos(button,x,y);lv_obj_set_size(button,width,sc(48));
+    lv_obj_set_style_radius(button,sc(12),0);
+    auto *caption=label(button,title,0,0,width,fit(&fq_font_dejavu_bold_20),Text);
+    lv_obj_set_style_text_align(caption,LV_TEXT_ALIGN_CENTER,0);
+    lv_obj_center(caption);lv_obj_set_clickable(caption,false);
+    lv_obj_add_event_cb(button,[](lv_event_t *e){
+        if(deck_model_locked())return;
+        const int action=slot_of(e);
+        if(action<DECK_T3_MAX){
+            if(action>=0&&action<t3_count)t3_row_line("restore",t3_shown[action].id,"");
+            return;
+        }
+        if(action==10||action==11){t3_history=action==10;t3_dirty=true;}
+        if(action!=11)t3_row_line(action==10?"settled":action==12?"newer":"older","","");
+    },LV_EVENT_CLICKED,slot_data(action));
+}
+void build_history() {
+    bool prev=false,more=false;
+    t3_count=deck_model_t3_history(t3_shown,&prev,&more);
+    t3_close_snooze();lv_obj_clean(t3_area);memset(t3_rows,0,sizeof(t3_rows));
+    memset(t3_name_label,0,sizeof(t3_name_label));memset(t3_text_label,0,sizeof(t3_text_label));memset(t3_at_label,0,sizeof(t3_at_label));
+    const int w=sc(160);
+    for(int i=0;i<t3_count;++i){
+        const int y=i*(LaneH+sc(10));
+        const auto& lane=t3_shown[i];
+        label(t3_area,lane.name,0,y,ContentW-w-sc(12),fit(&fq_font_dejavu_bold_24),Text);
+        label(t3_area,lane.project,0,y+sc(29),ContentW-w-sc(12),fit(&fq_font_dejavu_20),Muted);
+        t3_history_control("Restore",ContentW-w,y,w,i);
+    }
+    const int bottom=H-Top-HeadH-sc(50);
+    t3_history_control("Back",0,bottom,w,11);
+    if(prev)t3_history_control("Newer",ContentW-2*w-sc(10),bottom,w,12);
+    if(more)t3_history_control("Older",ContentW-w,bottom,w,13);
+    set_text(t3_summary,t3_count?"Settled threads":"No settled threads");
+    set_color(t3_summary,LV_STYLE_TEXT_COLOR,Muted);
+}
 #if __has_include("bsp/label_run.h")
 /* Tiles can span several rows. Only replace the widget walk if every visible row can
  * be drawn directly, leaving the widgets in place for input and non-standard states. */
@@ -1214,7 +1254,7 @@ void t3_draw_list(lv_event_t *event) {
         if(t3_area_skipped){t3_area->hidden=0;t3_area_skipped=false;}
         return;
     }
-    if(t3_count<=0)return;
+    if(t3_count<=0||t3_history)return;
     if(code==LV_EVENT_COVER_CHECK){
         if(lv_event_get_cover_area(event)->y1>=t3_area->coords.y1)
             static_cast<lv_cover_check_info_t*>(lv_event_get_param(event))->res=LV_COVER_RES_COVER;
@@ -1255,6 +1295,11 @@ void t3_draw_list(lv_event_t *event) {
 }
 #endif
 void build_t3() {
+    if(t3_history){
+        t3_version=deck_model_t3_version();
+        build_history();t3_dirty=false;
+        return;
+    }
     const uint32_t version=deck_model_t3_version();  /* before the copy, as in build_keys */
     deck_t3_lane_t list[DECK_T3_MAX];const int count=deck_model_t3(list,DECK_T3_MAX);
     char problem[sizeof(t3_problem_shown)];bool auth=false;deck_model_t3_problem(problem,sizeof(problem),&auth);
@@ -1302,6 +1347,7 @@ void build_t3() {
             lv_obj_add_event_cb(button,fast_t3_draw,LV_EVENT_DRAW_MAIN,&t3_fast[i]);
             lv_obj_add_event_cb(button,fast_t3_draw,LV_EVENT_DRAW_POST_END,&t3_fast[i]);
         }
+        t3_history_control("Settled threads",0,H-Top-HeadH-sc(50),sc(220),10);
         if(!count){
             glyph(t3_area,ViewIcons[ViewT3],ContentW/2,sc(150),sc(72),problem[0]?Amber:Line);
             const char *title=auth?"Sign in to T3 Code":problem[0]?"T3 Code is not answering":"No active threads";
@@ -1508,6 +1554,49 @@ void t3_header() {
     lv_obj_set_x(t3_chip,Pad+ContentW-chip_w);lv_obj_set_width(t3_chip,chip_w);
     lv_obj_set_width(t3_title,ContentW-BackW-sc(12)-chip_w-sc(24));
 }
+void t3_receive_picture() {
+    int height=0;
+    auto *runs=deck_model_t3_take_picture(t3_open_id,T3TextW,&height);
+    if(!runs)return;
+    const int keep=lv_obj_get_scroll_y(t3_scroll);
+    const uint32_t hash=t3_text_hash;
+    t3_drop_picture();
+    auto *picture=lv_draw_buf_create(T3TextW,height,LV_COLOR_FORMAT_RGB565,LV_STRIDE_AUTO);
+    if(!picture){
+        heap_caps_free(runs);
+        if(t3_text&&hash)t3_draw_text(t3_text);
+        else t3_show_note("Not enough memory to show the message");
+        return;
+    }
+    constexpr int Band=64;
+    auto *band=lv_draw_buf_create(T3TextW,Band,LV_COLOR_FORMAT_RGB565,LV_STRIDE_AUTO);
+    const bool turned=band&&bsp_display_picture_begin(picture);
+    auto *run=runs;
+    int remaining=0;
+    uint16_t color=0;
+    for(int y=0;y<height;++y){
+        auto *dest=turned?band:picture;
+        auto *row=reinterpret_cast<uint16_t*>(dest->data+(turned?y%Band:y)*dest->header.stride);
+        for(int x=0;x<T3TextW;++x){
+            if(!remaining){remaining=run[0];color=(run[1]<<8)|run[2];run+=3;}
+            row[x]=color;--remaining;
+        }
+        if(turned&&(y%Band==Band-1||y==height-1)){
+            band->header.h=y%Band+1;
+            bsp_display_picture_put(picture,band,y-y%Band);
+        }
+    }
+    heap_caps_free(runs);
+    if(band)lv_draw_buf_destroy(band);
+    t3_picture=picture;t3_text_hash=hash;
+    lv_image_set_src(t3_image,picture);lv_obj_set_hidden(t3_image,false);lv_obj_set_hidden(t3_note,true);
+    lv_obj_update_layout(t3_scroll);
+    lv_obj_scroll_to_y(t3_scroll,LV_MIN(keep,LV_MAX(0,height-T3ScrollH)),LV_ANIM_OFF);
+}
+void t3_request_open() {
+    char rest[24];snprintf(rest,sizeof(rest),",\"w\":%d",T3TextW);
+    t3_line("open",rest);
+}
 void open_t3(const deck_t3_lane_t& lane) {
     if(strcmp(resume.thread,lane.id))cancel_resume();
     snprintf(t3_open_id,sizeof(t3_open_id),"%s",lane.id);t3_open_lane=lane;
@@ -1517,7 +1606,7 @@ void open_t3(const deck_t3_lane_t& lane) {
     t3_drop_picture();t3_show_note("Loading the latest message\xE2\x80\xA6");lv_obj_scroll_to_y(t3_scroll,0,LV_ANIM_OFF);
     t3_header();build_t3_side();
     lv_obj_set_hidden(t3_list,true);lv_obj_set_hidden(t3_detail,false);
-    t3_line("open","");
+    t3_request_open();
 }
 void close_t3() {
     cancel_resume();
@@ -2159,7 +2248,7 @@ void update_link() {
     lv_subject_set_int(link_subject,linked);  /* the rail's NO PC, the About line, the offline cards and the dimming follow */
     if(linked){
         t3_dirty=true;sync_stats();
-        if(t3_open_id[0])t3_line("open","");  /* a host that starts again has forgotten which thread is open */
+        if(t3_open_id[0])t3_request_open();  /* a host that starts again has forgotten which thread is open */
         return;
     }
     for(auto *summary:{t3_summary,stats_summary}){lv_label_set_text(summary,"PC not connected");lv_obj_set_style_text_color(summary,lv_color_hex(Amber),0);}
@@ -2624,7 +2713,7 @@ void update(lv_timer_t*) {
         if(t3_seen&&!t3_open_id[0])build_t3();
         else if(t3_dot!=deck_model_t3_version()){t3_dot=deck_model_t3_version();update_rail_dot();}
     }
-    if(t3_seen)sync_t3_open();
+    if(t3_seen){sync_t3_open();if(t3_open_id[0])t3_receive_picture();}
     /* A thread waiting for you only lights the dot on the rail: the panel never jumps to it by itself. */
     const int wanted=deck_model_take_view_request();
     if(wanted>=0){if(!t3_open_id[0])cancel_resume();set_view(wanted);}
@@ -2674,7 +2763,7 @@ extern "C" void ui_init(void) {
     /* Native 1280 x 800: a 104 px rail, a 58 px header and 18 px edges leave the 7 x 4 keys 147 x 165 each. */
     Rail=104;Pad=28;Top=18;HeadH=58;RailTop=sc(84);RailPitch=sc(76);BackW=sc(46);ContentW=W-Rail-2*Pad;
     FaderGap=16;FaderW=(ContentW-(DECK_FADERS_MAX-1)*FaderGap)/DECK_FADERS_MAX;TrackW=sc(110);TrackH=H-2*Top-sc(216);
-    LaneH=(H-Top-HeadH-Top-(DECK_T3_MAX-1)*sc(10))/DECK_T3_MAX;T3SideW=sc(330);T3BodyH=H-Top-HeadH-Top;
+    LaneH=(H-Top-HeadH-sc(50)-(DECK_T3_MAX-1)*sc(10))/DECK_T3_MAX;T3SideW=sc(330);T3BodyH=H-Top-HeadH-Top;
     StatGap=16;StatInset=sc(18);StatW=(ContentW-3*StatGap)/4;StatH=(H-Top-HeadH-Top-2*StatGap)/3;  /* three rows of four fill the screen */
     init_styles();
     link_subject=lv_subject_create(LV_SUBJECT_TYPE_INT);lv_subject_set_int(link_subject,-1);
