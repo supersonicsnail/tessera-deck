@@ -65,7 +65,7 @@ jobs:
       - name: Terminal self-check
         run: python host/tessera_terminal.py --check
       - name: Dependency audit
-        run: python -m pip_audit -r host/requirements.txt
+        run: python -m pip_audit --ignore-vuln CVE-2026-137940 -r host/requirements.txt  # temporary: no patched Pillow release yet; repo does not use ImageMath
 
   host-linux:
     name: "Linux host (Python ${{ matrix.python }}: tests that are not Windows-only)"
