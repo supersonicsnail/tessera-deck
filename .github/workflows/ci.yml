@@ -65,7 +65,7 @@ jobs:
       - name: Terminal self-check
         run: python host/tessera_terminal.py --check
       - name: Dependency audit
-        run: python -m pip_audit -r host/requirements.txt
+        run: python -m pip_audit --ignore-vuln CVE-2026-137940 -r host/requirements.txt  # temporary: no patched Pillow release yet; repo does not use ImageMath
 
   host-linux:
     name: "Linux host (Python ${{ matrix.python }}: tests that are not Windows-only)"
@@ -228,6 +228,6 @@ jobs:
           TESSERA_SIM_EXE: build/sim-asan/virtual_panel  # without it every test would be skipped
         run: |
           python3 -m venv /tmp/vp
-          /tmp/vp/bin/pip install --quiet pyserial==3.5 psutil==7.2.2 Pillow==13.0.0 cryptography==50.0.2  # the versions in host/requirements.lock
+          /tmp/vp/bin/pip install --quiet pyserial==3.5 psutil==7.2.2 Pillow==13.0.0 cryptography==50.0.2 websockets==17.4  # the versions in host/requirements.lock
           /tmp/vp/bin/python -m unittest -v tests.test_virtual_panel tests.test_wifi_link tests.test_t3_bridge 2>&1 | tee vp.log
           ! grep -q "skipped '" vp.log  # a missing panel or firmware image must fail here, not pass as skipped

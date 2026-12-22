@@ -274,9 +274,9 @@ void set_color(lv_obj_t *object,lv_style_prop_t prop,uint32_t hex,lv_style_selec
 
 /* ---- Keys ---------------------------------------------------------------------------------------- */
 void image_frame(ImageTile& value) {
-    value.descriptor.header.magic=LV_IMAGE_HEADER_MAGIC;value.descriptor.header.cf=LV_COLOR_FORMAT_ARGB8888;
+    value.descriptor.header.magic=LV_IMAGE_HEADER_MAGIC;value.descriptor.header.cf=LV_COLOR_FORMAT_RGB565A8;
     value.descriptor.header.w=value.image->width;value.descriptor.header.h=value.image->height;
-    value.descriptor.header.stride=value.image->width*4;value.descriptor.data=value.image->frames[value.frame].data();
+    value.descriptor.header.stride=value.image->width*2;value.descriptor.data=value.image->frames[value.frame].data();
     value.descriptor.data_size=value.image->frames[value.frame].size();lv_image_cache_drop(&value.descriptor);
     lv_image_set_src(value.widget,&value.descriptor);lv_obj_invalidate(value.widget);
     value.due=millis()+value.image->durations[value.frame];
@@ -1393,7 +1393,7 @@ void t3_side_pressed(int data) {
     if(action==T3Stop){t3_line("stop","");t3_mark_sent("Stop");build_t3_side();return;}
     if(action==T3Reply){
         if(index>=t3_info.reply_count)return;
-        char rest[16];snprintf(rest,sizeof(rest),",\"r\":%d",index);t3_line("reply",rest);t3_mark_sent(t3_info.replies[index]);build_t3_side();return;
+        char rest[32];snprintf(rest,sizeof(rest),",\"k\":\"%s\",\"r\":%d",t3_info.request_key,index);t3_line("reply",rest);t3_mark_sent(t3_info.replies[index]);build_t3_side();return;
     }
     if(t3_question>=t3_info.question_count)return;
     const auto& question=t3_info.questions[t3_question];
@@ -1404,13 +1404,13 @@ void t3_side_pressed(int data) {
     } else if(action!=T3Next||!t3_picks[t3_question])return;
     if(t3_question+1<t3_info.question_count){++t3_question;build_t3_side();return;}
     /* Every question has its pick: [2,[0,3]] names the options by number; the host looks the question up again. */
-    char rest[80]=",\"a\":[";size_t n=strlen(rest);
+    char rest[52];size_t n=snprintf(rest,sizeof(rest),",\"k\":\"%s\",\"a\":[",t3_info.request_key);
     for(int q=0;q<t3_info.question_count;++q){
         const bool multi=t3_info.questions[q].multi;
         n+=snprintf(rest+n,sizeof(rest)-n,"%s%s",q?",":"",multi?"[":"");
         for(int i=0,first=1;i<DECK_T3_OPTIONS_MAX;++i)if(t3_picks[q]>>i&1){n+=snprintf(rest+n,sizeof(rest)-n,"%s%d",first?"":",",i);first=0;if(!multi)break;}
         n+=snprintf(rest+n,sizeof(rest)-n,"%s",multi?"]":"");
-        if(n>=sizeof(rest))return;  /* cannot happen at 3 questions of 4 options (about 37 bytes); never send half */
+        if(n>=sizeof(rest))return;  /* cannot happen at 3 questions of 4 options (51 bytes with the key); never send half */
     }
     snprintf(rest+n,sizeof(rest)-n,"]");
     t3_line("answer",rest);
@@ -1457,7 +1457,7 @@ void sync_t3_open() {
         EXT_RAM_BSS_ATTR static deck_t3_detail_t next;  /* 2.5 KB: off the LVGL task's stack */
         if(deck_model_t3_detail(&next)&&!strcmp(next.id,t3_open_id)){
             const bool same=t3_has_info&&next.state==t3_info.state&&next.question_count==t3_info.question_count&&
-                            !memcmp(next.questions,t3_info.questions,sizeof(next.questions));
+                            !strcmp(next.request_key,t3_info.request_key)&&!memcmp(next.questions,t3_info.questions,sizeof(next.questions));
             const bool shown_same=same&&next.reply_count==t3_info.reply_count&&!memcmp(next.replies,t3_info.replies,sizeof(next.replies));
             t3_info=next;t3_has_info=true;
             if(!same){t3_question=0;memset(t3_picks,0,sizeof(t3_picks));t3_sent=nullptr;}  /* the thread moved on */

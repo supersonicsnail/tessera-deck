@@ -12,9 +12,9 @@ import warnings
 
 from config_store import write_atomic
 
-SIZE = 72
+SIZE = 160
 FALLBACK_APP_ICON = 'lc:e426'  # Lucide app-window
-MAX_FRAMES = 12
+MAX_FRAMES = 4
 AUTO_ICON = 'app'
 ID = re.compile(r'im:[0-9a-f]{12}\Z')
 RETRY_SECONDS = 60  # a program icon that could not be read is tried again after this long
@@ -37,6 +37,7 @@ class Assets:
     def __init__(self, profiles):
         self.root = Path(profiles).parent / 'assets'
         self._resolved = {}
+        self._variants = {}
 
     def read(self, name):
         if not ID.fullmatch(name):
@@ -48,7 +49,21 @@ class Assets:
             raise ValueError('Invalid image ID')
         return (self.root / (name[3:] + '.png')).read_bytes()
 
-    def import_image(self, data):
+    def panel_icon(self, name, size):
+        """Keep the profile's master intact. Each panel gets a hash of its own rendered pixels."""
+        if not ID.fullmatch(name):
+            return name
+        key = (name, size)
+        if key not in self._variants:
+            blob = self.read(name)
+            if blob[4:6] == bytes((size, size)) and blob[6] <= MAX_FRAMES:
+                variant = name
+            else:
+                variant = self.import_image(base64.b64encode(self.preview(name)), size=size)['id']
+            self._variants[key] = variant
+        return self._variants[key]
+
+    def import_image(self, data, size=SIZE):
         from PIL import Image, ImageOps
         raw = base64.b64decode(data, validate=True)
         if not raw or len(raw) > 8 * 1024 * 1024:
@@ -69,10 +84,10 @@ class Assets:
                         image.seek(index)
                         duration = max(40, min(10000, int(image.info.get('duration', 100))))
                         if index % step == 0:
-                            canvas = Image.new('RGBA', (SIZE, SIZE))
+                            canvas = Image.new('RGBA', (size, size))
                             frame = ImageOps.exif_transpose(image).convert('RGBA')
-                            frame.thumbnail((SIZE, SIZE), Image.Resampling.LANCZOS)
-                            canvas.alpha_composite(frame, ((SIZE-frame.width)//2, (SIZE-frame.height)//2))
+                            frame = ImageOps.contain(frame, (size, size), Image.Resampling.LANCZOS)
+                            canvas.alpha_composite(frame, ((size-frame.width)//2, (size-frame.height)//2))
                             frames.append(canvas)
                             durations.append(duration)
                         else:
@@ -80,7 +95,7 @@ class Assets:
         except (Image.UnidentifiedImageError, Image.DecompressionBombError,
                 Image.DecompressionBombWarning, OSError, SyntaxError, IndexError, EOFError, struct.error) as exc:
             raise ValueError('The image could not be read as PNG, JPEG, GIF or WebP') from exc
-        blob = bytearray(b'ADI1' + bytes((SIZE, SIZE, len(frames))))
+        blob = bytearray(b'ADI1' + bytes((size, size, len(frames))))
         for frame, duration in zip(frames, durations, strict=False):
             pixels = frame.tobytes('raw', 'BGRA')
             encoded = bytearray()
@@ -111,7 +126,7 @@ class Assets:
                            append_images=frames[1:], duration=durations, loop=0)
             write_atomic(preview_file, output.getvalue())
         return {'id': 'im:' + name, 'frames': len(frames), 'sampled': count > MAX_FRAMES,
-                'width': SIZE, 'height': SIZE}
+                'width': size, 'height': size}
 
     def exists(self, name):
         return bool(ID.fullmatch(name)) and (self.root / (name[3:] + '.adimg')).is_file()
