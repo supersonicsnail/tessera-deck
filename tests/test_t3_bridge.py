@@ -105,8 +105,8 @@ class SetupLine(unittest.TestCase):
         class FakePanel:
             def __init__(self):
                 self.lines = [
-                    json.dumps({'type': 't3', 'do': 'open', 'id': '0000000a', 'w': 626}),
-                    json.dumps({'type': 't3', 'do': 'snooze', 'id': '0000000a', 'for': '3h'}),
+                    json.dumps({'type': 't3', 'do': 'open', 'id': '0000000a', 'w': 626}, separators=(',', ':')),
+                    json.dumps({'type': 't3', 'do': 'snooze', 'id': '0000000a', 'for': '3h'}, separators=(',', ':')),
                 ]
                 self.closed = False
 
