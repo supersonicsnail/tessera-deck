@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "cJSON.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -968,6 +969,102 @@ static bool t3_id_is_safe(const char *id)
     return true;
 }
 
+EXT_RAM_BSS_ATTR static deck_t3_lane_t s_history[DECK_T3_MAX];
+static int s_history_count;
+static bool s_history_prev, s_history_more;
+
+int deck_model_t3_history(deck_t3_lane_t *out, bool *prev, bool *more)
+{
+    model_lock();
+    memcpy(out, s_history, sizeof(s_history));
+    *prev = s_history_prev;
+    *more = s_history_more;
+    int count = s_history_count;
+    model_unlock();
+    return count;
+}
+
+/* One bounded compressed picture in flight. Transfer ownership to the UI only when every
+ * run is present and the decoded length matches. A new detail invalidates a partial upload. */
+static uint8_t *s_runs;
+static int s_run_chars, s_received, s_width, s_height, s_pixels;
+
+static void discard_tiles(void)
+{
+    heap_caps_free(s_runs);
+    s_runs = NULL;
+}
+
+bool deck_model_t3_tile_from_json(const char *line)
+{
+    cJSON *json = cJSON_Parse(line);
+    if (!json) return false;
+    const char *id = text_of(json, "id");
+    const char *data = text_of(json, "d");
+    const int size = strlen(data);
+    int fields[4];
+    const char *keys[] = {"i","n","w","h"};
+    for (int k = 0; k < 4; k++) {
+        const cJSON *item = cJSON_GetObjectItemCaseSensitive(json, keys[k]);
+        if (!cJSON_IsNumber(item) || item->valuedouble != item->valueint) {
+            cJSON_Delete(json);
+            return false;
+        }
+        fields[k] = item->valueint;
+    }
+    const int offset = fields[0], total = fields[1], w = fields[2], h = fields[3];
+    bool ok = offset >= 0 && total > 0 && total <= 1048576 && offset <= total - size &&
+              size > 0 && size <= 960 && !(size % 4) && !(total % 4) &&
+              w >= 256 && w <= 1024 && h > 0 && h <= 4800;
+    model_lock();
+    ok = ok && s_t3_open && !strcmp(id, s_t3_detail.id);
+    if (ok && !offset) {
+        discard_tiles();
+        s_runs = heap_caps_malloc((size_t)(total / 4 * 3), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s_run_chars = total;
+        s_width = w;
+        s_height = h;
+        s_received = s_pixels = 0;
+    }
+    ok = ok && s_runs && offset == s_received && total == s_run_chars && w == s_width && h == s_height;
+    if (ok) {
+        static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        for (int i = 0; ok && i < size; i += 4) {
+            unsigned run = 0;
+            for (int j = 0; j < 4; j++) {
+                const char *digit = strchr(alphabet, data[i+j]);
+                if (!digit) { ok = false; break; }
+                run = (run << 6) | (unsigned)(digit - alphabet);
+            }
+            int pos = (offset+i)/4*3;
+            s_runs[pos] = run >> 16;
+            s_runs[pos+1] = run >> 8;
+            s_runs[pos+2] = run;
+            s_pixels += run >> 16;
+            if (!(run >> 16) || s_pixels > w*h) ok = false;
+        }
+        s_received += size;
+        if (s_received == total && s_pixels != w*h) ok = false;
+        if (!ok) discard_tiles();
+    }
+    model_unlock();
+    cJSON_Delete(json);
+    return ok;
+}
+
+uint8_t *deck_model_t3_take_picture(const char *id, int width, int *height)
+{
+    model_lock();
+    uint8_t *runs = NULL;
+    if (s_runs && s_received == s_run_chars && width == s_width && !strcmp(id, s_t3_detail.id)) {
+        runs = s_runs;
+        s_runs = NULL;
+        *height = s_height;
+    }
+    model_unlock();
+    return runs;
+}
+
 bool deck_model_t3_from_json(const char *json_text)
 {
     const cJSON *list = NULL;
@@ -991,6 +1088,17 @@ bool deck_model_t3_from_json(const char *json_text)
     char problem[sizeof(s_t3_problem)] = "";
     copy_text(problem, sizeof(problem), text_of(json, "e"));
     const cJSON *auth = cJSON_GetObjectItemCaseSensitive(json, "auth");
+    if (valid && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(json, "history"))) {
+        model_lock();
+        memcpy(s_history, parsed, sizeof(parsed));
+        s_history_count = count;
+        s_history_prev = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(json, "prev"));
+        s_history_more = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(json, "more"));
+        ++s_t3_version;
+        model_unlock();
+        cJSON_Delete(json);
+        return true;
+    }
     const bool needs_sign_in = cJSON_IsNumber(auth) && auth->valueint == 1;
     cJSON_Delete(json);
     if (!valid) return false;
@@ -1071,6 +1179,7 @@ bool deck_model_t3_detail_from_json(const char *json_text)
     cJSON_Delete(json);
     if (valid) {
         model_lock();
+        discard_tiles();
         s_t3_detail = *parsed;
         s_t3_open = true;
         ++s_t3_detail_version;
@@ -1092,6 +1201,7 @@ bool deck_model_t3_detail(deck_t3_detail_t *out)
 void deck_model_t3_detail_clear(void)
 {
     model_lock();
+    discard_tiles();
     s_t3_open = false;
     s_t3_text_done = false;
     s_t3_text_pieces = 0;

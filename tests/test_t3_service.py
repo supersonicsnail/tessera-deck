@@ -64,6 +64,13 @@ class ServiceTest(unittest.TestCase):
         quiet._note({'t3': [{'id': 'a', 's': 'w', 'n': 'Port'}]})
         self.assertEqual(quiet.state['waiting'], 1)
 
+    def test_history_payload_does_not_overwrite_active_lanes_or_notify(self):
+        self.service._note({'t3': [{'id': 'a1', 's': 'r', 'n': 'Active'}]})
+        self.service._note({'t3': [{'id': 'h1', 's': 'w', 'n': 'Settled'}], 'history': True, 'prev': False, 'more': True})
+        self.assertEqual([lane['id'] for lane in self.service.state['lanes']], ['a1'])
+        self.assertEqual(self.service.state['waiting'], 0)
+        self.assertEqual(self.notices, [])
+
     def test_an_old_approval_page_does_not_sign_in(self):
         self.service.pending_login = {'base': 'http://zima:3773', 'started': time.time() - t3_service.LOGIN_SECONDS - 1}
         with self.assertRaises(t3_link.T3AuthError):

@@ -1,0 +1,1 @@
+{"private":true,"type":"module","dependencies":{"@traptitech/markdown-it-katex":"3.6.0","chart.js":"4.6.3","katex":"0.19.1","markdown-it":"15.1.1","mermaid":"11.17.2","playwright-core":"1.55.1","pngjs":"7.0.0","shiki":"3.23.0"},"overrides":{"katex":"0.19.1"}}

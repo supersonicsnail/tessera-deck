@@ -862,7 +862,7 @@ class T3Screen(PanelCase):
         self.panel.sleep(200)
         self.panel.tap_text('Pick the scroll approach')
         opened = self.link.json('t3')
-        self.assertEqual(opened, {'type': 't3', 'do': 'open', 'id': '0000000a'})
+        self.assertEqual(opened, {'type': 't3', 'do': 'open', 'id': '0000000a', 'w': 626})
         self.assertEqual(self.link.request('AD_T3_DETAIL ' + T3_QUESTION, 'AD_T3_DETAIL '), 'AD_T3_DETAIL OK')
         for line in t3_text_lines('0000000a', T3_LONG):
             self.assertEqual(self.link.request(line, 'AD_T3_TEXT '), 'AD_T3_TEXT OK')
@@ -968,7 +968,45 @@ class T3Screen(PanelCase):
         self.panel.advance(4000)  # no heartbeat: the host is gone
         self.panel.sleep(100)
         self.link.heartbeat()
-        self.assertEqual(self.link.json('t3'), {'type': 't3', 'do': 'open', 'id': '0000000a'})
+        self.assertEqual(self.link.json('t3'), {'type': 't3', 'do': 'open', 'id': '0000000a', 'w': 626})
+
+    def test_settled_threads_history_and_restore(self):
+        self.link.send('AD_VIEW t3')
+        self.panel.sleep(200)
+        self.panel.tap_text('Settled threads')
+        self.assertEqual(self.link.json('t3'), {'type': 't3', 'do': 'settled', 'id': ''})
+        history = json.dumps({'history': True, 'prev': False, 'more': True, 't3': [
+            {'id': '0000001a', 'n': 'Archived build', 'p': 'tessera-deck', 's': 'i', 'x': '', 'at': '08:00'}]})
+        self.assertEqual(self.link.request('AD_T3 ' + history, 'AD_T3 '), 'AD_T3 OK')
+        self.panel.sleep(200)
+        self.assertIsNotNone(self.panel.find('Archived build'))
+        self.panel.tap_text('Older')
+        self.assertEqual(self.link.json('t3'), {'type': 't3', 'do': 'older', 'id': ''})
+        self.panel.tap_text('Restore')
+        self.assertEqual(self.link.json('t3'), {'type': 't3', 'do': 'restore', 'id': '0000001a'})
+        self.panel.tap_text('Back')
+        self.panel.sleep(200)
+        self.assertIsNotNone(self.panel.find('Pick the scroll approach'))
+        self.assertAlive()
+
+    def test_rich_tile_picture_renders_and_rejects_invalid_chunks(self):
+        import base64
+        self.open_question()
+        bad = json.dumps({'id': '0000000a', 'w': 100, 'h': 2, 'i': 0, 'n': 4, 'd': 'AAAA'})
+        self.assertEqual(self.link.request('AD_T3_TILE ' + bad, 'AD_T3_TILE '), 'AD_T3_TILE INVALID')
+        # 626 x 12 = 7512 pixels -> 30 runs of 250 + 1 run of 12, bright accent RGB565 (0xF81F)
+        runs = bytes([250, 0xF8, 0x1F]) * 30 + bytes([12, 0xF8, 0x1F])
+        encoded = base64.b64encode(runs).decode('ascii')
+        message = (170, 130, 710, 260)
+        before = self.panel.screenshot().crop(message).tobytes()
+        for offset in range(0, len(encoded), 64):
+            chunk = json.dumps({'id': '0000000a', 'w': 626, 'h': 12, 'i': offset, 'n': len(encoded),
+                                'd': encoded[offset:offset + 64]}, separators=(',', ':'))
+            self.link.send('AD_T3_TILE ' + chunk)
+        self.panel.sleep(300)
+        after = self.panel.screenshot().crop(message).tobytes()
+        self.assertNotEqual(before, after, 'the rich tile picture did not replace the text rendering')
+        self.assertAlive()
 
 
 
