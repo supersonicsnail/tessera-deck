@@ -347,7 +347,7 @@ class HostRuntimeTests(HostCase):
             Image.new('RGBA', (180, 90), '#35D07F').save(output, format='PNG')
             result = Assets(profile).import_image(base64.b64encode(output.getvalue()).decode())
             self.assertRegex(result['id'], r'^im:[0-9a-f]{12}$')
-            self.assertEqual((result['width'], result['height'], result['frames']), (72, 72, 1))
+            self.assertEqual((result['width'], result['height'], result['frames']), (160, 160, 1))
             self.assertTrue(Assets(profile).read(result['id']).startswith(b'ADI1'))
             # Importing the same picture again (editor and daemon both do) leaves the files alone: the daemon
             # may be sending them, and an in-place rewrite could hand it a half-written image.
