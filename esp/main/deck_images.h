@@ -10,7 +10,10 @@ struct DeckImage {
     std::vector<uint16_t> durations;
 };
 std::shared_ptr<const DeckImage> deck_image_get(const char* id);
-// Decoded bytes kept between pages: 8 MiB.
+// Call at boot and on the console thread only.
+void deck_image_store(const std::string& directory);
+bool deck_image_restore(const char* id);
+// Decoded bytes kept between pages: 16 MiB.
 size_t deck_image_cache_limit();
 // Decoded bytes and number of cached images (diagnostics and tests); the limit between pages, one page more while its images upload.
 void deck_image_cache_stats(size_t* bytes, size_t* count);
@@ -24,3 +27,4 @@ bool deck_image_command(const char* line, std::string& response);
 /* The bytes of one AD_IMG_BIN piece at `offset` (Wi-Fi binary transfer): answers like an acknowledged AD_IMG_DATA,
  * "AD_IMG_DATA OK <bytes received>" after every piece, or "AD_IMG_DATA INVALID". */
 void deck_image_bytes(unsigned offset, const uint8_t* data, size_t length, std::string& response);
+constexpr int deck_image_size(int cols) {return cols==6?160:cols==7?112:104;}

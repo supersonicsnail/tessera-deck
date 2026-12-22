@@ -274,9 +274,9 @@ void set_color(lv_obj_t *object,lv_style_prop_t prop,uint32_t hex,lv_style_selec
 
 /* ---- Keys ---------------------------------------------------------------------------------------- */
 void image_frame(ImageTile& value) {
-    value.descriptor.header.magic=LV_IMAGE_HEADER_MAGIC;value.descriptor.header.cf=LV_COLOR_FORMAT_ARGB8888;
+    value.descriptor.header.magic=LV_IMAGE_HEADER_MAGIC;value.descriptor.header.cf=LV_COLOR_FORMAT_RGB565A8;
     value.descriptor.header.w=value.image->width;value.descriptor.header.h=value.image->height;
-    value.descriptor.header.stride=value.image->width*4;value.descriptor.data=value.image->frames[value.frame].data();
+    value.descriptor.header.stride=value.image->width*2;value.descriptor.data=value.image->frames[value.frame].data();
     value.descriptor.data_size=value.image->frames[value.frame].size();lv_image_cache_drop(&value.descriptor);
     lv_image_set_src(value.widget,&value.descriptor);lv_obj_invalidate(value.widget);
     value.due=millis()+value.image->durations[value.frame];

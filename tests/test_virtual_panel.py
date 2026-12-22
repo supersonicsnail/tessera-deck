@@ -588,6 +588,27 @@ class Persistence(PanelCase):
             self.panel.sleep(100)
         self.assertTrue(layout.exists(), 'the layout was never written to flash')
 
+    def test_native_images_survive_restart(self):
+        import struct
+        import zlib
+        for grid, size in [('6x3', 160), ('8x4', 104), ('7x4', 112)]:
+            self.assertEqual(self.link.request('AD_GRID ' + grid, 'AD_GRID '), 'AD_GRID OK ' + grid)
+            info = self.link.info()
+            self.assertEqual((info['imgSize'], info['imgBpp'], info['imgCache']), (size, 3, 16 << 20))
+        name = 'im:0123456789ab'
+        lookup = 'AD_IMG_HAS ' + name
+        self.assertEqual(self.link.request(lookup, 'AD_IMG_HAS '), 'AD_IMG_HAS MISS')
+        runs = b''.join(bytes((min(255, 112*112-i), 0, 0, 255, 128)) for i in range(0, 112*112, 255))
+        blob = b'ADI1' + bytes((112, 112, 1)) + struct.pack('<HI', 100, len(runs)) + runs
+        self.link.send(f'AD_IMG_BEGIN {name} {len(blob)} {zlib.crc32(blob)}')
+        self.link.send('AD_IMG_DATA 0 ' + blob.hex())
+        self.assertEqual(self.link.request('AD_IMG_END', 'AD_IMG_END '), 'AD_IMG_END OK ' + name)
+        self.push_and_wait_saved([dict(self.BUTTONS[0], icon=name)])
+        self.panel.restart()
+        self.panel.wait_booted()
+        (self.panel.dir / 'images' / name).unlink()
+        self.assertEqual(self.link.request(lookup, 'AD_IMG_HAS '), 'AD_IMG_HAS OK')
+
     def test_a_layout_survives_a_restart(self):
         self.push_and_wait_saved(self.BUTTONS)
         self.panel.restart()
