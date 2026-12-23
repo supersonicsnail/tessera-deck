@@ -15,6 +15,8 @@ void ui_set_firmware_version(const char *version);
 void ui_set_finger_source(int (*peak)(void), int (*now)(void));
 /* Shows one of the four screens: 0 keys, 1 T3 Code, 2 mixer, 3 status. */
 void ui_show_view(int index);
+/* Drops cached pre-turned pictures when the display rotation flips live (90 <-> 270). Caller holds the display lock. */
+void ui_rotation_changed(void);
 
 /* Read-only USB diagnostics: writes a JSON-ish summary of the current
  * screen and its main labels. Caller must hold the LVGL display lock.

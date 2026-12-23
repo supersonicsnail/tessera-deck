@@ -1424,6 +1424,18 @@ void frame_pipe_set_dry_run(bool on)
     s_pipe.dry_run = on;
 }
 
+void frame_pipe_set_rotation(lv_display_rotation_t rotation)
+{
+    pipe_t *pipe = &s_pipe;
+    if (!pipe->display) {
+        return;
+    }
+    frame_pipe_set_glide(NULL);
+    lv_display_set_rotation(pipe->display, rotation);
+    turned_draw_set_rotation(rotation);
+    pipe->changed_n = -1;  /* force a full redraw of both frame buffers in the new orientation */
+}
+
 int frame_pipe_trace_take(frame_pipe_trace_t *out, int max)
 {
     pipe_t *pipe = &s_pipe;

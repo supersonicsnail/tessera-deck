@@ -28,8 +28,9 @@ The host and the panel talk over UART0 of the ESP32-P4 at 921600 baud, through t
 | `AD_IMG_BEGIN <id> <bytes> <crc32> [ack]`, `AD_IMG_DATA <offset> <hex>`, `AD_IMG_END` | `AD_IMG_END OK <id>`, `INVALID` or `FULL`; with `ack` also `AD_IMG_DATA OK <bytes received>` or `AD_IMG_DATA INVALID` | Uploads a key image. `FULL` means the image cache (16 MiB) cannot hold it. See [Image upload](#image-upload). |
 | `AD_CONTEXT {"profile":"…","page":"…","canBack":true}` | `AD_CONTEXT OK` or `INVALID` | Profile, page and back state for the header. It may also carry `pageNo` and `pages` (the page's place among the pages a swipe moves between, from 1; left out inside a folder) and `profileNo` and `profiles`: the panel draws the page dots from them and asks for no step past either end. |
 | `AD_FEEDBACK ok <id>` or `AD_FEEDBACK alert <id>` | `AD_FEEDBACK OK` or `INVALID` | Ends the pressed highlight with a green or red flash. |
-| `AD_BRIGHTNESS <1-100>` | `AD_BRIGHTNESS OK <level>`, `FAILED <level>` or `INVALID` | Sets the backlight and stores the level on the panel. |
-| `AD_DISPLAY_DIM <0-100>` | `AD_DISPLAY_DIM OK <level>`, `FAILED <level>` or `INVALID` | Dims the backlight without changing the stored level. |
+| `AD_BRIGHTNESS <1-100>` | `AD_BRIGHTNESS OK <level>`, `FAILED <level>` or `INVALID` | Fades the backlight (~300 ms, gamma 2.2 curve) and stores the level on the panel. |
+| `AD_ROTATION 90\|270` | `AD_ROTATION OK <deg>`, `FAILED <deg>` or `INVALID` | Switches the landscape display rotation live (90° or 270°, updating touch coordinates and redrawing both frame buffers) and stores it in NVS. Defaults to `CONFIG_TESSERA_DISPLAY_ROTATION`. |
+| `AD_DISPLAY_DIM <0-100>` | `AD_DISPLAY_DIM OK <level>`, `FAILED <level>` or `INVALID` | Immediately dims the backlight (gamma 2.2 curve; `0` is instant off) without changing the stored level. |
 | `AD_DISPLAY_WAKE` | `AD_DISPLAY_WAKE <esp error name> QUEUED` or `NO_REDRAW` | Restores the stored backlight. Redraws the screen only when the panel was dimmed (`QUEUED`). |
 | `AD_PANEL_LOCK 1` or `AD_PANEL_LOCK 0` | `AD_PANEL_LOCK OK <1 or 0>` | Locks or unlocks the touch screen. See [Panel lock](#panel-lock). |
 | `AD_SCREEN deck` or `AD_SCREEN ambient` | `{"type":"screen","queued":true}` | Shows the keys or the ambient clock (protocol 3). |
@@ -120,6 +121,7 @@ A color is a hex string. A wrong color, an unknown `k` or a missing name makes t
 | `bootId`, `uptime` | A new `bootId` tells the host the panel restarted. `uptime` is in seconds. |
 | `heap`, `psramFree` | Free internal and external memory in bytes. |
 | `w`, `h`, `imgCache` | The screen size in pixels and the size of the image cache in bytes. 1280 × 800 and 16 MiB. |
+| `rotation` | Current landscape rotation in degrees (`90` or `270`), persisted in NVS and changeable at runtime with `AD_ROTATION`. Missing on older firmware. |
 | `reset` | Why the panel last started: `poweron`, `sw`, `panic`, `int_wdt`, `task_wdt`, `wdt`, `brownout`, `deepsleep`, `ext` or `unknown`. The host warns about `panic`, `int_wdt`, `task_wdt`, `wdt` and `brownout`. |
 | `ota` | `1` when the panel accepts `AD_OTA_*`. Missing on older firmware. |
 | `wifiScan` | `1` when the panel accepts `AD_WIFI_SCAN`. |

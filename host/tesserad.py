@@ -1431,7 +1431,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                         self.attach_t3()
                         connect_error = None
                         threading.Thread(target=self.reader_loop, args=(self.panel,), daemon=True).start()
-                        self.clock_sent_at, self.night_sent = float('-inf'), None
+                        self.clock_sent_at, self.night_sent, self.rotation_sent = float('-inf'), None, None
                         threading.Thread(target=self.heartbeat_loop, args=(self.panel,), daemon=True).start()
                         self.ambient_active, self.ambient_requested, self.ambient_sent = False, False, ''
                         with self.state_lock:

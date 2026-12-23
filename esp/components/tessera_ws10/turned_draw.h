@@ -17,6 +17,8 @@ void turned_draw_start(lv_display_t *display);
  * screen: the flush has to read the stripes the same way they were drawn. */
 bool turned_draw_on(void);
 void turned_draw_set(bool on);
+/* Updates the quarter-turn direction after lv_display_set_rotation() and forgets any cached turned pictures. */
+void turned_draw_set_rotation(lv_display_rotation_t rotation);
 
 /* A picture kept turned: an RGB565 picture (an LVGL snapshot) rearranged in place into the order the turned stripes
  * hold it, one landscape column after another, so drawing it opaque is a memcpy per column. LVGL still sees the w x h

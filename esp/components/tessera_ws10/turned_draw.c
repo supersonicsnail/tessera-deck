@@ -1025,6 +1025,15 @@ bool turned_draw_on(void)
     return s_turned.on;
 }
 
+void turned_draw_set_rotation(lv_display_rotation_t rotation)
+{
+    turned_t *s = &s_turned;
+    s->can_turn = rotation == LV_DISPLAY_ROTATION_90 || rotation == LV_DISPLAY_ROTATION_270;
+    s->flip_x = rotation == LV_DISPLAY_ROTATION_90;
+    s->flip_y = rotation == LV_DISPLAY_ROTATION_270;
+    memset(s_pictures, 0, sizeof(s_pictures));
+}
+
 void turned_draw_set(bool on)
 {
     s_turned.on = on && s_turned.can_turn;
