@@ -82,6 +82,20 @@ static void usb_write(const char *data, size_t len)
 /* Backlight level restored by AD_DISPLAY_WAKE; set by the host with AD_BRIGHTNESS
  * and kept in NVS so the panel boots at the chosen level, not at full power. */
 static int s_brightness = 100;
+#ifdef TESSERA_DARK_BENCH
+/* Only the console task changes this after startup. A visual test renews
+ * AD_TEST_LIGHT before 60 seconds. A reboot or explicit dim-to-zero cancels it. */
+static int64_t test_light_until;
+#endif
+
+static esp_err_t set_backlight(int level)
+{
+#ifdef TESSERA_DARK_BENCH
+    if (esp_timer_get_time() >= test_light_until) level = 0;
+#endif
+    return bsp_display_brightness_set(level);
+}
+
 static const char *SETTINGS_NAMESPACE = "tessera";
 /* Set once the boot screen's first frame is on the glass; the backlight waits for it. */
 static std::atomic<bool> s_boot_drawn{false};
@@ -199,7 +213,7 @@ static void presence_return(void)
     deck_model_request_screen(DECK_SCREEN_DECK);
     deck_model_set_dimmed(false);
     (void)bsp_display_set_panel_on(true);
-    bsp_display_brightness_fade(s_brightness, BSP_BRIGHTNESS_FADE_MS);
+    set_backlight(s_brightness);
 }
 
 /* Called once per loop; `woke` when a touch just woke a dimmed panel. */
@@ -226,12 +240,12 @@ static void presence_tick(bool woke)
     case PRESENCE_CLOCK:
         if (away_level() != s_away_lit && !deck_model_dimmed()) {  /* also when the night hours begin or end */
             s_away_lit = away_level();
-            bsp_display_brightness_fade(s_away_lit, BSP_BRIGHTNESS_AWAY_FADE_MS);
+            set_backlight(s_away_lit);
         }
         if (now >= s_presence_dark_at) {
             s_presence = PRESENCE_DARK;
             deck_model_request_screen(DECK_SCREEN_AMBIENT);  /* a touch may have left the clock for the keys */
-            bsp_display_brightness_fade(0, BSP_BRIGHTNESS_AWAY_FADE_MS);
+            set_backlight(0);
             deck_model_set_dimmed(true);  /* the next touch only wakes */
         }
         break;
@@ -733,6 +747,14 @@ static void usb_console_task(void *)
         /* Housekeeping once per read, not once per byte: an image upload is hundreds of KB. */
         if (rx_at >= rx_size) {
         if (watched) esp_task_wdt_reset();
+#ifdef TESSERA_DARK_BENCH
+        if (test_light_until && esp_timer_get_time() >= test_light_until &&
+            set_backlight(0) == ESP_OK) {
+            test_light_until = 0;
+            link_printf("AD_TEST_DARK OK 0\n");
+            host_link_flush();
+        }
+#endif
         if (!s_app_confirmed && esp_timer_get_time() > 60LL * 1000000) app_confirm();
         /* A touch on the dimmed panel: restore the backlight here and tell the
          * host, which resets its idle timer instead of seeing a key press. */
@@ -743,7 +765,7 @@ static void usb_console_task(void *)
              * now, so it is not dimmed, or the next tap would only "wake" it. */
             deck_model_set_dimmed(false);
             (void)bsp_display_set_panel_on(true);
-            bsp_display_brightness_fade(s_brightness, BSP_BRIGHTNESS_FADE_MS);
+            set_backlight(s_brightness);
             link_printf("{\"type\":\"wake\"}\n");
             host_link_flush_to(HOST_LINK_CONTROL);
             presence_tick(true);
@@ -760,7 +782,7 @@ static void usb_console_task(void *)
         bool save_level = false;
         if (deck_model_take_brightness_request(&wanted_level, &save_level)) {
             s_brightness = wanted_level;
-            if (!deck_model_dimmed()) bsp_display_brightness_set(s_brightness);
+            if (!deck_model_dimmed()) set_backlight(s_brightness);
             if (save_level) {
                 brightness_save_soon(s_brightness);
                 link_printf("{\"type\":\"brightness\",\"level\":%d}\n", s_brightness);
@@ -1314,7 +1336,7 @@ static void usb_console_task(void *)
                 brightness_save_soon(level);
                 deck_model_set_brightness(level);
                 deck_model_set_dimmed(false);
-                esp_err_t result = bsp_display_brightness_fade(s_brightness, BSP_BRIGHTNESS_FADE_MS);
+                esp_err_t result = set_backlight(s_brightness);
                 link_printf("AD_BRIGHTNESS %s %d\n", result == ESP_OK ? "OK" : "FAILED", s_brightness);
             } else {
                 link_printf("AD_BRIGHTNESS INVALID\n");
@@ -1351,11 +1373,29 @@ static void usb_console_task(void *)
             link_printf("AD_PANEL_LOCK OK %c\n", line[14]);
             host_link_flush();
         }
+#ifdef TESSERA_DARK_BENCH
+        if (!overflow && strcmp(line, "AD_TEST_LIGHT") == 0) {
+            test_light_until = esp_timer_get_time() + 60LL * 1000000;
+            const esp_err_t result = set_backlight(s_brightness);
+            if (result != ESP_OK) test_light_until = esp_timer_get_time();
+            else deck_model_set_dimmed(false);
+            link_printf("AD_TEST_LIGHT %s\n", result == ESP_OK ? "OK" : "FAILED");
+            host_link_flush();
+        }
+#endif
         if (!overflow && strncmp(line, "AD_DISPLAY_DIM ", 15) == 0) {
             int level = 0;
             if (parse_percent(line + 15, 0, 100, &level)) {
-                esp_err_t result = bsp_display_brightness_set(level);
-                if (result == ESP_OK) deck_model_set_dimmed(true);
+#ifdef TESSERA_DARK_BENCH
+                if (!level && test_light_until) test_light_until = esp_timer_get_time();
+#endif
+                esp_err_t result = set_backlight(level);
+                if (result == ESP_OK) {
+                    deck_model_set_dimmed(true);
+#ifdef TESSERA_DARK_BENCH
+                    if (!level) test_light_until = 0;
+#endif
+                }
                 link_printf("AD_DISPLAY_DIM %s %d\n", result == ESP_OK ? "OK" : "FAILED", level);
             } else {
                 link_printf("AD_DISPLAY_DIM INVALID\n");
@@ -1367,7 +1407,7 @@ static void usb_console_task(void *)
              * redraw: on an awake one it drew the whole screen twice more on each page change. */
             const bool was_dimmed = deck_model_dimmed();
             (void)bsp_display_set_panel_on(true);
-            esp_err_t result = bsp_display_brightness_fade(s_brightness, BSP_BRIGHTNESS_FADE_MS);
+            esp_err_t result = set_backlight(s_brightness);
             deck_model_set_dimmed(false);
             bool queued = false;
             if (result == ESP_OK && was_dimmed && bsp_display_lock(200)) {
@@ -1534,7 +1574,7 @@ extern "C" void app_main(void)
      * the physical panel looks completely black. */
     /* Lit any sooner, the panel flashes LVGL's default screen: wait for the boot screen's first frame, 2 s at most. */
     for (int wait = 0; ui_loaded && wait < 200 && !s_boot_drawn; ++wait) vTaskDelay(pdMS_TO_TICKS(10));
-    if (const esp_err_t err = bsp_display_brightness_set(s_brightness); err != ESP_OK)
+    if (const esp_err_t err = set_backlight(s_brightness); err != ESP_OK)
         ESP_LOGW(TAG, "Backlight not set: %s", esp_err_to_name(err));  /* the panel still runs dark */
 
     ESP_LOGI(TAG, "Tessera UI running");
