@@ -37,6 +37,7 @@ from pc_state import PcState
 import remote_devices
 from t3_service import T3Service
 from discord_rpc import Discord
+from spotify_service import SpotifyService
 from todo_service import TodoService
 T3_ACTIONS = ('open', 'close', 'answer', 'reply', 'stop', 'settle', 'snooze', 'settled', 'older', 'newer', 'restore')  # taps on the panel's T3 screen
 from system_audio import MediaReader, control_audio, control_media, read_audio, read_mixer
@@ -257,6 +258,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
         # The to-do screen: Google Tasks, read on its own thread too
         self.discord = Discord(Path(args.profiles).parent)
         self.todo = TodoService(Path(args.profiles).parent, log=self.log)
+        self.spotify = SpotifyService(Path(args.profiles).parent, log=self.log)
         self.stats_scan_at = 0.0
         self.assets = Assets(args.profiles)
         self.port = args.port
@@ -350,7 +352,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                  'foreground': self.foreground.get('exe', ''), 'auto_profile': self.auto_profile,
                  'firmware': self.device_info.get('firmwareVersion'), 'protocol': self.device_info.get('protocol'), 'board': self.device_info.get('boardId'), 'reset': self.device_info.get('reset'),
                  'stats_max': cockpit.stats_limit(self.device_info) if self.device_info else None,  # None: no panel yet
-                 'agents': self.agents, 't3': self.t3_status(), 'discord': {'status': self.discord.status}, 'todo': self.todo.status(), 'mixer': self.cockpit_mixer,
+                 'agents': self.agents, 't3': self.t3_status(), 'discord': {'status': self.discord.status}, 'todo': self.todo.status(), 'spotify': self.spotify.status(), 'mixer': self.cockpit_mixer,
                  'remote_devices': [{'id': item['id'], 'name': item['name']} for item in remote_devices.known()], 'stats': self.stats.display, 'sensor_hint': self.stats.hint, 'vars': self.custom_vars,
                  'notices': list(self.notices), 'variables': self.variables(),
                  'plugins': self.plugins.status(self.config.get('plugins')) if self.plugins else [],
@@ -1015,6 +1017,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                                 self.mixer_at = 0.0  # the mixer screen opened: read the sound devices now
                             elif view == 5:
                                 self.discord_at = 0.0  # the Discord screen opened: send the voice state now
+                            self.spotify.view(view)
                         elif message.get('type') == 'rail' and type(message.get('i')) is int:
                             self.enqueue(('rail', message['i']))
                         elif message.get('type') == 'nav' and message.get('do') in ('back', 'page', 'profile') \
@@ -1028,6 +1031,9 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                         elif message.get('type') == 'discord':
                             self.last_activity = time.monotonic()
                             self.discord.act(message)
+                        elif message.get('type') == 'spotify':
+                            self.last_activity = time.monotonic()
+                            self.spotify.act({key: message[key] for key in ('do', 'i', 'q', 'rev') if key in message})
                         elif message.get('type') == 'todo':
                             self.todo.act(message)
                         elif message.get('type') == 'info' and message.get('bootId') != self.device_info.get('bootId'):
@@ -1289,7 +1295,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
             self.connection_failed.clear()
 
     def attach_t3(self):
-        """Give the T3 and to-do screens the panel's line, if its firmware has them (t3Max, todoMax in get_info)."""
+        """Give the T3, to-do and Spotify screens the panel's line, if its firmware has them (t3Max, todoMax, spotifyRows)."""
         if self.panel is not None and self.device_info.get('t3Max'):
             self.t3.attach(self.panel.send_line)
         else:
@@ -1298,6 +1304,10 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
             self.todo.attach(self.panel.send_line)
         else:
             self.todo.detach()
+        if self.panel is not None and self.device_info.get('spotifyRows'):
+            self.spotify.attach(self.panel.send_line)
+        else:
+            self.spotify.detach()
 
     def t3_status(self):
         state = self.t3.state
@@ -1312,6 +1322,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                 self.connection_failed.set()
                 self.t3.detach()
                 self.todo.detach()
+                self.spotify.detach()
                 return True
         return False
 
@@ -1407,6 +1418,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
         self.t3.start()
         self.discord.start()
         self.todo.start()
+        self.spotify.start()
         # Standalone Deck host: the USB owner only handles buttons and assets.
         startup_fired = False
         retry_at, connect_error = 0.0, None  # triggers, timers and plugins keep running while no panel is connected
@@ -1501,6 +1513,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
             self.t3.stop(wait=2)
             self.discord.stop.set()
             self.todo.stop(wait=2)
+            self.spotify.stop(wait=2)
             self.pc.stop()
             self.live.flush()
             self.publish_runtime(False, 'The host has stopped', force=True)

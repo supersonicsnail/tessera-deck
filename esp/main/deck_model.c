@@ -1354,6 +1354,102 @@ bool deck_model_discord_from_json(const char *json_text)
     return true;
 }
 
+EXT_RAM_BSS_ATTR static deck_spotify_now_t s_spotify_now, s_spotify_now_scratch;
+EXT_RAM_BSS_ATTR static deck_spotify_list_t s_spotify_list, s_spotify_list_scratch;
+static uint32_t s_spotify_now_version = 1, s_spotify_list_version = 1;
+
+/* A whole number in the range, `missing` when absent; false for anything else. */
+static bool whole_of(const cJSON *json, const char *key, int low, int high, int missing, int *out)
+{
+    const cJSON *item = cJSON_GetObjectItemCaseSensitive(json, key);
+    *out = missing;
+    if (!item) return true;
+    if (!cJSON_IsNumber(item) || item->valuedouble != (double)item->valueint || item->valueint < low || item->valueint > high) return false;
+    *out = item->valueint;
+    return true;
+}
+
+bool deck_model_spotify_now_from_json(const char *json_text)
+{
+    cJSON *json = json_text ? cJSON_Parse(json_text) : NULL;
+    int ok, playing, shuffle, liked, volume, position, length;
+    const bool valid = cJSON_IsObject(json) && whole_of(json, "ok", 0, 1, 0, &ok) && whole_of(json, "on", 0, 1, 0, &playing) &&
+                       whole_of(json, "sh", 0, 1, 0, &shuffle) && whole_of(json, "lk", -1, 1, -1, &liked) &&
+                       whole_of(json, "vol", -1, 100, -1, &volume) && whole_of(json, "pos", 0, 864000, 0, &position) &&
+                       whole_of(json, "len", 0, 864000, 0, &length);
+    if (valid) {
+        model_lock();
+        deck_spotify_now_t *next = &s_spotify_now_scratch;
+        memset(next, 0, sizeof(*next));
+        copy_text(next->title, sizeof(next->title), text_of(json, "t"));
+        copy_text(next->artist, sizeof(next->artist), text_of(json, "a"));
+        copy_text(next->device, sizeof(next->device), text_of(json, "d"));
+        copy_text(next->note, sizeof(next->note), text_of(json, "e"));
+        next->ok = ok; next->playing = playing; next->shuffle = shuffle;
+        next->liked = liked; next->volume = volume; next->position = position; next->length = length;
+        s_spotify_now = *next;
+        ++s_spotify_now_version;  /* also when nothing differs: the position was read again */
+        model_unlock();
+    }
+    cJSON_Delete(json);
+    return valid;
+}
+
+bool deck_model_spotify_list_from_json(const char *json_text)
+{
+    const cJSON *list = NULL;
+    cJSON *json = list_from_json(json_text, "rows", DECK_SPOTIFY_ROWS, &list);
+    if (!json) return false;
+    int tab, page, pages, rev, open, busy;
+    bool valid = whole_of(json, "tab", 0, DECK_SPOTIFY_TABS - 1, 0, &tab) && whole_of(json, "pages", 1, 100000, 1, &pages) &&
+                 whole_of(json, "page", 1, pages, 1, &page) && whole_of(json, "rev", 0, 9999, 0, &rev) &&
+                 whole_of(json, "open", 0, 1, 0, &open) && whole_of(json, "busy", 0, 1, 0, &busy);
+    for (const cJSON *item = list->child; valid && item; item = item->next) valid = cJSON_IsObject(item);
+    if (valid) {
+        model_lock();
+        deck_spotify_list_t *next = &s_spotify_list_scratch;
+        memset(next, 0, sizeof(*next));
+        next->tab = tab; next->page = page; next->pages = pages; next->rev = rev; next->open = open; next->busy = busy;
+        copy_text(next->head, sizeof(next->head), text_of(json, "head"));
+        copy_text(next->note, sizeof(next->note), text_of(json, "note"));
+        copy_text(next->query, sizeof(next->query), text_of(json, "q"));
+        for (const cJSON *item = list->child; item; item = item->next) {
+            const int i = next->count++;
+            copy_text(next->rows[i].title, sizeof(next->rows[i].title), text_of(item, "t"));
+            copy_text(next->rows[i].sub, sizeof(next->rows[i].sub), text_of(item, "s"));
+            copy_text(next->rows[i].right, sizeof(next->rows[i].right), text_of(item, "r"));
+            next->rows[i].play = cJSON_GetObjectItemCaseSensitive(item, "p") != NULL;
+            next->rows[i].on = cJSON_GetObjectItemCaseSensitive(item, "on") != NULL;
+        }
+        if (memcmp(next, &s_spotify_list, sizeof(*next)) != 0) {
+            s_spotify_list = *next;
+            ++s_spotify_list_version;
+        }
+        model_unlock();
+    }
+    cJSON_Delete(json);
+    return valid;
+}
+
+void deck_model_spotify_now(deck_spotify_now_t *out)
+{
+    if (!out) return;
+    model_lock();
+    *out = s_spotify_now;
+    model_unlock();
+}
+
+void deck_model_spotify_list(deck_spotify_list_t *out)
+{
+    if (!out) return;
+    model_lock();
+    *out = s_spotify_list;
+    model_unlock();
+}
+
+uint32_t deck_model_spotify_now_version(void) { return s_spotify_now_version; }
+uint32_t deck_model_spotify_list_version(void) { return s_spotify_list_version; }
+
 bool deck_model_faders_from_json(const char *json_text)
 {
     const cJSON *list = NULL;
@@ -1567,13 +1663,13 @@ bool deck_model_rail_from_json(const char *json_text)
     if (!json) return false;
     deck_rail_item_t parsed[DECK_RAIL_MAX];
     memset(parsed, 0, sizeof(parsed));
-    static const char *const kinds[] = {"keys", "t3", "mixer", "status", "page", "act", "todo", "agents", "discord"};
+    static const char *const kinds[] = {"keys", "t3", "mixer", "status", "page", "act", "todo", "agents", "discord", "spotify"};
     int count = 0;
     bool valid = true;
     for (const cJSON *item = list->child; item; item = item->next) {
         const char *kind = text_of(item, "k");
         int found = -1;
-        for (int i = 0; i < 9; ++i) if (!strcmp(kind, kinds[i])) found = i;
+        for (int i = 0; i < 10; ++i) if (!strcmp(kind, kinds[i])) found = i;
         if (found == 7) found = 1;  /* "agents": an older host's name for the screen the T3 screen replaced */
         if (found < 0) { valid = false; break; }
         parsed[count].kind = (uint8_t)found;

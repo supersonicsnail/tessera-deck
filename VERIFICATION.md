@@ -57,7 +57,7 @@ and the T3 bridge.
 | Installation, Wi-Fi OTA and recovery | End-to-end firmware installation and real-radio Wi-Fi OTA from the editor, and recovery after an interruption (no fork release published yet) |
 | Wi-Fi hardware | 24-hour SDIO soak, SDIO 40 MHz, C5 watchdog reset path on the board, and real Windows firewall (`--wifi-firewall`) / mDNS (`tessera.local`) |
 | Windows quick-settings audio switching | Real Windows default output/input device switching from the quick-settings shade |
-| Live third-party OAuth / RPC | Live Discord desktop local RPC and Google Tasks OAuth against real accounts |
+| Live third-party OAuth / RPC | Live Discord desktop local RPC, Google Tasks OAuth and the Spotify Web API against real accounts |
 | Swipe right to go back | Whether a real finger can trigger a key accidentally during the gesture |
 | Tap to screen | The time from a finger on the glass to the pressed look, filmed at a high frame rate |
 | Touch accuracy | Missed or wrong keys when every key is tapped many times, edges included |

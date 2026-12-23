@@ -20,20 +20,15 @@ from __future__ import annotations
 import hashlib
 import json
 import queue
-import threading
 import time
 from pathlib import Path
 
-import config_store
 import google_tasks
 import secrets_store
-from platform_support import load
+from account_service import RETRY_SECONDS, AccountService
 
 FILE_NAME = 'todo.local.json'
-TICK_SECONDS = 0.5
 POLL_SECONDS = 30          # Google is read this often while nothing happens on the panel
-RETRY_SECONDS = 15         # after Google could not be reached
-LOGIN_SECONDS = 600        # a sign-in left open in the browser longer than this has to be started again
 MAX_ITEMS = 40             # DECK_TODO_MAX in esp/main/deck_model.h
 MAX_TITLE = 120            # UTF-8 bytes; the panel keeps 127
 MAX_LINE = 1050            # the panel keeps a line in an 1100-byte buffer
@@ -90,17 +85,11 @@ def list_lines(items: list[dict] | None, ack: int, synced: str, problem: str = '
     return [_line({'i': index, 'n': len(pieces), **extra, 'items': piece}) for index, piece in enumerate(pieces)]
 
 
-class TodoService:
+class TodoService(AccountService):
+    NAME, FILE_NAME = 'Google Tasks', FILE_NAME
+
     def __init__(self, folder: Path, log=print, fetch=google_tasks.http_fetch, clock=time.monotonic):
-        self.path = Path(folder) / FILE_NAME
-        self.log, self.fetch, self.clock = log, fetch, clock
-        self.jobs: queue.Queue = queue.Queue(maxsize=100)
-        self.stop_event = threading.Event()
-        self.fresh_panel = threading.Event()  # set by attach: numbers start over and everything is sent again
-        self.send_line = None                 # the panel's send_line while a panel with the to-do screen is connected
-        self.thread: threading.Thread | None = None
-        self.login_lock = threading.Lock()    # the editor's requests run on threads of their own
-        self.pending_login: dict | None = None
+        super().__init__(folder, log, fetch, clock)
         self.tasks: google_tasks.GoogleTasks | None = None
         self.ids: dict[str, str] = {}         # panel handle -> Google task id
         self.ops: list[dict] = []             # ticks from the panel not yet at Google
@@ -109,43 +98,8 @@ class TodoService:
         self.read_ack = 0                     # the highest one a list read from Google already shows: what the panel hears
         self.items: list[dict] | None = None  # the last list read from Google
         self.synced = ''                      # HH:MM of that read
-        self.poll_at = 0.0
         self.sent: tuple | None = None        # what the panel was sent last, to send only changes
         self.state = {'problem': '', 'auth': False, 'items': [], 'synced': ''}
-        self.seen_file = self._stamp()
-
-    # --- settings (the editor's process changes them; the host's thread sees the file change) ---------------------
-
-    def settings(self) -> dict:
-        try:
-            text = self.path.read_text('utf-8')
-            data = json.loads(text)
-        except FileNotFoundError:
-            return {}
-        except (OSError, ValueError):
-            return {}
-        return data if isinstance(data, dict) else {}
-
-    def _save(self, data: dict) -> None:
-        config_store.write_atomic(self.path, json.dumps(data).encode('utf-8'))
-        try:
-            load('files').make_private(self.path)
-        except OSError:
-            pass  # a file system without permissions; the secrets are sealed anyway
-        self.seen_file = self._stamp()
-
-    def _stamp(self):
-        try:
-            info = self.path.stat()
-            return info.st_mtime_ns, info.st_size
-        except OSError:
-            return None
-
-    def client_id(self) -> str:
-        return str(self.settings().get('client_id') or '')
-
-    def signed_in(self) -> bool:
-        return bool(self.settings().get('token'))
 
     def set_client(self, client_id: str, client_secret: str) -> None:
         """The user's own OAuth client from Google Cloud. A different one ends the sign-in made with the old one."""
@@ -175,16 +129,6 @@ class TodoService:
         with self.login_lock:
             self.pending_login = dict(pending, started=time.time())
         return address
-
-    def login_waiting(self) -> bool:
-        with self.login_lock:
-            if self.pending_login and time.time() - self.pending_login['started'] > LOGIN_SECONDS:
-                self.pending_login = None
-            return self.pending_login is not None
-
-    def cancel_login(self) -> None:
-        with self.login_lock:
-            self.pending_login = None
 
     def finish_login(self, query: str) -> None:
         """The browser came back to the editor's local address with Google's answer."""
@@ -219,23 +163,7 @@ class TodoService:
         if token:
             google_tasks.revoke(token, self.fetch)
 
-    @staticmethod
-    def _forget(sealed) -> None:
-        """Take an old secret out of the Linux keyring (a DPAPI one lives only in the file)."""
-        if isinstance(sealed, str) and sealed.startswith(secrets_store.KEYRING_PREFIX) and sealed.endswith(secrets_store.SUFFIX):
-            forget = getattr(load('secrets'), 'forget', None)
-            if forget:
-                forget(sealed[len(secrets_store.KEYRING_PREFIX):-len(secrets_store.SUFFIX)])
-
     # --- the panel ------------------------------------------------------------------------------------------------
-
-    def attach(self, send_line) -> None:
-        """A panel with the to-do screen connected: its tick numbers start over, and it gets the list again."""
-        self.send_line = send_line
-        self.fresh_panel.set()
-
-    def detach(self) -> None:
-        self.send_line = None
 
     def act(self, message: dict) -> None:
         """A tick from the panel (reader thread). Checked here; applied on the to-do thread."""
@@ -253,29 +181,6 @@ class TodoService:
         return {'client_id': self.client_id(), 'signed_in': self.signed_in(), **self.state}
 
     # --- the thread -----------------------------------------------------------------------------------------------
-
-    def start(self) -> None:
-        if self.thread is None:
-            self.thread = threading.Thread(target=self._run, name='todo', daemon=True)
-            self.thread.start()
-
-    def stop(self, wait: float = 0.0) -> None:
-        self.stop_event.set()
-        thread = self.thread
-        if wait and thread is not None and thread is not threading.current_thread():
-            thread.join(wait)
-
-    def _run(self) -> None:
-        while not self.stop_event.is_set():
-            try:
-                message = self.jobs.get(timeout=TICK_SECONDS)
-            except queue.Empty:
-                message = None
-            try:
-                self.tick(message)
-            except Exception as error:  # noqa: BLE001 - this thread must outlive any surprise from the network
-                self.log(f'Google Tasks: {error!r}')
-                self.poll_at = self.clock() + RETRY_SECONDS
 
     def tick(self, message: dict | None = None) -> None:
         """One step: take a tick, apply what waits, read Google when due, and send the panel what changed."""

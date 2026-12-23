@@ -19,7 +19,7 @@ constexpr int SweepStrips=4;
 
 bool idle_running() {return idle_seen&&millis()-idle_at<250;}
 /* The PC screen draws in time as it is, and its numbers change every second. */
-lv_obj_t *pictured(int i) {return i==DrawerPicture?drawer:i==ThreadPicture?views[ViewT3]:i==ViewT3||i==ViewMixer||i==ViewTodo||i==ViewDiscord?views[i]:nullptr;}
+lv_obj_t *pictured(int i) {return i==DrawerPicture?drawer:i==ThreadPicture?views[ViewT3]:i==ViewT3||i==ViewMixer||i==ViewTodo||i==ViewDiscord||i==ViewSpotify?views[i]:nullptr;}
 int picture_shown() {return drawer_open()?DrawerPicture:view==ViewT3&&t3_open_id[0]?ThreadPicture:view;}  /* the one on the glass, or behind the clock */
 void picture_job_end() {
     if(picture_job.band)lv_draw_buf_destroy(picture_job.band);
@@ -47,6 +47,8 @@ uint32_t picture_sig(int i) {
     case ViewMixer:add(deck_model_faders_version());break;
     case ViewTodo:add(deck_model_todo_version());add(todo_page);add(time_service_today());add(todo_settling);break;
     case ViewDiscord:add(deck_model_discord_version());break;
+    /* Not what plays: its bar changes every second, and is drawn again just after the screen opens. */
+    case ViewSpotify:add(deck_model_spotify_list_version());words(music_query);add(music_tab);break;
     case DrawerPicture: {
         char name[140];
         add(deck_model_brightness());add(quiet);add(event_count);
@@ -65,6 +67,7 @@ void sync_hidden(int i) {
     case ViewMixer:if(faders_version!=deck_model_faders_version())sync_faders();break;
     case ViewTodo:todo_settling=false;sync_todo();break;
     case ViewDiscord:if(!voice_synced||discord_version!=deck_model_discord_version())sync_discord();break;
+    case ViewSpotify:sync_music();break;
     case DrawerPicture:history_page=0;history();fill_drawer();break;
     }
     lv_obj_update_layout(pictured(i));
@@ -188,6 +191,8 @@ void idle_work(lv_event_t *) {
     }
     if(todo_changed&&!todo_filled_now)todo_draw_changed(2);
     todo_filled_now=false;
+    if(music_changed&&!music_filled_now)music_draw_changed(2);
+    music_filled_now=false;
     /* An animation has not moved yet for this scan: it is about to mark what it draws. */
     if(display->inv_p||drag.on||lv_anim_count_running())return;
     if(heal.target>=0){

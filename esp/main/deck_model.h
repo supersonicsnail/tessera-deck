@@ -295,6 +295,28 @@ typedef struct {
 bool deck_model_discord_from_json(const char *json_text);
 void deck_model_discord(deck_discord_t *out);
 uint32_t deck_model_discord_version(void);
+/* The Spotify screen (host/spotify_service.py): what plays, and six rows of the open list. */
+#define DECK_SPOTIFY_ROWS 6
+#define DECK_SPOTIFY_TABS 6   /* playlists, albums, liked, recent, search, devices */
+#define DECK_SPOTIFY_QUERY 61 /* what is typed in the search, with its end */
+typedef struct {
+    char title[96], artist[96], device[44], note[96];
+    bool ok, playing, shuffle;  /* ok: signed in */
+    int liked, volume;          /* 0, 1 or -1 when unknown; 0..100, or -1 when the device has none */
+    int position, length;       /* seconds */
+} deck_spotify_now_t;
+typedef struct {
+    int tab, page, pages, rev, count;
+    bool open, busy;            /* open: the songs of one playlist or album */
+    char head[84], note[96], query[DECK_SPOTIFY_QUERY];
+    struct { char title[84], sub[64], right[20]; bool play, on; } rows[DECK_SPOTIFY_ROWS];
+} deck_spotify_list_t;
+bool deck_model_spotify_now_from_json(const char *json_text);
+bool deck_model_spotify_list_from_json(const char *json_text);
+void deck_model_spotify_now(deck_spotify_now_t *out);
+void deck_model_spotify_list(deck_spotify_list_t *out);
+uint32_t deck_model_spotify_now_version(void);
+uint32_t deck_model_spotify_list_version(void);
 
 bool deck_model_faders_from_json(const char *json_text);  /* {"faders":[{id,name,level,muted,mic,color}]} */
 bool deck_model_stats_from_json(const char *json_text);   /* {"stats":[{name,value,unit,p,color,warn}]} */
@@ -305,7 +327,7 @@ uint32_t deck_model_stats_version(void);
 /* The rail (protocol 4): which screens have a button, and the shortcuts to a page of a profile. */
 #define DECK_RAIL_MAX 7
 typedef struct {
-    uint8_t kind;                      /* 0 keys, 1 T3, 2 mixer, 3 status, 4 page shortcut, 5 action shortcut, 6 to-do, 8 discord */
+    uint8_t kind;                      /* 0 keys, 1 T3, 2 mixer, 3 status, 4 page shortcut, 5 action shortcut, 6 to-do, 8 discord, 9 spotify */
     char icon[DECK_ICON_NAME_MAX + 1]; /* shortcut icon, a Lucide name like lc:e0e8 */
     char profile[DECK_CONTEXT_TEXT_MAX + 1];
     char page[DECK_CONTEXT_TEXT_MAX + 1];
@@ -313,7 +335,7 @@ typedef struct {
 bool deck_model_rail_from_json(const char *json_text);  /* {"rail":[{"k":"keys"},{"k":"page","i":"lc:e0e8","p":"Chrome","g":"main"}]} */
 int deck_model_rail(deck_rail_item_t *out, int max_out);
 uint32_t deck_model_rail_version(void);
-/* The host can bring one of the screens to the front (AD_VIEW): 0 keys, 1 T3, 2 mixer, 3 status, 4 to-do, 5 discord. */
+/* The host can bring one of the screens to the front (AD_VIEW): 0 keys, 1 T3, 2 mixer, 3 status, 4 to-do, 5 discord, 6 spotify. */
 typedef struct {
     uint16_t scroll;
     uint8_t view, todo_page;
