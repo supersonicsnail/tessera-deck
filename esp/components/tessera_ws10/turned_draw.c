@@ -897,7 +897,7 @@ enum { TEXT_ROW_ID = 0x54335257 };
 bool bsp_draw_text_row(lv_layer_t *layer, bsp_text_row_t *row, lv_color_t background)
 {
     if (!is_turned(layer) || layer->opa != LV_OPA_COVER ||
-        !rrect_corner_get(row->radius) || !rrect_corner_get(row->dot_radius)) return false;
+        !rrect_corner_get(row->radius) || (row->dot_radius && !rrect_corner_get(row->dot_radius))) return false;
     lv_draw_fill_dsc_t fill;
     lv_draw_fill_dsc_init(&fill);
     fill.color = background;
@@ -944,7 +944,7 @@ static void draw_text_row(lv_draw_task_t *task, const bsp_text_row_t *row, lv_co
     for (unsigned i = 0; i < sizeof(row->labels) / sizeof(row->labels[0]); ++i) {
         draw_run(&stripe, &part, &row->labels[i]);
     }
-    if (lv_area_intersect(&part, clip, &row->dot)) {
+    if (row->dot_radius && lv_area_intersect(&part, clip, &row->dot)) {
         turned_rrect_fill(&stripe, &row->dot, &part, rrect_corner_get(row->dot_radius), row->dot_color);
     }
 }

@@ -161,7 +161,10 @@ void idle_work(lv_event_t *) {
         }
         picture_rotation=rotation;
     }
-    if(display->inv_p||drag.on)return;
+    if(todo_changed&&!todo_filled_now)todo_draw_changed(TodoRows/2);
+    todo_filled_now=false;
+    /* An animation has not moved yet for this scan: it is about to mark what it draws. */
+    if(display->inv_p||drag.on||lv_anim_count_running())return;
     if(heal.target>=0){
         if(heal.target!=picture_shown()||lv_screen_active()!=screen){heal.target=-1;return;}
         if(heal.wait-->0)return;  /* the glass's other buffer takes the picture first (frame_pipe's sync_ahead) */
@@ -172,7 +175,8 @@ void idle_work(lv_event_t *) {
         if(++heal.strip==HealStrips)heal.target=-1;
         return;
     }
+    todo_measure_ahead();
     /* Steps until about half the scan is gone. */
     do{if(t3_job.on)t3_job_step();else picture_step();}
-    while(!display->inv_p&&(t3_job.on||picture_job.target>=0)&&millis()-start<6);
+    while(!display->inv_p&&!t3_job.ready&&(t3_job.on||picture_job.target>=0)&&millis()-start<6);
 }

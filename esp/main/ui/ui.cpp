@@ -1065,6 +1065,26 @@ struct FastT3Label {
 };
 struct FastT3Lane {FastT3Label item[6]{};};  /* name, line, state word, time, Settle and Snooze icons */
 FastT3Lane t3_fast[DECK_T3_MAX]{};
+/* Text as drawn on one line `w` wide: wider than that, it is cut here, once, to whole characters and an ellipsis;
+ * the fast draw then covers long titles too, instead of LVGL's dot mode laying the label out on every frame. False when it
+ * does not fit even so. */
+bool fit_text(const char *txt,int32_t w,const lv_font_t *font,char *fitted,size_t size,const char *dots) {
+    const int32_t h=lv_font_get_line_height(font);
+    const size_t all=strlen(txt);
+    lv_point_t sz;lv_text_get_size(&sz,txt,font,0,0,LV_COORD_MAX,LV_TEXT_FLAG_NONE);
+    if(sz.x<=w&&all<size-4){snprintf(fitted,size,"%s",txt);return sz.y<=h;}
+    auto cut=[&](size_t keep){
+        while(keep>0&&(static_cast<uint8_t>(txt[keep])&0xC0)==0x80)--keep;  /* never half a character */
+        while(keep>0&&txt[keep-1]==' ')--keep;
+        snprintf(fitted,size,"%.*s%s",static_cast<int>(keep),txt,dots);
+        lv_text_get_size(&sz,fitted,font,0,0,LV_COORD_MAX,LV_TEXT_FLAG_NONE);
+        return sz.x<=w;
+    };
+    size_t fits=0,over=LV_MIN(all,size-4)+1;  /* halved: measuring the text once a letter took too long for a frame */
+    while(over-fits>1){const size_t middle=(fits+over)/2;if(cut(middle))fits=middle;else over=middle;}
+    cut(fits);
+    return sz.x<=w&&sz.y<=h;
+}
 void sync_fast_t3_item(int row,int slot,lv_obj_t *obj,lv_text_align_t align) {
     auto& fl=t3_fast[row].item[slot];
     fl.obj=obj;fl.align=align;fl.draw=false;fl.hid=false;
@@ -1073,26 +1093,12 @@ void sync_fast_t3_item(int row,int slot,lv_obj_t *obj,lv_text_align_t align) {
     fl.color=lv_obj_get_style_text_color(obj,LV_PART_MAIN);
     const char *txt=lv_label_get_text(obj);
     if(!lv_obj_is_hidden(obj)&&txt&&txt[0]){
-        /* A text wider than the label is cut here, once, to whole characters and an ellipsis on one line; the fast
-         * draw then covers long titles too, instead of LVGL's dot mode laying the label out on every frame. */
-        const int32_t w=lv_obj_get_style_width(obj,LV_PART_MAIN),h=lv_obj_get_style_height(obj,LV_PART_MAIN);
-        lv_point_t sz;lv_text_get_size(&sz,txt,fl.font,0,0,LV_COORD_MAX,LV_TEXT_FLAG_NONE);
-        size_t keep=strnlen(txt,sizeof(fl.fitted)-4);
-        if(sz.x<=w&&keep==strlen(txt))snprintf(fl.fitted,sizeof(fl.fitted),"%s",txt);
-        else for(;;){
-            while(keep>0&&(static_cast<uint8_t>(txt[keep])&0xC0)==0x80)--keep;  /* never half a character */
-            while(keep>0&&txt[keep-1]==' ')--keep;
-            snprintf(fl.fitted,sizeof(fl.fitted),"%.*s\xE2\x80\xA6",static_cast<int>(keep),txt);
-            lv_text_get_size(&sz,fl.fitted,fl.font,0,0,LV_COORD_MAX,LV_TEXT_FLAG_NONE);
-            if(sz.x<=w||keep==0)break;
-            --keep;
-        }
-        fl.draw=sz.x<=w&&sz.y<=h;
+        fl.draw=fit_text(txt,lv_obj_get_style_width(obj,LV_PART_MAIN),fl.font,fl.fitted,sizeof(fl.fitted),"\xE2\x80\xA6");
 #if __has_include("bsp/label_run.h")
-        if(fl.draw&&t3_shown[row].state!=DECK_T3_WAITING){
+        if(fl.draw){
             lv_draw_label_dsc_t dsc;lv_draw_label_dsc_init(&dsc);
             dsc.align=fl.align;dsc.color=fl.color;dsc.font=fl.font;dsc.text=fl.fitted;
-            bsp_prepare_label_run(&t3_layout[row].labels[slot],&dsc,w,h);
+            bsp_prepare_label_run(&t3_layout[row].labels[slot],&dsc,lv_obj_get_style_width(obj,LV_PART_MAIN),lv_obj_get_style_height(obj,LV_PART_MAIN));
         }
 #endif
     }
@@ -1264,52 +1270,74 @@ void build_history() {
 #if __has_include("bsp/label_run.h")
 /* Tiles can span several rows. Only replace the widget walk if every visible row can
  * be drawn directly, leaving the widgets in place for input and non-standard states. */
-bool t3_area_skipped=false;
-void t3_draw_list(lv_event_t *event) {
-    const auto code=lv_event_get_code(event);
-    if(code==LV_EVENT_DRAW_POST_END){
-        if(t3_area_skipped){t3_area->hidden=0;t3_area_skipped=false;}
-        return;
-    }
-    if(t3_count<=0||t3_history||t3_dirty)return;
-    if(code==LV_EVENT_COVER_CHECK){
-        if(lv_event_get_cover_area(event)->y1>=t3_area->coords.y1)
+struct FastRows {
+    lv_obj_t *area;           /* holds the rows, `pitch` apart from its top */
+    int count,pitch,bottom;   /* `bottom`: from here on (screen y) something else is drawn */
+    bsp_text_row_t *layout;
+    lv_obj_t *(*row)(int i);  /* its widget, up to date in `layout`; none when it must be drawn by LVGL */
+    lv_obj_t *(*ring)(int i); /* the widget whose border goes over the row, or none */
+};
+bool fast_rows_skipped(lv_event_t *event,lv_obj_t *area,bool &skipped) {
+    if(lv_event_get_code(event)!=LV_EVENT_DRAW_POST_END)return false;
+    if(skipped){area->hidden=0;skipped=false;}
+    return true;
+}
+void draw_fast_rows(lv_event_t *event,const FastRows &list,bool &skipped) {
+    const int top=list.area->coords.y1;
+    if(lv_event_get_code(event)==LV_EVENT_COVER_CHECK){
+        if(lv_event_get_cover_area(event)->y1>=top)
             static_cast<lv_cover_check_info_t*>(lv_event_get_param(event))->res=LV_COVER_RES_COVER;
         return;
     }
     auto *layer=lv_event_get_layer(event);
     const lv_area_t clip=layer->_clip_area;
-    const int top=t3_area->coords.y1;
     if(clip.y1<top)return;
-    const int pitch=LaneH+sc(10),footer=top+H-Top-HeadH-sc(50);
-    const int first=(clip.y1-top)/pitch,last=LV_MIN(t3_count-1,(clip.y2-top)/pitch);
-    bool ready=first<=last&&clip.y2<footer&&!t3_area->hidden&&!t3_snooze_card&&
-               lv_obj_get_style_opa(t3_area,LV_PART_MAIN)==LV_OPA_COVER;
+    const int first=(clip.y1-top)/list.pitch,last=LV_MIN(list.count-1,(clip.y2-top)/list.pitch);
+    bool ready=first<=last&&clip.y2<list.bottom&&!list.area->hidden&&
+               lv_obj_get_style_opa(list.area,LV_PART_MAIN)==LV_OPA_COVER;
     for(int i=first;ready&&i<=last;++i){
-        auto *button=t3_rows[i];
-        auto& row=t3_layout[i];
-        ready=button&&t3_shown[i].state!=DECK_T3_WAITING&&!button->hidden&&
-              lv_obj_get_state(button)==LV_STATE_DEFAULT&&lv_obj_get_style_opa(button,LV_PART_MAIN)==LV_OPA_COVER;
-        for(int j=0;ready&&j<6;++j)ready=t3_fast[i].item[j].draw&&t3_fast[i].item[j].obj&&row.labels[j].count>=0;
-        /* Layout is stable for the whole refresh, including all tiles of this row. */
-        if(ready&&!lv_area_is_equal(&row.card,&button->coords)){
-            row.card=button->coords;
-            row.dot=lv_obj_get_child(button,0)->coords;
-            for(int j=0;j<6;++j)row.labels[j].box=t3_fast[i].item[j].obj->coords;
-        }
+        const lv_obj_t *row=list.row(i);
+        ready=row&&!row->hidden&&lv_obj_get_state(row)==LV_STATE_DEFAULT&&lv_obj_get_style_opa(row,LV_PART_MAIN)==LV_OPA_COVER;
     }
     if(ready){
         for(int i=first;i<=last;++i){
-            layer->_clip_area.y1=LV_MAX(clip.y1,top+i*pitch);
-            layer->_clip_area.y2=i==last?clip.y2:top+(i+1)*pitch-1;
-            if(!bsp_draw_text_row(layer,&t3_layout[i],lv_color_hex(Bg))){ready=false;break;}
+            layer->_clip_area.y1=LV_MAX(clip.y1,top+i*list.pitch);
+            layer->_clip_area.y2=i==last?clip.y2:top+(i+1)*list.pitch-1;
+            if(!bsp_draw_text_row(layer,&list.layout[i],lv_color_hex(Bg))){ready=false;break;}
+            if(const lv_obj_t *ring=list.ring(i);ring&&lv_area_is_on(&layer->_clip_area,&ring->coords)){
+                lv_draw_border_dsc_t line;lv_draw_border_dsc_init(&line);
+                line.color=lv_obj_get_style_border_color(ring,LV_PART_MAIN);line.width=lv_obj_get_style_border_width(ring,LV_PART_MAIN);
+                line.radius=lv_obj_get_style_radius(ring,LV_PART_MAIN);
+                lv_draw_border(layer,&line,&ring->coords);
+            }
         }
         layer->_clip_area=clip;
-        if(ready){t3_area->hidden=1;t3_area_skipped=true;return;}
+        if(ready){list.area->hidden=1;skipped=true;return;}
     }
     /* We claimed coverage, so supply the normal background before LVGL visits the children. */
     lv_draw_fill_dsc_t fill;lv_draw_fill_dsc_init(&fill);fill.color=lv_color_hex(Bg);
     lv_draw_fill(layer,&fill,&clip);
+}
+lv_obj_t *t3_fast_row(int i) {
+    auto *button=t3_rows[i];auto& row=t3_layout[i];
+    if(!button)return nullptr;
+    for(int j=0;j<6;++j)if(!t3_fast[i].item[j].draw||!t3_fast[i].item[j].obj||row.labels[j].count<0)return nullptr;
+    /* Layout is stable for the whole refresh, including all tiles of this row. LVGL draws a bordered card's fill a
+     * pixel smaller, under the border. */
+    lv_area_t card=button->coords;
+    if(t3_shown[i].state==DECK_T3_WAITING)lv_area_increase(&card,-1,-1);
+    if(!lv_area_is_equal(&row.card,&card)){
+        row.card=card;
+        row.dot=lv_obj_get_child(button,0)->coords;
+        for(int j=0;j<6;++j)row.labels[j].box=t3_fast[i].item[j].obj->coords;
+    }
+    return button;
+}
+lv_obj_t *t3_fast_ring(int i) {return t3_shown[i].state==DECK_T3_WAITING?t3_rows[i]:nullptr;}
+bool t3_area_skipped=false;
+void t3_draw_list(lv_event_t *event) {
+    if(fast_rows_skipped(event,t3_area,t3_area_skipped)||t3_count<=0||t3_history||t3_dirty||t3_snooze_card)return;
+    draw_fast_rows(event,{t3_area,t3_count,LaneH+sc(10),t3_area->coords.y1+H-Top-HeadH-sc(50),t3_layout,t3_fast_row,t3_fast_ring},t3_area_skipped);
 }
 #endif
 void build_t3() {
@@ -1354,7 +1382,7 @@ void build_t3() {
             auto& row=t3_layout[i];
             row.card={};
             row.card_color=lv_color_hex(Card);row.dot_color=lv_color_hex(color);
-            row.radius=sc(18);row.dot_radius=sc(7);
+            row.radius=sc(18)-(lane.state==DECK_T3_WAITING);row.dot_radius=sc(7);
 #endif
             sync_fast_t3_item(i,4,icons[0],LV_TEXT_ALIGN_CENTER);
             sync_fast_t3_item(i,5,icons[1],LV_TEXT_ALIGN_CENTER);
@@ -1404,7 +1432,7 @@ void t3_line(const char *what,const char *rest) {
  * go, the longest held the screen still for a third of a second. The old picture stays on the glass until it is done. */
 constexpr int T3LinesMax=400,T3BandLines=3,T3BandRows=48;
 struct T3Job {
-    bool on=false;
+    bool on=false,ready=false;  /* ready: drawn, to be shown at the start of the next free scan */
     uint8_t *runs=nullptr,*run=nullptr;int left=0;uint16_t color=0;  /* the host's picture, run-length coded; else text */
     int lines=0,at=0,height=0,y=0;bool measured=false,cut=false;     /* text: `at` is the byte read up to, then the line drawn */
     uint32_t hash=0;
@@ -1489,6 +1517,7 @@ void t3_no_memory() {t3_drop_picture();t3_show_note("Not enough memory to show t
 void t3_job_step() {
     auto &job=t3_job;
     if(!job.on)return;
+    if(job.ready){t3_job_show();return;}
     if(job.runs){
         if(!job.picture&&!t3_job_picture(job.height,T3BandRows)){
             /* The words still fit where the picture did not. */
@@ -1507,7 +1536,7 @@ void t3_job_step() {
             }
         }
         t3_job_put(rows);
-        if(job.y>=job.height)t3_job_show();
+        if(job.y>=job.height)job.ready=true;
         return;
     }
     const lv_font_t *font=fit(&fq_font_dejavu_20);
@@ -1550,7 +1579,7 @@ void t3_job_step() {
     lv_label_set_text_static(job.words,"");*stop=kept;
     if(!drawn){t3_no_memory();return;}
     t3_job_put(rows);job.at=last;
-    if(job.at>=job.lines)t3_job_show();
+    if(job.at>=job.lines)job.ready=true;
 }
 /* Without the panel's scans (the native UI tests) there are no idle ones to work in: all of it now. */
 void t3_job_start() {t3_job.on=true;while(t3_job.on&&!idle_running())t3_job_step();}
@@ -1973,9 +2002,110 @@ bool todo_keep_order() {
     memcpy(todo_order,kept,sizeof(int)*static_cast<size_t>(todo_count));
     return true;
 }
-void todo_fill_row(int r,const deck_todo_t *item) {
+/* An open task's row drawn in one go, as the T3 list's rows (draw_fast_rows): its title, day, star and ring. */
+#if __has_include("bsp/label_run.h")
+EXT_RAM_BSS_ATTR bsp_text_row_t todo_layout[TodoRows];
+bool todo_fast[TodoRows]{};
+lv_obj_t *todo_label_at(int r,int j) {return j==0?todo_text[r]:j==1?todo_due[r]:todo_star[r];}
+/* Where a title is cut to fit, remembered: measured ahead for the other pages (todo_measure_ahead). */
+struct TodoFit {uint32_t hash=0;uint8_t length=0;bool dots=false,fits=false;};
+EXT_RAM_BSS_ATTR TodoFit todo_fits[64];
+void todo_fit(const char *title,int32_t w,const lv_font_t *font,char *out,size_t size,bool &fits) {
+    uint32_t hash=(2166136261u^static_cast<uint32_t>(w))*16777619u;
+    for(const char *c=title;*c;++c)hash=(hash^static_cast<uint8_t>(*c))*16777619u;
+    auto &known=todo_fits[hash%64];
+    if(known.hash==hash){snprintf(out,size,"%.*s%s",known.length,title,known.dots?"...":"");fits=known.fits;return;}
+    fits=fit_text(title,w,font,out,size,"...");
+    const size_t n=strlen(out);
+    known={hash,0,strcmp(out,title)!=0,fits};known.length=static_cast<uint8_t>(LV_MIN(known.dots?n-3:n,255));
+}
+int32_t todo_title_width(bool important) {return ContentW-sc(84)-(important?sc(40):0)-sc(250);}
+void todo_measure_ahead() {
+    static uint32_t version=0;static int next=0;
+    if(version!=todo_version){version=todo_version;next=0;}
+    if(next>=todo_count)return;
+    const auto &item=todo_list[next++];char out[200];bool fits;
+    if(!item.done)todo_fit(item.title,todo_title_width(item.important),lv_obj_get_style_text_font(todo_text[0],LV_PART_MAIN),out,sizeof(out),fits);
+}
+void todo_prepare_row(int r,bool open) {
+    auto &row=todo_layout[r];
+    todo_fast[r]=false;row.card={};
+    for(auto &run:row.labels)run.count=0;
+    if(!open)return;
+    row.card_color=lv_color_hex(Card);row.radius=sc(16);row.dot_radius=0;
+    for(int j=0;j<3;++j){
+        lv_obj_t *obj=todo_label_at(r,j);
+        if(!obj||lv_obj_is_hidden(obj)||!lv_label_get_text(obj)[0])continue;
+        char fitted[200];
+        lv_draw_label_dsc_t dsc;lv_draw_label_dsc_init(&dsc);
+        dsc.font=lv_obj_get_style_text_font(obj,LV_PART_MAIN);dsc.color=lv_obj_get_style_text_color(obj,LV_PART_MAIN);
+        dsc.align=lv_obj_get_style_text_align(obj,LV_PART_MAIN);
+        /* Only a title can be too long; the day and the star always fit. */
+        if(j==0){bool fits;todo_fit(lv_label_get_text(obj),lv_obj_get_style_width(obj,LV_PART_MAIN),dsc.font,fitted,sizeof(fitted),fits);if(!fits)return;dsc.text=fitted;}
+        else dsc.text=lv_label_get_text(obj);
+        bsp_prepare_label_run(&row.labels[j],&dsc,lv_obj_get_style_width(obj,LV_PART_MAIN),lv_obj_get_style_height(obj,LV_PART_MAIN));
+        if(row.labels[j].count<0)return;
+    }
+    todo_fast[r]=true;
+}
+lv_obj_t *todo_fast_row(int r) {
+    if(!todo_fast[r])return nullptr;
+    auto &row=todo_layout[r];
+    if(!lv_area_is_equal(&row.card,&todo_row[r]->coords)){
+        row.card=todo_row[r]->coords;
+        for(int j=0;j<3;++j)if(row.labels[j].count)row.labels[j].box=todo_label_at(r,j)->coords;
+    }
+    return todo_row[r];
+}
+lv_obj_t *todo_fast_ring(int r) {return todo_ring[r];}
+bool todo_area_skipped=false;
+void todo_draw_list(lv_event_t *event) {
+    if(fast_rows_skipped(event,todo_area,todo_area_skipped))return;
+    const int shown=LV_MIN(TodoRows,todo_count-todo_page*TodoRows);
+    if(shown<=0)return;
+    draw_fast_rows(event,{todo_area,shown,TodoRowH+TodoGap,H,todo_layout,todo_fast_row,todo_fast_ring},todo_area_skipped);
+}
+#else
+void todo_prepare_row(int,bool) {}
+void todo_measure_ahead() {}
+#endif
+/* Rows that say the same are left alone. Those that change are marked for drawing once, whole: each of their parts marking
+ * itself came to more areas than LVGL keeps on a turned page, and it then drew the entire screen, rail and all. */
+void todo_set_row(int r,const deck_todo_t *item);
+/* Filling eight rows takes most of a scan and so does drawing them. So they are marked at the scans after (idle_work),
+ * four a scan: the page is whole as soon as one late frame with all of it would be, and nothing else runs late. */
+uint32_t todo_changed=0;bool todo_filled_now=false;  /* filled by the touch this very scan was read for */
+void todo_draw_changed(int most=TodoRows) {
+    for(int r=0;r<TodoRows&&most;++r)if(todo_changed>>r&1){
+        --most;todo_changed&=~(1u<<r);
+        lv_area_t area;lv_obj_get_coords(todo_row[r],&area);lv_obj_invalidate_area(todo_area,&area);}
+}
+void todo_fill_rows() {
+    static uint32_t seen[TodoRows]{};
+    uint32_t changed=0;
+    lv_display_t *display=lv_obj_get_display(todo_area);
+    lv_display_enable_invalidation(display,false);
+    for(int r=0;r<TodoRows;++r){
+        const int k=todo_page*TodoRows+r;
+        const deck_todo_t *item=k<todo_count?&todo_list[todo_order[k]]:nullptr;
+        uint32_t hash=2166136261u;
+        auto add=[&](uint32_t v){hash=(hash^v)*16777619u;};
+        add(item!=nullptr);
+        if(item){
+            add(item->done);add(item->waiting);add(item->important);add(static_cast<uint32_t>(item->due));add(static_cast<uint32_t>(todo_today));
+            for(const char *c=item->title;*c;++c)add(static_cast<uint8_t>(*c));
+        }
+        if(hash==seen[r])continue;
+        seen[r]=hash;changed|=1u<<r;todo_set_row(r,item);
+    }
+    if(changed)lv_obj_update_layout(todo_area);
+    lv_display_enable_invalidation(display,true);
+    todo_changed|=changed;todo_filled_now=changed!=0;
+    if(!idle_running())todo_draw_changed();
+}
+void todo_set_row(int r,const deck_todo_t *item) {
     lv_obj_set_hidden(todo_row[r],!item);
-    if(!item)return;
+    if(!item){todo_prepare_row(r,false);return;}
     set_color(todo_ring[r],LV_STYLE_BG_COLOR,item->done?Accent:Card);
     set_color(todo_ring[r],LV_STYLE_BORDER_COLOR,item->waiting?Amber:item->done?Accent:Line);  /* amber: not in Google yet */
     lv_obj_set_hidden(todo_tick[r],!item->done);
@@ -1989,6 +2119,7 @@ void todo_fill_row(int r,const deck_todo_t *item) {
     char due[32];const uint32_t color=todo_due_text(item->done?0:item->due,todo_today>0?todo_today:0,due,sizeof(due));
     set_text(todo_due[r],due);set_color(todo_due[r],LV_STYLE_TEXT_COLOR,color);
     set_color(todo_star[r],LV_STYLE_TEXT_COLOR,item->done?Muted:Amber);
+    todo_prepare_row(r,!item->done);
 }
 /* An arrow with nothing further that way fades into the row colour (not LVGL's disabled state: the theme greys it
    lighter). A tap on it still shakes the list. */
@@ -2006,7 +2137,7 @@ void sync_todo() {
     for(int k=0;k<todo_count;++k)memcpy(todo_order_ids[k],todo_list[todo_order[k]].id,sizeof(todo_order_ids[k]));
     const int pages=LV_MAX(1,(todo_count+TodoRows-1)/TodoRows);
     todo_page=LV_CLAMP(0,todo_page,pages-1);
-    for(int r=0;r<TodoRows;++r){const int k=todo_page*TodoRows+r;todo_fill_row(r,k<todo_count?&todo_list[todo_order[k]]:nullptr);}
+    todo_fill_rows();
     /* The header: how many are left and late, and what has not reached Google yet. */
     char problem[96],synced[8];bool auth=false;deck_model_todo_status(problem,sizeof(problem),&auth,synced,sizeof(synced));
     int open=0,late=0,done=0;
@@ -2136,6 +2267,9 @@ void build_todo(lv_obj_t *view) {
         lv_obj_set_hidden(row,true);
         bsp_display_cull_children(row);
     }
+#if __has_include("bsp/label_run.h")
+    for(auto code:{LV_EVENT_COVER_CHECK,LV_EVENT_DRAW_MAIN,LV_EVENT_DRAW_POST_END})lv_obj_add_event_cb(view,todo_draw_list,code,nullptr);
+#endif
     todo_empty=clear_box(todo_area,0,0,ContentW,AreaH);lv_obj_set_clickable(todo_empty,false);
     todo_empty_icon=glyph(todo_empty,ViewIcons[ViewTodo],ContentW/2,sc(150),sc(72),Line);
     todo_empty_title=label(todo_empty,"",0,sc(210),ContentW,fit(&fq_font_dejavu_bold_24),Muted);lv_obj_set_style_text_align(todo_empty_title,LV_TEXT_ALIGN_CENTER,0);
@@ -2768,21 +2902,28 @@ void update_tile_cuts() {
         memmove(list+at+1,list+at,sizeof(int16_t)*(n-at));list[at]=static_cast<int16_t>(v);++n;
     };
     lv_obj_t *cards=nullptr;
-    bool t3_lanes_mode=false;
+    bool t3_lanes_mode=false,fast_list=false;
     if(lv_screen_active()==screen){
         if(drawer_open()){cards=drawer;t3_lanes_mode=true;}
         else if(view==ViewT3&&!t3_open_id[0]&&t3_area&&!lv_obj_is_hidden(t3_list)&&lv_obj_get_child_count(t3_area)>0){
-            cards=t3_area;t3_lanes_mode=true;
+            cards=t3_area;t3_lanes_mode=fast_list=true;
         } else {
             cards=view==ViewKeys?(drag.on?nullptr:K->area):view==ViewMixer?mixer_area:view==ViewStatus?stats_area:view==ViewDiscord?voice_cards:nullptr;
+            if(view==ViewTodo){cards=todo_area;t3_lanes_mode=fast_list=true;}
         }
         add(xs,nx,Rail);
     }
     if(cards&&!lv_obj_is_hidden(cards)){
         const uint32_t count=lv_obj_get_child_count(cards);
+        /* Lists drawn a tile at a time (draw_fast_rows) need no cut at each row: that made more tiles than LVGL keeps,
+         * and the header, joined to the first row, was then drawn with it the slow way. As tall as a draw buffer holds. */
+        if(fast_list){
+            lv_area_t at;lv_obj_get_coords(cards,&at);
+            for(int32_t y=at.y1;y<H;y+=138)add(ys,ny,y);
+        }
         for(uint32_t i=0;i<count;++i){
             lv_obj_t *card=lv_obj_get_child(cards,i);
-            if(lv_obj_is_hidden(card))continue;
+            if(lv_obj_is_hidden(card)||(fast_list&&(cards!=t3_area||static_cast<int>(i)<t3_count)))continue;
             lv_area_t at;lv_obj_get_coords(card,&at);
             if(!t3_lanes_mode)add(xs,nx,at.x1);
             add(ys,ny,at.y1);
