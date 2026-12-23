@@ -448,6 +448,15 @@ static void look_and_join(void)
     else join(NULL);
 }
 
+/* Whether an access point's protection fits the stored network. Another one with the same name must not be chosen:
+ * joining it would fail, however strong it is. */
+static bool fits(wifi_auth_mode_t mode, bool password)
+{
+    if (!password) return mode == WIFI_AUTH_OPEN;
+    return mode == WIFI_AUTH_WPA2_PSK || mode == WIFI_AUTH_WPA_WPA2_PSK || mode == WIFI_AUTH_WPA3_PSK ||
+           mode == WIFI_AUTH_WPA2_WPA3_PSK;
+}
+
 static void scan_begin(void);
 
 static void look_done(void)
@@ -464,7 +473,11 @@ static void look_done(void)
     }
     memset(&s_best, 0, sizeof(s_best));
     int best_score = 0;
+    link_wifi_t credentials;
+    const bool password = link_store_wifi(&credentials) && credentials.password[0];
+    wipe(&credentials, sizeof(credentials));
     for (int i = 0; i < total; ++i) {
+        if (!fits(records[i].authmode, password)) continue;
         const int score = records[i].rssi + (records[i].primary > 14 ? PREFER_5GHZ_DB : 0);
         ESP_LOGI(TAG, "Found it on channel %u, %d dBm", records[i].primary, records[i].rssi);
         if (!s_best.primary || score > best_score) {
@@ -895,6 +908,8 @@ static void handle(const wifi_msg_t *msg)
         s_was_connected = false;
         /* A router that still holds the session from before a restart refuses once: ask the same one again. */
         if (s_auth_fails == 1 && s_best.primary) join(&s_best);
+        /* Refused again: the chip chooses, so one bad access point with this name cannot keep the panel away. */
+        else if (s_auth_fails > 1) join(NULL);
         else look_and_join();
         break;
     case EV_STA_CONNECTED:
