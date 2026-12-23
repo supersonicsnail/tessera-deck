@@ -10,7 +10,7 @@ The editor is laid out like the panel.
 
 | Area | What it does |
 |---|---|
-| Rail (left) | Switches between **Keys** and the T3 Code, to-do, Discord, mixer and status screens. The **+** at its foot opens *Rail …*. |
+| Rail (left) | Switches between **Keys** and the T3 Code, to-do, Discord, mixer and status screens. The **+** at its foot opens *Sidebar …*. |
 | Action list (right) | Four tabs: **Basics**, **Widgets**, **Ready-made** (Windows, browser, meetings, media) and **Apps** (your installed programs and app packs). The search looks in all of them. A button folds the list into a narrow strip; `/` opens it again. |
 | Deck (middle) | The **Profile** selector, the **Profile**, **Page**, **Panel** and **More** menus, the keys, and the page tabs with **＋** for a new page. |
 | Key settings | A click on a key opens its settings: beside the deck from 1280 px wide, below it on a narrower window. |
@@ -30,7 +30,7 @@ Nothing runs in the editor: keys run only when you press them on the panel, or w
 |---|---|
 | **Profile** | New profile, *Profile from a template …*, Duplicate, *Profile settings …*, *Delete this profile* |
 | **Page** | New page, *Page from a template …*, Duplicate, *Page settings …*, *Delete this page* |
-| **Panel** | *Display …*, *Panel firmware and updates …*, *Wi-Fi and devices …*, *Rail …*, *Key colors …* |
+| **Panel** | *Display …*, *Panel firmware and updates …*, *Wi-Fi and devices …*, *Sidebar …*, *Key colors …* |
 | **More** | *Getting started*, *T3 Code …*, *Discord …*, *To-do …*, *Plugins …*, *Automatic actions …*, *Export to a file*, *Import from a file …*, *Restore a backup …*, *Host log …*, *Save diagnostics* |
 
 **Program settings** in the top bar holds only what the PC does: starting the host at sign-in, Windows notifications, switching profiles by program, and the calendar for the Next meeting widget.
@@ -130,7 +130,7 @@ To keep the panel on the profile it shows, hold **Home** for about half a second
 
 Tessera supports Discord in two ways:
 
-1. **The Discord rail screen (local RPC voice controls):** configure your Discord application under **More → Discord …** (and enable **Discord** under **Panel → Rail …**). The panel then shows a dedicated voice screen connected to Discord desktop over local IPC: mute, deafen, leave call, quick-join up to three voice channels, live speaking indicators, and Mixer-style per-user volume faders (0–200 %, up to 6 users per page with paging).
+1. **The Discord rail screen (local RPC voice controls):** configure your Discord application under **More → Discord …** (and enable **Discord** under **Panel → Sidebar …**). Once it is connected, pick up to three voice channels there from your own servers, give each a short name and press *Save*. The panel then shows a dedicated voice screen connected to Discord desktop over local IPC: mute, deafen, leave call, quick-join up to three voice channels, live speaking indicators, and Mixer-style per-user volume faders (0–200 %, up to 6 users per page with paging).
 2. **Focus-following Discord key profile:** bring the Discord desktop app to the front to show its key page. New installs include the profile. To add it to an existing setup, choose **Profile → Profile from a template … → Discord**, add the profile and save. If another profile already matches `discord.exe`, remove that rule from the older profile.
 
 On the key profile, **Mute** and **Deafen** send Ctrl+Shift+M and Ctrl+Shift+D to the active window. Keep Discord in front and check the call state there. The three pairs of **−** and **+** keys adjust levels in five-point steps.
@@ -143,7 +143,8 @@ On the key profile, **Mute** and **Deafen** send Ctrl+Shift+M and Ctrl+Shift+D t
 
 The rail on the left of the panel switches between your keys, your **T3 Code** threads, your **to-do** list, **Discord** voice controls, a sound **mixer** and the PC's **status**.
 
-- To choose the screens and shortcuts, open **Panel → Rail …** (or **+** in the editor's rail). Turn the T3 Code, to-do, Discord, mixer and status screens on or off, put them in order and add up to three shortcuts. The panel has room for seven places; the preview shows which are free. Press *Apply*.
+- To choose the screens and shortcuts, open **Panel → Sidebar …** (or **+** in the editor's sidebar). *Hide* the T3 Code, to-do, Discord, mixer and status screens you do not use, *Show* them again later, put them in order and add up to three shortcuts. The panel has room for seven places; the preview shows which are free. Press *Apply*.
+- To hide one screen quickly, point at its button in the editor's sidebar and press the small **✕**. Its settings stay.
 - A shortcut opens a page of any profile, or runs steps like a key without leaving the screen you are on (copy the steps from one of your keys and give it a name). It can use any icon from the library. After a page shortcut, a tap on Keys takes you back. Step shortcuts need panel firmware 0.6.3 or later.
 - To set what a screen shows, click that screen in the editor's rail.
 
@@ -226,7 +227,7 @@ To connect Tessera to Google Tasks, once. Google lets an app like Tessera in onl
 5. In the editor, open **More → To-do …**. Paste the client ID and the client secret and press *Save*.
 6. Press *Sign in with Google …*. Your browser opens Google's sign-in: choose your account, continue past the warning (*Advanced → Go to Tessera*), and allow Tessera to see and edit your tasks. The browser then says *Signed in to Google Tasks*; close that tab.
 
-The editor then lists what the panel shows, and adds the To-do button to the panel's rail if there is room (otherwise turn it on under **Panel → Rail …**). The client secret and the sign-in are stored sealed for your Windows account (on Linux, in the system keyring) in `host/todo.local.json`, never in a profile or an export. *Sign out* removes the sign-in and withdraws it at Google too. When Google no longer accepts it, the panel and the editor say so: sign in again.
+The editor then lists what the panel shows, and adds the To-do button to the panel's rail if there is room (otherwise turn it on under **Panel → Sidebar …**). The client secret and the sign-in are stored sealed for your Windows account (on Linux, in the system keyring) in `host/todo.local.json`, never in a profile or an export. *Sign out* removes the sign-in and withdraws it at Google too. When Google no longer accepts it, the panel and the editor say so: sign in again.
 
 ### The Spotify screen
 

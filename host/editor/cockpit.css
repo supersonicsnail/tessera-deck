@@ -172,10 +172,6 @@ html body #rail-dialog{width:min(760px,94vw);padding:22px 24px}
 .rail-row .rail-text{flex:1;min-width:0}.rail-row small{display:block;color:var(--muted);margin-top:2px}
 .rail-move,.rail-remove{width:30px;height:30px;border-radius:9px;border:1px solid var(--line2);background:transparent;color:var(--muted);cursor:pointer;font-size:10px}
 .rail-move:hover:not(:disabled),.rail-remove:hover{background:var(--card2);color:var(--text)}.rail-move:disabled{opacity:.25;cursor:default}
-.rail-switch{width:40px;height:24px;border-radius:12px;border:0;background:#26333a;position:relative;cursor:pointer;flex:none}
-.rail-switch::after{content:"";position:absolute;left:4px;top:4px;width:16px;height:16px;border-radius:8px;background:var(--muted);transition:left .12s}
-.rail-switch.on{background:var(--accent)}.rail-switch.on::after{left:20px;background:#06130c}
-.rail-switch:disabled{opacity:.5;cursor:default}
 .rail-short{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px 12px;margin-bottom:8px}
 .rail-short-top{display:flex;gap:8px;align-items:center;margin-bottom:10px}.rail-short-top select{flex:1;height:36px}
 .rail-icons{display:flex;gap:6px;flex-wrap:wrap}
@@ -620,3 +616,11 @@ html body input[type=checkbox]:disabled{opacity:.5;cursor:default}
 /* The blue edge marks the seven shared slots even when they are empty. */
 html body #deck-grid .deck-key.fixed-key { border-bottom: 4px solid #75b9ee !important; }
 html body #deck-grid .deck-key.row-conflict { border-bottom: 4px solid #ffb74d !important; }
+
+/* Hide a screen straight from the editor's sidebar: a small cross on the button under the pointer or the focus. */
+.rail-spot{position:relative;display:block}
+.rail-hide{position:absolute;right:-7px;top:-7px;width:24px;height:24px;border-radius:12px;border:1px solid var(--line2);background:var(--card2);color:var(--text);font-size:10px;line-height:1;padding:0;cursor:pointer;opacity:0;z-index:1}
+.rail-spot:hover .rail-hide,.rail-spot:focus-within .rail-hide{opacity:1}
+@media (hover:none){.rail-hide{opacity:1}}
+.rail-row.off{opacity:1;border-style:dashed}.rail-row.off .rail-ic{opacity:.5}
+.rail-toggle{min-width:72px}#rail-screens h4{margin:18px 0 8px}#rail-screens .rail-always{margin:0 8px}

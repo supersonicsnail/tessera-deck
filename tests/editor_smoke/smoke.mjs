@@ -124,7 +124,29 @@ try {
   await page.click('#more-toggle'); await page.click('#discord-open');
   check(await page.getByLabel('Application ID', {exact: true}).isVisible(), 'Discord setup opens from Connect');
   check(await page.getByLabel('Client secret', {exact: true}).getAttribute('type') === 'password', 'Discord secret is masked');
-  await page.getByLabel('Channel name and ID').fill('Lobby 123456789');
+  // The voice channel picker, with stand-in answers from Discord: two servers, one channel chosen, renamed and saved.
+  await page.click('text=Choose a voice channel …');
+  await page.getByText(/not running/i).last().waitFor({timeout: 5000});
+  check(await page.getByRole('button', {name: 'Try again'}).isVisible(), 'Discord picker: says the host is not running and offers another try');
+  await page.route('**/command/discord-browse', route => route.fulfill({json: route.request().postDataJSON().server === '20'
+    ? {channels: [{id: '201', name: 'Lobby'}, {id: '202', name: 'A channel with a very long name'}]}
+    : {servers: [{id: '10', name: 'Book club'}, {id: '20', name: 'Game night'}]}}));
+  await page.getByRole('button', {name: 'Try again'}).click();
+  await page.getByLabel('Server', {exact: true}).selectOption({label: 'Game night'});
+  await page.getByLabel('Voice channel', {exact: true}).selectOption({label: 'A channel with a very long name'});
+  check(await page.getByLabel('Name on the panel for channel 1').inputValue() === 'A channel with a very', 'Discord picker: a long name is cut for the panel');
+  await page.getByLabel('Name on the panel for channel 1').fill('Raid'); await page.keyboard.press('Tab');
+  const discordAxe = await new AxeBuilder({page}).include('#screens-view').analyze();
+  check(discordAxe.violations.length === 0, 'Discord page: axe rules ' + discordAxe.violations.map(v => v.id).join(', '));
+  if (process.env.SMOKE_SHOTS) await page.locator('#screens-view').screenshot({path: join(process.env.SMOKE_SHOTS, 'discord-picker.png')});
+  let discordSaved;
+  await page.route('**/command/discord-setup', route => { discordSaved = route.request().postDataJSON(); return route.fulfill({json: {client_id: '1', channels: discordSaved.channels}}); });
+  await page.getByRole('button', {name: 'Save', exact: true}).click();
+  await page.waitForTimeout(300);
+  check(discordSaved?.channels === 'Raid 202', 'Discord picker: saves the chosen channel under its new name');
+  await page.getByRole('button', {name: 'Remove', exact: true}).click();
+  check(await page.getByLabel('Name on the panel for channel 1').count() === 0, 'Discord picker: a channel can be removed');
+  await page.unroute('**/command/discord-browse'); await page.unroute('**/command/discord-setup');
   await page.click('.rail-item[aria-label="Keys"]');
   const t3 = spawn(process.env.PYTHON || 'python', ['tests/fake_t3_server.py'], {cwd: root});
   try {
@@ -265,6 +287,34 @@ try {
   await signIn.waitFor();
   check(commands.at(-1) === 'todo-sign-out', 'To-do sign-out restores sign-in');
 
+  // The sidebar: hide a screen on its button, undo, show one again from its page and from the dialog.
+  const spot = name => page.locator(`.rail-item[aria-label="${name}"]`);
+  await page.evaluate(() => savePanel({screens: ['keys', 't3', 'mixer', 'status', 'todo'], shortcuts: []})); await page.evaluate(() => renderRail());
+  await spot('Mixer').hover();
+  if (process.env.SMOKE_SHOTS) await page.screenshot({path: join(process.env.SMOKE_SHOTS, 'sidebar-hover.png')});
+  await page.getByRole('button', {name: 'Hide Mixer from the sidebar'}).click();
+  check(await spot('Mixer').count() === 0, 'Sidebar: a screen can be hidden on its own button');
+  await page.click('#toast .toast-undo');
+  await spot('Mixer').waitFor({timeout: 5000});
+  check(true, 'Sidebar: hiding can be undone');
+  check(await page.getByRole('button', {name: 'Hide Keys from the sidebar'}).count() === 0, 'Sidebar: Keys cannot be hidden');
+  await page.evaluate(() => setEditorView('discord'));
+  await page.getByText('This screen is hidden from the sidebar.').waitFor();
+  await page.getByRole('button', {name: 'Show it'}).click();
+  check(await spot('Discord').count() === 1, 'Sidebar: a hidden screen can be shown from its page');
+  await page.getByRole('button', {name: 'Customize the sidebar'}).click();
+  await page.getByRole('button', {name: 'Hide Discord', exact: true}).click();
+  await page.getByRole('button', {name: 'Hide To-do', exact: true}).click();
+  await page.getByRole('button', {name: 'Show Discord', exact: true}).waitFor();
+  const railAxe = await new AxeBuilder({page}).include('#rail-dialog').analyze();
+  check(railAxe.violations.length === 0, 'Sidebar dialog: axe rules ' + railAxe.violations.map(v => v.id).join(', '));
+  if (process.env.SMOKE_SHOTS) await page.locator('#rail-dialog').screenshot({path: join(process.env.SMOKE_SHOTS, 'sidebar-dialog.png')});
+  await page.getByRole('button', {name: 'Show Discord', exact: true}).click();
+  await page.click('#rail-apply');
+  check(JSON.stringify(await page.evaluate(() => config.panel.screens)) === JSON.stringify(['keys', 't3', 'mixer', 'status', 'discord']),
+        'Sidebar dialog: saves what is shown, in order');
+  await page.evaluate(() => setEditorView('todo'));
+
   // Fill the seven places with four screens and three shortcuts before signing in again.
   const fullRail = await page.evaluate(() => {
     const shortcut = {profile, page};
@@ -274,7 +324,7 @@ try {
   await signIn.click();
   await reopen.waitFor();
   todo.pending = false; todo.signed_in = true;
-  await page.locator('#toast').filter({hasText: 'rail is full'}).waitFor();
+  await page.locator('#toast').filter({hasText: 'sidebar is full'}).waitFor();
   check(JSON.stringify(await page.evaluate(() => config.panel)) === JSON.stringify(fullRail),
         'To-do warns and preserves a full rail');
 } finally {

@@ -848,6 +848,16 @@ function savePanel(change) {
   renderScreen();
   if (typeof label === 'string') document.querySelector(`#screens-view [aria-label="${CSS.escape(label)}"]`)?.focus();  // the screen was redrawn under the control
 }
+/* Every screen but Keys can be hidden from the sidebar, here and on the panel, and put back. Its settings stay. */
+const screensShown = () => { const ids = panelChoice().screens || DEFAULT_SCREENS; return ids.includes('keys') ? ids : ['keys', ...ids]; };
+function showOnSidebar(id, on) {
+  const shown = screensShown(), name = RAIL.find(r => r[0] === id)[1];
+  if (on && shown.length + (panelChoice().shortcuts || []).length >= 7) { toast(`The sidebar has room for seven. Hide something to show ${name}.`); railSettings(); return; }
+  savePanel({screens: on ? [...shown.filter(item => item !== id), id] : shown.filter(item => item !== id)});
+  if (!on && editorView === id) setEditorView('keys');
+  renderRail(); renderScreen();
+  toast(on ? `${name} is on the sidebar.` : `${name} is hidden. Bring it back with + in the sidebar.`, true);
+}
 let railShown = '';
 function renderRail() {
   const waiting = (dashboard.t3?.waiting || 0) > 0;
@@ -862,7 +872,8 @@ function renderRail() {
       const item = element('button', {class: 'rail-item' + (editorView === id ? ' on' : ''), type: 'button', title: name, 'aria-label': name, 'aria-pressed': String(editorView === id), onclick: () => setEditorView(id)});
       item.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${path}</svg>`;
       if (id === 't3' && waiting && editorView !== 't3') item.append(element('u', {class: 'rail-dot'}));
-      return item;
+      if (id === 'keys') return item;
+      return element('span', {class: 'rail-spot'}, item, element('button', {class: 'rail-hide', type: 'button', title: `Hide ${name} from the sidebar`, 'aria-label': `Hide ${name} from the sidebar`, onclick: () => showOnSidebar(id, false)}, '✕'));
     }),
     ...(shortcuts.length ? [element('span', {class: 'rail-sep'})] : []),
     ...shortcuts.map(shortcut => {
@@ -875,13 +886,13 @@ function renderRail() {
       return item;
     }),
     (() => {
-      const add = element('button', {class: 'rail-item rail-add', type: 'button', title: 'Customize the rail: screens and page shortcuts', 'aria-label': 'Customize the rail', onclick: () => railSettings()});
+      const add = element('button', {class: 'rail-item rail-add', type: 'button', title: 'Sidebar: show, hide and arrange screens, and add page shortcuts', 'aria-label': 'Customize the sidebar', onclick: () => railSettings()});
       add.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>';
       return add;
     })());
 }
 function setEditorView(id) {
-  if (id === 'discord' && editorView !== 'discord') discordDraft = null;
+  if (id === 'discord' && editorView !== 'discord') { discordDraft = null; discordPick = null; }
   editorView = id;
   $('#deck-view').hidden = id !== 'keys';
   $('#screens-view').hidden = id === 'keys';
@@ -935,13 +946,62 @@ function t3Screen(head) {
     : [];
   return [...head('T3 Code', 'The panel’s T3 screen shows your T3 Code threads: who works, who waits for you, and their questions.'), address, sign, ...steps, ...threads];
 }
+/* Up to three voice channels to join from the panel, picked from the user's servers (the host asks Discord desktop).
+ * Saved as lines of a short name and the channel's id. */
+let discordPick = null;  /* the open picker: {servers, server, channels, busy, problem} */
+const DISCORD_NAME_MAX = 22;
+const discordLines = () => discordDraft.channels.split('\n').map(line => line.trim()).filter(Boolean)
+  .map(line => ({name: line.slice(0, line.lastIndexOf(' ')), id: line.slice(line.lastIndexOf(' ') + 1)}));
+function setDiscordLines(rows) { discordDraft.channels = rows.map(row => row.name + ' ' + row.id).join('\n'); }
+async function browseDiscord(server) {
+  const pick = discordPick = {...(discordPick || {}), server: server || '', channels: null, busy: true, problem: ''};
+  renderScreen();
+  try {
+    const answer = await api('command/discord-browse', server ? {server} : {});
+    if (discordPick !== pick) return;
+    if (server) pick.channels = answer.channels; else pick.servers = answer.servers;
+  } catch (error) {
+    if (discordPick !== pick) return;
+    pick.problem = error.message;
+  }
+  pick.busy = false;
+  renderScreen();
+}
+function discordShortcuts() {
+  const rows = discordLines(), pick = discordPick;
+  const chosen = rows.map((row, index) => element('div', {class: 't3-row discord-channel'},
+    element('input', {type: 'text', value: row.name, maxlength: DISCORD_NAME_MAX, 'aria-label': `Name on the panel for channel ${index + 1}`, autocomplete: 'off',
+      onchange: event => { const list = discordLines(); list[index].name = event.target.value.trim() || row.name; setDiscordLines(list); renderScreen(); }}),
+    button('Remove', () => { setDiscordLines(discordLines().filter((_, at) => at !== index)); renderScreen(); }, 'outline')));
+  const select = (label, first, options, value, change) => element('select', {'aria-label': label, disabled: options ? null : '', onchange: change},
+    element('option', {value: '', text: first}), ...(options || []).map(item => element('option', {value: item.id, text: item.name, ...(item.id === value ? {selected: ''} : {})})));
+  let picker;
+  if (rows.length >= 3) picker = text('small', 'The panel has room for three. Remove one to choose another.');
+  else if (!pick) picker = button('Choose a voice channel …', () => browseDiscord(), 'outline');
+  else picker = element('div', {class: 't3-row'},
+    pick.servers ? select('Server', 'Choose a server', pick.servers, pick.server, event => event.target.value && browseDiscord(event.target.value)) : null,
+    pick.channels ? select('Voice channel', pick.channels.length ? 'Choose a voice channel' : 'No voice channels here',
+      pick.channels.filter(item => !rows.some(row => row.id === item.id)), '', event => {
+        const item = pick.channels.find(channel => channel.id === event.target.value);
+        if (!item) return;
+        const name = [...item.name.replace(/\s+/g, ' ').trim()].slice(0, DISCORD_NAME_MAX).join('').trim() || 'Voice';
+        setDiscordLines([...discordLines(), {name, id: item.id}]); discordPick = null; renderScreen();
+      }) : null,
+    pick.busy ? text('small', 'Asking Discord …') : null,
+    pick.problem ? text('small', pick.problem, 'warn') : null,
+    pick.problem ? button('Try again', () => browseDiscord(pick.server), 'outline') : null,
+    button('Cancel', () => { discordPick = null; renderScreen(); }, 'outline'));
+  return element('div', {class: 'screen-card t3-card'},
+    element('div', {}, text('strong', 'Voice shortcuts'), text('small', 'Up to three voice channels to join from the panel. Connect to Discord first, choose them here, then press Save.')),
+    element('div', {class: 'discord-channels'}, ...chosen, picker));
+}
 /* The Discord voice page: OAuth application, quick-join channels, and connection state. */
 let discordDraft;
 function discordScreen(head) {
   const state = dashboard.discord || {};
   discordDraft ??= {client_id: state.client_id || '', secret: '', channels: state.channels || ''};
-  const field = (key, title, type = 'text') => element(type === 'textarea' ? 'textarea' : 'input', {
-    type, ...(type === 'textarea' ? {text: discordDraft[key]} : {value: discordDraft[key]}), placeholder: title, 'aria-label': title, autocomplete: 'off',
+  const field = (key, title, type = 'text') => element('input', {
+    type, value: discordDraft[key], placeholder: title, 'aria-label': title, autocomplete: 'off',
     oninput: e => { discordDraft[key] = e.target.value; }
   });
   async function save(extra) {
@@ -950,11 +1010,11 @@ function discordScreen(head) {
       dashboard.discord = extra.disconnect
         ? {...(dashboard.discord || {}), client_id: '', channels: '', ...saved}
         : {...(dashboard.discord || {}), ...saved};
-      discordDraft = null;
+      discordDraft = null; discordPick = null;
       const choice = panelChoice(), screens = choice.screens || DEFAULT_SCREENS;
       if (!extra.disconnect && !screens.includes('discord')) {
         if (screens.length + (choice.shortcuts || []).length < 7) savePanel({screens: [...screens, 'discord']});
-        else toast('Make room for Discord under Customize the rail.');
+        else toast('Make room for Discord under Customize the sidebar.');
       }
       renderScreen();
     } catch (error) { showError(error); }
@@ -964,8 +1024,7 @@ function discordScreen(head) {
   return [...head('Discord voice', 'Start the host and Discord desktop. Approve access in Discord when prompted.'),
     card('Discord Developer Portal', 'Create an application. Add http://localhost as an OAuth2 redirect. For an unapproved app, add your account as an RPC tester.',
       field('client_id', 'Application ID'), field('secret', state.client_id ? 'Saved secret' : 'Client secret', 'password')),
-    card('Voice shortcuts', 'Enable Developer Mode in Discord and copy voice channel IDs. Enter up to three lines like Lobby 123456789012345678.',
-      field('channels', 'Channel name and ID', 'textarea')),
+    discordShortcuts(),
     card('Connection', dashboard.running === false ? 'Start the host to connect.' : state.status || 'Save to connect.',
       button('Save', () => save({}), 'primary'), ...(state.client_id ? [
         button('Reauthorize', () => save({authorize: true}), 'outline'),
@@ -1037,7 +1096,7 @@ async function todoDo(command, data = {}, done = () => {}) {
 function addTodoScreen() {
   const choice = panelChoice(), screens = choice.screens || DEFAULT_SCREENS;
   if (screens.includes('todo')) return;
-  if (screens.length + (choice.shortcuts || []).length >= 7) { toast('Signed in. The rail is full: make room for To-do under Customize the rail.'); return; }
+  if (screens.length + (choice.shortcuts || []).length >= 7) { toast('Signed in. The sidebar is full: make room for To-do under Customize the sidebar.'); return; }
   savePanel({screens: [...screens, 'todo']});
   toast('Signed in. The panel’s rail now has a To-do button.');
 }
@@ -1086,7 +1145,9 @@ function renderScreen() {
   const area = $('#screens-view');
   if (editorView === 'keys') return;
   const choice = panelChoice();
-  const head = (title, note) => [text('h2', title), text('p', note, 'hint')];
+  const away = !screensShown().includes(editorView);
+  const head = (title, note) => [text('h2', title), text('p', note, 'hint'), away ? element('div', {class: 'screen-card rail-away'},
+    text('small', 'This screen is hidden from the sidebar.'), button('Show it', () => showOnSidebar(editorView, true), 'outline')) : null];
   let body;
   if (editorView === 't3') {
     body = t3Screen(head);
@@ -1183,12 +1244,19 @@ function drawRail() {
     ...d.shortcuts.map(s => slot(shortcutIcon(s.icon), s.type === 'actions' ? (s.label || 'Steps') : s.page, 'shortcut')),
     ...Array.from({length: Math.max(0, 7 - total)}, () => slot(element('span'), 'Free', 'free')));
   // screens
-  $('#rail-screens').replaceChildren(...d.order.map((id, index) => {
+  // Shown first, in their order, then what is hidden, each with one button that says what it does.
+  const shown = d.order.filter(id => d.on.has(id)), hidden = d.order.filter(id => !d.on.has(id));
+  d.order = [...shown, ...hidden];
+  const screenRow = (id, index) => {
     const on = d.on.has(id), [name, note] = SCREEN_INFO[id];
-    const move = (delta, label) => element('button', {class: 'rail-move', type: 'button', title: label, 'aria-label': `${label}: ${name}`, disabled: index + delta < 0 || index + delta >= d.order.length, onclick: () => { [d.order[index], d.order[index + delta]] = [d.order[index + delta], d.order[index]]; drawRail(); }}, delta < 0 ? '▲' : '▼');
-    const toggle = element('button', {class: 'rail-switch' + (on ? ' on' : ''), type: 'button', role: 'switch', 'aria-checked': String(on), 'aria-label': `Show ${name} on the rail`, disabled: id === 'keys', onclick: () => { on ? d.on.delete(id) : d.on.add(id); drawRail(); }});
-    return element('div', {class: 'rail-row' + (on ? '' : ' off')}, railIcon(RAIL.find(r => r[0] === id)[2]), element('div', {class: 'rail-text'}, text('strong', name), text('small', id === 'keys' ? note + ' · always on' : note)), move(-1, 'Move up'), move(1, 'Move down'), toggle);
-  }));
+    const move = (delta, label) => element('button', {class: 'rail-move', type: 'button', title: label, 'aria-label': `${label}: ${name}`, disabled: index + delta < 0 || index + delta >= shown.length, onclick: () => { [d.order[index], d.order[index + delta]] = [d.order[index + delta], d.order[index]]; drawRail(); }}, delta < 0 ? '▲' : '▼');
+    const toggle = id === 'keys' ? text('small', 'Always shown', 'rail-always')
+      : button(on ? 'Hide' : 'Show', () => { on ? d.on.delete(id) : d.on.add(id); drawRail(); $(`#rail-screens [data-screen="${id}"] .rail-toggle`)?.focus(); }, 'rail-toggle ' + (on ? 'outline' : 'primary'));
+    if (id !== 'keys') { toggle.setAttribute('aria-label', `${on ? 'Hide' : 'Show'} ${name}`); if (!on && total >= 7) { toggle.disabled = true; toggle.title = 'The sidebar has room for seven: hide something first'; } }
+    return element('div', {class: 'rail-row' + (on ? '' : ' off'), 'data-screen': id}, railIcon(RAIL.find(r => r[0] === id)[2]), element('div', {class: 'rail-text'}, text('strong', name), text('small', note)), ...(on ? [move(-1, 'Move up'), move(1, 'Move down')] : []), toggle);
+  };
+  $('#rail-screens').replaceChildren(...shown.map(screenRow), text('h4', 'Hidden'),
+    ...(hidden.length ? hidden.map((id, index) => screenRow(id, shown.length + index)) : [text('p', 'Nothing is hidden.', 'hint')]));
   // shortcuts: open a page, or run steps like a key; any icon from the library
   const targets = Object.entries(config.profiles).map(([profileName, item]) => element('optgroup', {label: profileName}, ...Object.keys(item.pages).map(pageName => element('option', {value: profileName + '\u0001' + pageName}, `${profileName} › ${pageName}`))));
   const sources = Object.entries(config.profiles).flatMap(([profileName, item]) => Object.entries(item.pages).flatMap(([pageName, keys]) =>
@@ -1225,7 +1293,7 @@ function drawRail() {
     const [firstProfile] = Object.keys(config.profiles), firstPage = Object.keys(config.profiles[firstProfile].pages)[0];
     d.shortcuts.push({profile: firstProfile, page: firstPage, icon: SHORTCUT_ICONS[d.shortcuts.length % SHORTCUT_ICONS.length].code}); drawRail();
   }}, '+ Add a shortcut')] : []));
-  $('#rail-count').textContent = over ? `${total} buttons: the panel fits 7. Turn something off.` : `${total} of 7 places used`;
+  $('#rail-count').textContent = over ? `${total} buttons: the panel fits 7. Hide something.` : `${total} of 7 places used`;
   $('#rail-count').classList.toggle('over', over);
   $('#rail-apply').disabled = over;
 }
@@ -1241,7 +1309,7 @@ $('#rail-apply').onclick = () => {
     : {profile: s.profile, page: s.page, icon: s.icon})});
   renderRail();
   $('#rail-dialog').close();
-  toast('The rail was updated.');
+  toast('The sidebar was updated.');
 };
 
 /* Automatic actions: config.triggers, which the host runs by itself in every profile. As for a rail shortcut, the

@@ -140,7 +140,8 @@ class ControlServer:
                        'state': self.set_state, 'feedback': self.feedback, 'display': self.display,
                        'notify': self.notify, 'wifi': self.wifi, 'wifi-pair': self.wifi_pair,
                        'wifi-forget': self.wifi_forget, 'wifi-clear': self.wifi_clear, 'wifi-address': self.wifi_address,
-                       'wifi-server': self.wifi_server, 'wifi-scan': self.wifi_scan}
+                       'wifi-server': self.wifi_server, 'wifi-scan': self.wifi_scan,
+                       'discord-browse': self.discord_browse}
 
     # --- scoped tokens for plugins -----------------------------------------------------
     def add_grant(self, name, routes, prefix=None, events=False, read=False) -> str:
@@ -327,6 +328,13 @@ class ControlServer:
         if not isinstance(name, str) or not 0 < len(name.strip()) <= 24 or not name.isprintable():
             raise ApiError('name must be 1 to 24 printable characters')
         return self._wifi(self.daemon.wifi_add_server, name.strip())
+
+    def discord_browse(self, data):
+        """For the editor's channel picker: the servers, or one server's voice channels. Owner only."""
+        server = data.get('server')
+        if server is not None and not (isinstance(server, str) and server.isascii() and server.isdigit() and len(server) <= 20):
+            raise ApiError('server must be a Discord server id')
+        return self.daemon.discord.browse(server)
 
     def snapshot(self):
         daemon = self.daemon

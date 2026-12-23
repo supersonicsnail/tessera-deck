@@ -29,7 +29,7 @@ This page lists what the latest release does, as it works on Windows. [Tessera o
 | Part | What it does |
 |---|---|
 | Keys | A 7 × 4 grid drawn by LVGL; the editor can switch the panel to 6 × 3 or 8 × 4. Values and labels update in place, so a key is not rebuilt under your finger. The grid is rebuilt only when the page changes. |
-| Rail | The buttons down the left edge: the Keys, T3 Code, To-do, Discord, Mixer and Status screens, then up to three shortcuts to your own pages (up to 7 places total). You choose the screens, their order and the shortcuts under **Panel → Rail …**. |
+| Rail | The buttons down the left edge: the Keys, T3 Code, To-do, Discord, Mixer and Status screens, then up to three shortcuts to your own pages (up to 7 places total). You choose the screens, their order and the shortcuts under **Panel → Sidebar …**. |
 | T3 Code screen | Your [T3 Code](https://github.com/pingdotgg/t3code) threads: which work, which wait for you and which finished lately, waiting ones first. Open one to read its latest message (rich rendered tiles when available from the host/Zima bridge, with plain-text fallback; scrolls under your finger), answer its question (bound to the displayed request), send a live suggested prompt, or stop it. Each row can be settled or snoozed (1 hour, 3 hours or tomorrow at 9:00, persisted across restarts), and you can browse and restore settled-thread history. A waiting thread lights a dot on the rail; the panel never jumps to it. Sign in once on the editor's T3 Code page. |
 | To-do screen | Your Google Tasks *My Tasks* list, synced both ways. Ticks made while the PC is off are saved on the panel and reach Google when the PC reconnects. |
 | Discord screen | Local RPC voice controls for Discord desktop: mute, deafen, leave, quick-join voice channels, speaking indicators, and Mixer-style per-user volume faders (up to 6 users per page). |
@@ -99,7 +99,7 @@ Text is at least 14 px, dim text has more contrast, and Windows' high-contrast s
 |---|---|
 | Profile | New profile, a profile from a template, duplicate, *Profile settings …*, *Delete this profile*. |
 | Page | New page, a page from a template (Meetings, Coding, Media, Browser, OBS, Farming Simulator), duplicate, *Page settings …*, *Delete this page*. |
-| Panel | *Display …* (brightness, dimming, quiet hours, idle clock, clock format), *Panel firmware and updates …*, *Wi-Fi and devices …*, *Rail …*, *Key colors …*. |
+| Panel | *Display …* (brightness, dimming, quiet hours, idle clock, clock format), *Panel firmware and updates …*, *Wi-Fi and devices …*, *Sidebar …*, *Key colors …*. |
 | More | *Getting started*, *T3 Code …*, *Discord …*, *To-do …*, *Plugins …*, *Automatic actions …*, export, import, *Restore a backup …*, *Host log …*, *Save diagnostics*. |
 
 Deleting a page or a profile asks no question. A toast offers Undo.
