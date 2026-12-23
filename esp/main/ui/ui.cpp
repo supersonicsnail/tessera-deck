@@ -1659,7 +1659,7 @@ void build_t3_side() {
     }
     /* Stop sits at the bottom, when the column leaves room for it. */
     if(!t3_sent&&t3_has_info&&(state==DECK_T3_WORKING||state==DECK_T3_WAITING)&&y<=T3BodyH-ButtonH)t3_button(t3_side,"Stop the thread",T3BodyH-ButtonH,ButtonH,2,T3Stop<<8);
-    lv_display_enable_invalidation(display,true);lv_obj_invalidate(t3_side);
+    lv_obj_update_layout(t3_side);lv_display_enable_invalidation(display,true);draw_in_strips(t3_side);
 }
 void t3_side_pressed(int data) {
     /* Locked: nothing is answered from the panel. No host: nobody would receive it. */
@@ -2108,7 +2108,7 @@ void todo_measure_ahead() {}
  * itself came to more areas than LVGL keeps on a turned page, and it then drew the entire screen, rail and all. */
 void todo_set_row(int r,const deck_todo_t *item);
 /* Filling eight rows takes most of a scan and so does drawing them. So they are marked at the scans after (idle_work),
- * four a scan: the page is whole as soon as one late frame with all of it would be, and nothing else runs late. */
+ * three a scan, from the top: a page is whole within 50 ms and no frame runs late. */
 uint32_t todo_changed=0;bool todo_filled_now=false;  /* filled by the touch this very scan was read for */
 void todo_draw_changed(int most=TodoRows) {
     for(int r=0;r<TodoRows&&most;++r)if(todo_changed>>r&1){

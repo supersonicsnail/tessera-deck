@@ -186,7 +186,7 @@ void idle_work(lv_event_t *) {
             return;
         }
     }
-    if(todo_changed&&!todo_filled_now)todo_draw_changed(TodoRows/2);
+    if(todo_changed&&!todo_filled_now)todo_draw_changed(3);
     todo_filled_now=false;
     /* An animation has not moved yet for this scan: it is about to mark what it draws. */
     if(display->inv_p||drag.on||lv_anim_count_running())return;

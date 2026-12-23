@@ -1092,6 +1092,94 @@ class T3Screen(PanelCase):
 
 
 @needs_panel
+class ScreensAhead(PanelCase):
+    """Screens open from pictures drawn ahead in idle scans (view_pictures.inc). What shows at once, and what stays after
+    the widgets were drawn over it, must be what LVGL draws on its own."""
+    CONTENT = (104, 0, 1280, 800)  # beside the rail
+
+    def setUp(self):
+        super().setUp()
+        self.link.heartbeat()
+        faders = [{'id': f'f{i}', 'name': f'App {i}', 'level': 12 * i, 'color': '#58E09B'} for i in range(7)]
+        voice = {'title': 'Squad', 'ready': True, 'mute': False, 'deaf': False, 'selfSpeaking': False, 'page': 1, 'pages': 1,
+                 'channels': ['Lobby'], 'users': [{'id': str(100 + i), 'name': f'Person {i}', 'level': 30 * i, 'speaking': i == 1} for i in range(6)]}
+        rows = [{'id': f'{i + 1:08d}', 'n': f'Thread number {i + 1} with a fairly long title here', 'p': 'tessera-deck',
+                 's': state, 'x': 'Running the host tests on Windows', 'at': '11:00'} for i, state in enumerate('wrrdfd')]
+        for name, body in (('AD_MIXER', {'faders': faders}), ('AD_DISCORD', voice), ('AD_T3', {'t3': rows})):
+            self.assertEqual(self.link.request(f'{name} ' + json.dumps(body, separators=(',', ':')), name + ' '), name + ' OK')
+        self.assertEqual(self.link.request('AD_TODO ' + TODO_LIST, 'AD_TODO '), 'AD_TODO OK')
+        self.panel.sleep(2500)  # every screen drawn ahead while nothing happens
+
+    def copies(self):
+        return self.panel.state()['counters'].get('dma2d_picture_copies', 0)
+
+    def view(self, name, ms=400):
+        self.link.heartbeat()
+        self.link.send('AD_VIEW ' + name)
+        self.panel.sleep(ms)
+
+    def picture(self):
+        return self.panel.screenshot().crop(self.CONTENT).tobytes()
+
+    def test_each_screen_opens_from_its_picture_and_shows_what_lvgl_draws(self):
+        for name in ('mixer', 'todo', 'discord', 't3'):
+            with self.subTest(screen=name):
+                self.view('keys')
+                before = self.copies()
+                self.view(name, 40)
+                at_once = self.picture()
+                self.assertGreater(self.copies(), before, 'not opened from its picture')
+                self.panel.sleep(500)
+                settled = self.picture()
+                self.panel.ctl('glide', on=False)
+                self.view('keys')
+                self.view(name)
+                drawn = self.picture()
+                self.panel.ctl('glide', on=True)
+                self.assertEqual(settled, drawn, 'what stays on the glass is not what LVGL draws')
+                self.assertEqual(at_once, drawn, 'the picture is not what LVGL draws')
+        self.assertAlive()
+
+    def test_a_change_while_hidden_is_on_the_screen_when_it_opens(self):
+        self.view('keys')
+        line = json.dumps({'faders': [{'id': 'f0', 'name': 'Only one', 'level': 77, 'color': '#58E09B'}]}, separators=(',', ':'))
+        self.assertEqual(self.link.request('AD_MIXER ' + line, 'AD_MIXER '), 'AD_MIXER OK')
+        self.view('mixer', 300)  # at once, before its picture can be made again
+        soon = self.picture()
+        self.panel.ctl('glide', on=False)
+        self.view('keys')
+        self.view('mixer')
+        self.assertEqual(soon, self.picture())
+        self.panel.ctl('glide', on=True)
+        self.assertTrue(self.panel.find('Only one'))
+        self.assertAlive()
+
+    def test_a_list_changed_on_show_is_drawn_whole(self):
+        self.view('t3')
+        rows = [{'id': f'{i + 1:08d}', 'n': f'Changed {i + 1}', 'p': 'website', 's': 'r', 'x': 'Working', 'at': '11:05'} for i in range(4)]
+        self.assertEqual(self.link.request('AD_T3 ' + json.dumps({'t3': rows}, separators=(',', ':')), 'AD_T3 '), 'AD_T3 OK')
+        self.panel.sleep(400)
+        strips = self.picture()
+        self.panel.ctl('draw_path', turned=False)  # marks the whole screen
+        self.panel.ctl('draw_path', turned=True)
+        self.panel.sleep(300)
+        self.assertEqual(strips, self.picture())
+        self.assertAlive()
+
+    def test_turning_the_panel_makes_the_pictures_again(self):
+        self.link.request('AD_ROTATION 270', 'AD_ROTATION')
+        self.panel.sleep(3000)
+        self.view('mixer')
+        opened = self.picture()
+        self.panel.ctl('glide', on=False)
+        self.view('keys')
+        self.view('mixer')
+        self.assertEqual(opened, self.picture())
+        self.panel.ctl('glide', on=True)
+        self.assertAlive()
+
+
+@needs_panel
 class UiQuality(PanelCase):
     """What a person notices on the glass, checked from LVGL's own object tree."""
     MIN_TARGET_PX = 48  # about 8 mm at 0.17 mm per pixel; fingers need 7-10 mm
