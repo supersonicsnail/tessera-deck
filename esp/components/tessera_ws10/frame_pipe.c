@@ -70,7 +70,9 @@ static const char *TAG = "frame";
 /* Tile columns when the UI gives no cuts: this wide (landscape). */
 #define TILE_DEFAULT_W  160
 #define TILE_CUTS_MAX   24
+/* A frame whose own work fits a scan, and how far into a scan one may still begin. */
 #define RECOVER_WORK_US 15000
+#define SIT_OUT_US 10000
 /* Rows of the background tile the glide fills its gaps from (the box height wide). */
 #define GLIDE_TILE_ROWS 64
 /* DMA2D bursts for the glide's copies: 128 bytes copy a swipe's 1.6 MB in 11.5 ms, 64 bytes in 17 (FQ_COPY). */
@@ -143,6 +145,7 @@ typedef struct {
     frame_pipe_glide_t glide;
     bool glide_on;
     uint32_t last_work_us;           /* the last frame's drawing, without its wait for the swap */
+    uint8_t sat_out;                 /* scans left out in a row, begun too late in them */
     bool glide_due;                  /* this frame puts the glide's box together */
     lv_area_t glide_panel;           /* the box, turned to the panel */
     uint16_t *glide_tile;            /* GLIDE_TILE_ROWS x fb_w pixels of the background, PSRAM */
@@ -1220,6 +1223,13 @@ static void pace(lv_timer_t *timer)
     if (new_scan && pipe->swap_pending && (pipe->glide_on || pipe->last_work_us < RECOVER_WORK_US)) {
         return;
     }
+    /* The UI's own work ran far into this scan: a frame begun now could not be done by its end. The next begins on time and
+     * is on the glass as soon. Three times at most, so a UI that is always busy still draws. */
+    if (new_scan && pipe->sat_out < 3 && (uint32_t)now - pipe->scan_at_us > SIT_OUT_US && (int32_t)((uint32_t)now - pipe->scan_at_us) > 0) {
+        ++pipe->sat_out;
+        return;
+    }
+    pipe->sat_out = 0;
     if (new_scan && scans - pipe->paced_scan > 1 && pipe->paced_scan) {
         pipe->stats.scans_missed += scans - pipe->paced_scan - 1;
     }
