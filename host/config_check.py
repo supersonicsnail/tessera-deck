@@ -470,6 +470,7 @@ def in_quiet_hours(night, minute_of_day):
 
 
 CLOCK_FORMATS = ('auto', '12h', '24h')  # auto: the time format Windows uses
+ROTATION_CHOICES = (90, 270)
 
 
 def _check_display(display):
@@ -483,6 +484,10 @@ def _check_display(display):
         if key == 'clock':
             if value not in CLOCK_FORMATS:
                 raise ValueError('display.clock must be auto, 12h or 24h')
+            continue
+        if key == 'rotation':
+            if type(value) is not int or value not in ROTATION_CHOICES:
+                raise ValueError('display.rotation must be 90 or 270')
             continue
         if key not in limits:
             raise ValueError(f'Unknown display setting: {key}')

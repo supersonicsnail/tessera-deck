@@ -63,7 +63,7 @@ static std::string state_json() {
              static_cast<long long>(sim_now_us()), static_cast<long long>(wall_base + sim_now_us()), speed,
              frozen ? "true" : "false", sim_reset_reason(), hw.backlight, hw.panel_power, hw.panel_on ? "true" : "false",
              hw.panel_sleeping ? "true" : "false", hw.touch_address, hw.dsi_lanes, hw.dsi_lane_mbps, hw.ldo_mv,
-             hw.dpi_clock_mhz, hw.num_fbs, hw.color_bits, hw.refresh_hz, hw.dsi_load, CONFIG_TESSERA_DISPLAY_ROTATION,
+             hw.dpi_clock_mhz, hw.num_fbs, hw.color_bits, hw.refresh_hz, hw.dsi_load, bsp_display_get_rotation(),
              hw.sw_rotate ? "true" : "false", hw.avoid_tearing ? "true" : "false", hw.double_buffer ? "true" : "false",
              hw.draw_buffer_px, hw.gdma_prio[0], hw.gdma_prio[1]);
     out += buf;

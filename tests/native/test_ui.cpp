@@ -15,6 +15,7 @@
 #include "deck_images.h"
 #include "deck_model.h"
 #include "ui/ui.h"
+#include "bsp/brightness_curve.h"
 #include "ui/ui_palette.h"
 #include "ui/icon_pack.h"
 extern const lv_font_t fq_font_montserrat_60;
@@ -957,6 +958,63 @@ static void test_todo(){
     capture("todo-signin.ppm");
     assert(deck_model_rail_from_json(R"({"rail":[{"k":"keys"},{"k":"t3"},{"k":"mixer"},{"k":"status"}]})"));ui_show_view(0);updates();
 }
+static void test_brightness_curve(){
+    /* Gamma 2.2 curve: 0 -> 0, 1 -> dimmest visible (>= 1), 100 -> 255, monotonic, clamps out-of-range inputs. */
+    assert(bsp_brightness_gamma(-10)==0&&bsp_brightness_gamma(0)==0);
+    assert(bsp_brightness_gamma(1)==1);
+    assert(bsp_brightness_gamma(15)==4&&bsp_brightness_gamma(50)==55&&bsp_brightness_gamma(100)==255);
+    assert(bsp_brightness_gamma(150)==255);
+    for(int p=1;p<=100;++p)assert(bsp_brightness_gamma(p)>=bsp_brightness_gamma(p-1));
+    /* Fade math: linear endpoints, midpoint, upward and downward ramps, zero duration immediate. */
+    assert(bsp_brightness_fade_step(0,255,0,300)==0);
+    assert(bsp_brightness_fade_step(0,255,150,300)==128);
+    assert(bsp_brightness_fade_step(0,255,300,300)==255);
+    assert(bsp_brightness_fade_step(0,255,500,300)==255);
+    assert(bsp_brightness_fade_step(200,0,300,600)==100);
+    assert(bsp_brightness_fade_step(200,0,600,600)==0);
+    assert(bsp_brightness_fade_step(10,200,0,0)==200);
+}
+static void test_subscreen_back_swipe_and_polish(){
+    /* Status: swipe right returns to Keys. */
+    ui_show_view(3);updates();assert(visible("This PC"));
+    drag(300,400,700,400);updates();assert(!visible("This PC"));
+    /* T3 list: swipe right returns to Keys. */
+    assert(deck_model_t3_from_json(T3Lanes));
+    ui_show_view(1);updates();assert(visible("T3 Code"));
+    drag(300,400,700,400);updates();assert(!visible("T3 Code"));
+    /* Mixer: long channel name preserved (not cut at 15 chars) and truncated with "..." by LV_LABEL_LONG_DOT;
+     * drag on a fader column MUST NOT trigger back-swipe, while swipe right in the margin outside faders returns to Keys. */
+    assert(deck_model_faders_from_json(R"({"faders":[{"id":"speaker","name":"Speaker","level":50,"color":"#58E09B"},
+        {"id":"discord","name":"Discord with a long name","level":40,"color":"#7C8CF8"}]})"));
+    ui_show_view(2);updates();
+    auto* spk_label=find(lv_screen_active(),"Speaker");assert(spk_label&&shown(spk_label));
+    /* Walk mixer_area children to verify the second fader's name label was ellipsized with "...". */
+    auto* mixer_parent=lv_obj_get_parent(lv_obj_get_parent(spk_label));
+    bool found_ellipsis=false;
+    for(uint32_t c=0;c<lv_obj_get_child_count(mixer_parent);++c){
+        auto* card=lv_obj_get_child(mixer_parent,c);
+        for(uint32_t j=0;j<lv_obj_get_child_count(card);++j){
+            auto* ch=lv_obj_get_child(card,j);
+            if(lv_obj_check_type(ch,&lv_label_class)){
+                const char* t=lv_label_get_text(ch);
+                if(t&&!strncmp(t,"Discord",7)&&strstr(t,"..."))found_ellipsis=true;
+            }
+        }
+    }
+    assert(found_ellipsis);
+    lv_area_t card_box;lv_obj_get_coords(lv_obj_get_parent(spk_label),&card_box);
+    const int fx=(card_box.x1+card_box.x2)/2,fy=(card_box.y1+card_box.y2)/2;
+    drag(fx,fy,fx+260,fy);updates();
+    assert(view_is("mixer")&&visible("Speaker"));  /* still on Mixer! */
+    /* Swipe right starting in the left margin outside the fader columns returns to Keys. */
+    drag(130,400,480,400);updates();
+    assert(view_is("keys"));
+    /* U+2713 checkmark in a key label maps to U+F00C (LV_SYMBOL_OK), which exists in every fq_dejavu text font. */
+    deck_button_t check_btn[1]{};int check_n=0;
+    assert(deck_model_buttons_from_json(R"({"buttons":[{"id":1,"label":"Done \u2713","icon":"ok","color":"#35D07F"}]})",check_btn,1,&check_n)&&check_n==1);
+    assert(deck_model_replace_buttons(check_btn,check_n));updates();
+    assert(find(lv_screen_active(),"Done \xEF\x80\x8C")!=nullptr);
+}
 int main(int argc,char** argv){
     output=argc>1?argv[1]:".";std::filesystem::create_directories(output);
     alignas(64)static uint32_t buffer[1280*800];
@@ -985,7 +1043,8 @@ int main(int argc,char** argv){
      {"tap after a layout swap",test_tap_after_layout_swap},{"image fills its key",test_image_fills_its_key},
      {"ambient clock",test_ambient_clock},{"icon pack",test_icon_pack},{"boot screen",test_boot_screen},{"notice banner",test_notice_banner},
      {"touch across a screen change",test_touch_across_screen_change},
-     {"grid cases",test_grid_cases},{"layout grid",test_layout_grid},{"grid switch",test_grid_switch},{"screen type",test_screen_type},{"to-do",test_todo}};
+     {"grid cases",test_grid_cases},{"layout grid",test_layout_grid},{"grid switch",test_grid_switch},{"screen type",test_screen_type},{"to-do",test_todo},
+     {"brightness curve and fade",test_brightness_curve},{"sub-screen back-swipe and polish",test_subscreen_back_swipe_and_polish}};
     for(const auto& test:tests){printf("- %s\n",test.name);fflush(stdout);test.run();}
     capture("deck.ppm");puts("Standalone Deck model, context and render checks passed.");
 }

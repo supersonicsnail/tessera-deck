@@ -541,17 +541,73 @@ class Display(PanelCase):
         for line, answer in [('AD_BRIGHTNESS 50', 'AD_BRIGHTNESS OK 50'), ('AD_BRIGHTNESS 0', 'AD_BRIGHTNESS INVALID'),
                              ('AD_BRIGHTNESS abc', 'AD_BRIGHTNESS INVALID'), ('AD_DISPLAY_DIM 101', 'AD_DISPLAY_DIM INVALID')]:
             self.assertEqual(self.link.request(line, line.split()[0] + ' '), answer)
-        half = self.panel.state()['backlight']
+        # Wait for the ~300 ms smooth fade to finish at gamma 2.2(50%) == 55.
+        half = self.panel.wait_for(lambda s: s['backlight'] == 55, 3, '50% gamma fade')['backlight']
         self.link.request('AD_BRIGHTNESS 100', 'AD_BRIGHTNESS ')
-        self.assertGreater(self.panel.state()['backlight'], half)
+        full = self.panel.wait_for(lambda s: s['backlight'] == 255, 3, '100% gamma fade')['backlight']
+        self.assertGreater(full, half)
+        # AD_DISPLAY_DIM 0 is immediate (safe for panel-test instant dark).
+        self.assertEqual(self.link.request('AD_DISPLAY_DIM 0', 'AD_DISPLAY_DIM '), 'AD_DISPLAY_DIM OK 0')
+        self.assertEqual(self.panel.state()['backlight'], 0)
 
     def test_brightness_survives_a_restart(self):
         self.link.request('AD_BRIGHTNESS 40', 'AD_BRIGHTNESS ')
-        level = self.panel.state()['backlight']
+        # Gamma 2.2(40%) == 34.
+        level = self.panel.wait_for(lambda s: s['backlight'] == 34, 3, '40% gamma fade')['backlight']
         self.panel.sleep(3000)  # the firmware saves it a moment later, not on every step
         self.panel.restart()
         self.panel.wait_booted()
         self.assertEqual(self.panel.state()['backlight'], level)
+
+    def test_runtime_rotation_and_persistence(self):
+        info = self.link.info()
+        self.assertIn(info.get('rotation'), (90, 270))
+        target = 270 if info['rotation'] == 90 else 90
+        self.assertEqual(self.link.request('AD_ROTATION 180', 'AD_ROTATION '), 'AD_ROTATION INVALID')
+        self.assertEqual(self.link.request(f'AD_ROTATION {target}', 'AD_ROTATION '), f'AD_ROTATION OK {target}')
+        self.assertEqual(self.link.info()['rotation'], target)
+        self.assertEqual(self.panel.state()['display']['rotation'], target)
+        self.panel.sleep(200)
+        self.assertEqual(self.panel.state()['counters'].get('tear_writes', 0), 0)
+        # Touch coordinates transform cleanly after live rotation: tap key 1.
+        self.link.heartbeat()
+        self.assertEqual(self.link.layout([{'id': 1, 'label': 'RotKey', 'icon': 'ok'}]), 'AD_CFG_END OK 1')
+        self.panel.wait_for(lambda _: 'RotKey' in self.panel.texts(), 3, 'RotKey shown')
+        self.panel.tap(200, 160)
+        event = self.link.json('deck_event')
+        self.assertEqual(event['id'], 1)
+        # Persists across restart.
+        self.panel.restart()
+        self.panel.wait_booted()
+        self.assertEqual(self.link.info()['rotation'], target)
+        # Restore original rotation.
+        orig = 90 if target == 270 else 270
+        self.assertEqual(self.link.request(f'AD_ROTATION {orig}', 'AD_ROTATION '), f'AD_ROTATION OK {orig}')
+
+    def test_subscreen_back_swipe_and_mixer_fader_safety(self):
+        self.link.heartbeat()
+        # Status -> swipe right -> Keys.
+        self.link.request('AD_VIEW status', 'AD_VIEW ')
+        self.panel.wait_for(lambda _: json.loads(self.panel.ui_text()['text'])['view'] == 'status', 3, 'status view')
+        self.panel.swipe(300, 400, 750, 400)
+        self.panel.wait_for(lambda _: json.loads(self.panel.ui_text()['text'])['view'] == 'keys', 3, 'back from status')
+        # T3 list -> swipe right -> Keys.
+        self.link.request('AD_VIEW t3', 'AD_VIEW ')
+        self.panel.wait_for(lambda _: json.loads(self.panel.ui_text()['text'])['view'] == 't3', 3, 't3 view')
+        self.panel.swipe(300, 400, 750, 400)
+        self.panel.wait_for(lambda _: json.loads(self.panel.ui_text()['text'])['view'] == 'keys', 3, 'back from t3')
+        # Mixer: dragging across a fader column MUST NOT trigger back-swipe; swiping in margin DOES.
+        self.link.request('AD_MIXER {"faders":[{"id":"speaker","name":"Speaker","level":50,"color":"#58E09B"},'
+                          '{"id":"discord","name":"Discord with a long name","level":40,"color":"#7C8CF8"}]}', 'AD_MIXER ')
+        self.link.request('AD_VIEW mixer', 'AD_VIEW ')
+        self.panel.wait_for(lambda _: json.loads(self.panel.ui_text()['text'])['view'] == 'mixer', 3, 'mixer view')
+        # Two faders sit centered around x=692 (each 200px wide, gap 16px: ~484..684 and 700..900). Drag across left fader:
+        self.panel.swipe(580, 350, 820, 350)
+        self.panel.sleep(300)
+        self.assertEqual(json.loads(self.panel.ui_text()['text'])['view'], 'mixer')
+        # Swipe right starting in the left margin (x=150 -> x=420) returns to Keys:
+        self.panel.swipe(150, 400, 420, 400)
+        self.panel.wait_for(lambda _: json.loads(self.panel.ui_text()['text'])['view'] == 'keys', 3, 'back from mixer')
 
     def test_dragging_brightness_does_not_wear_out_flash(self):
         for level in range(5, 101, 5):

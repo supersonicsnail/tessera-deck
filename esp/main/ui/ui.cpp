@@ -211,9 +211,23 @@ void flat(lv_obj_t *object,uint32_t color) {
     lv_obj_add_style(object,&flat_style,0);lv_obj_set_style_bg_color(object,lv_color_hex(color),0);
     lv_obj_set_scrollable(object,false);
 }
+/* Maps U+2713 ('✓', absent from DejaVu Sans subset) to U+F00C (LV_SYMBOL_OK, present in every fq_dejavu text font). */
+const char *map_check_glyph(const char *s,char *buf,size_t size) {
+    if(!s)return "";
+    if(!strstr(s,"\xE2\x9C\x93"))return s;
+    size_t o=0;
+    for(size_t i=0;s[i]&&o+4<size;){
+        if(static_cast<unsigned char>(s[i])==0xE2&&static_cast<unsigned char>(s[i+1])==0x9C&&static_cast<unsigned char>(s[i+2])==0x93){
+            buf[o++]='\xEF';buf[o++]='\x80';buf[o++]='\x8C';i+=3;
+        }else buf[o++]=s[i++];
+    }
+    buf[o]='\0';
+    return buf;
+}
 lv_obj_t *label(lv_obj_t *parent,const char *value,int x,int y,int width,const lv_font_t *font,uint32_t color) {
+    char mapped[256];
     auto *result=lv_label_create(parent);lv_obj_set_pos(result,x,y);lv_obj_set_width(result,width);
-    lv_label_set_text(result,value);lv_label_set_long_mode(result,LV_LABEL_LONG_DOT);
+    lv_label_set_text(result,map_check_glyph(value,mapped,sizeof(mapped)));lv_label_set_long_mode(result,LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_font(result,font,0);lv_obj_set_style_text_color(result,lv_color_hex(color),0);
     lv_obj_set_height(result,lv_font_get_line_height(font));  /* one line that ends in dots, never a second line */
     return result;
@@ -466,11 +480,13 @@ TitleBox title_box(const deck_button_t& value,const lv_font_t *font,int lines,in
     }
 }
 void set_title(lv_obj_t *name,const deck_button_t& value,int KeyW,int KeyH) {
+    char mapped[DECK_BUTTON_LABEL_MAX*2+4];
+    const char *shown=map_check_glyph(value.label,mapped,sizeof(mapped));
     const lv_font_t *font=lv_obj_get_style_text_font(name,LV_PART_MAIN);
-    const int room=KeyW-2*ks(6),lines=value.title_position==3?1:title_lines(value.label,font,room);
+    const int room=KeyW-2*ks(6),lines=value.title_position==3?1:title_lines(shown,font,room);
     const TitleBox at=title_box(value,font,lines,KeyH);
     /* LONG_DOT wraps within the label's height: one line, or two that end in dots when even they are too short. */
-    if(strcmp(lv_label_get_text(name),value.label))lv_label_set_text(name,value.label);
+    if(strcmp(lv_label_get_text(name),shown))lv_label_set_text(name,shown);
     lv_obj_set_pos(name,ks(6),at.y);lv_obj_set_size(name,room,at.h);
 }
 /* The ring's inside is about 80 px wide: longer values ("100%", "3.8GHz", "302rpm") step down a size, measured, instead
@@ -1541,9 +1557,11 @@ void build_faders() {
     TrackW=LV_MIN(sc(110),FaderW-sc(16));
     for(int i=0;i<fader_count;++i) {
         auto *card=box(mixer_area,0,0,FaderW,H-2*Top,sc(20),Card);  /* mixer_area's flex row places it */
+        /* A drag or touch on a fader column must never bubble up as a back-swipe on the mixer screen. */
+        lv_obj_set_clickable(card,true);lv_obj_set_gesture_bubble(card,false);
         fader_value[i]=label(card,"",0,sc(18),FaderW,fit(&fq_font_dejavu_bold_24),Text);lv_obj_set_style_text_align(fader_value[i],LV_TEXT_ALIGN_CENTER,0);
         const int bar=sc(22),knob=LV_MIN(sc(76),TrackW-sc(8)),name_y=sc(64)+TrackH+sc(20),mute_y=name_y+sc(36),disc=sc(68);
-        auto *zone=fader_zone[i]=clear_box(card,(FaderW-TrackW)/2,sc(64),TrackW,TrackH);lv_obj_set_clickable(zone,true);
+        auto *zone=fader_zone[i]=clear_box(card,(FaderW-TrackW)/2,sc(64),TrackW,TrackH);lv_obj_set_clickable(zone,true);lv_obj_set_gesture_bubble(zone,false);
         box(zone,(TrackW-bar)/2,0,bar,TrackH,bar/2,Bg);
         fader_fill[i]=box(zone,(TrackW-bar)/2,0,bar,TrackH,bar/2,faders[i].color);
         fader_knob[i]=box(zone,(TrackW-knob)/2,0,knob,sc(44),sc(12),Text);
@@ -1553,7 +1571,7 @@ void build_faders() {
         lv_label_set_long_mode(name,LV_LABEL_LONG_DOT);lv_obj_set_height(name,lv_font_get_line_height(name_font));  /* one line, dots */
         /* Mute: a pill as wide as the strip allows, easier to hit than a disc. */
         const int pill_w=FaderW-2*sc(14);
-        auto *mute=fader_mute[i]=lv_button_create(card);flat(mute,Card);
+        auto *mute=fader_mute[i]=lv_button_create(card);flat(mute,Card);lv_obj_set_gesture_bubble(mute,false);
         lv_obj_set_pos(mute,sc(14),mute_y);lv_obj_set_size(mute,pill_w,disc);lv_obj_set_style_radius(mute,disc/2,0);
         lv_obj_set_style_border_width(mute,2,0);
         fader_icon[i]=glyph(mute,faders[i].mic?"lc:e118":"lc:e1ab",pill_w/2-2,disc/2-2,sc(32),Muted);
@@ -1802,9 +1820,30 @@ void todo_turn(int step) {
     if(todo_page+step<0||todo_page+step>=pages){shake(todo_area,step);return;}
     todo_page+=step;todo_settling=false;sync_todo();
 }
+void set_view(int next);
+void subscreen_back_swipe(lv_event_t *) {
+    auto *indev=lv_indev_active();if(!indev)return;
+    if(lv_indev_get_gesture_dir(indev)!=LV_DIR_RIGHT)return;
+    if(finger_peak&&finger_peak()>=2)return;
+    lv_indev_wait_release(indev);
+    if(!deck_model_locked())set_view(ViewKeys);
+}
+void t3_detail_swipe(lv_event_t *) {
+    auto *indev=lv_indev_active();if(!indev)return;
+    if(lv_indev_get_gesture_dir(indev)!=LV_DIR_RIGHT)return;
+    if(finger_peak&&finger_peak()>=2)return;
+    lv_indev_wait_release(indev);
+    if(!deck_model_locked())close_t3();
+}
 void todo_swipe(lv_event_t *) {
     auto *indev=lv_indev_active();if(!indev)return;
     const lv_dir_t dir=lv_indev_get_gesture_dir(indev);
+    if(dir==LV_DIR_RIGHT){
+        if(finger_peak&&finger_peak()>=2)return;
+        lv_indev_wait_release(indev);
+        if(!deck_model_locked())set_view(ViewKeys);
+        return;
+    }
     if(dir!=LV_DIR_TOP&&dir!=LV_DIR_BOTTOM)return;
     lv_indev_wait_release(indev);  /* no tick for the row the swipe began on */
     if(!deck_model_locked())todo_turn(dir==LV_DIR_TOP?1:-1);
@@ -2488,9 +2527,13 @@ extern "C" void ui_init(void) {
     }
     /* T3 Code: the list of threads, and the opened thread in its place */
     t3_list=clear_box(views[ViewT3],0,0,W-Rail,H);
+    lv_obj_set_clickable(t3_list,true);lv_obj_set_gesture_bubble(t3_list,false);
+    lv_obj_add_event_cb(t3_list,subscreen_back_swipe,LV_EVENT_GESTURE,nullptr);
     head(t3_list,"T3 Code",&t3_summary);
     t3_area=clear_box(t3_list,Pad,Top+HeadH,ContentW,H-Top-HeadH);
     t3_detail=clear_box(views[ViewT3],0,0,W-Rail,H);lv_obj_set_hidden(t3_detail,true);
+    lv_obj_set_clickable(t3_detail,true);lv_obj_set_gesture_bubble(t3_detail,false);
+    lv_obj_add_event_cb(t3_detail,t3_detail_swipe,LV_EVENT_GESTURE,nullptr);
     {
         const int bh=sc(38),by=Top+(HeadH-bh)/2-sc(2),ChipW=sc(330),title_y=by+bh/2-lv_font_get_line_height(fit(&fq_font_dejavu_bold_28))/2;
         t3_back=lv_button_create(t3_detail);flat(t3_back,RailOn);lv_obj_set_pos(t3_back,Pad,by);lv_obj_set_size(t3_back,BackW,bh);
@@ -2514,13 +2557,19 @@ extern "C" void ui_init(void) {
         t3_note=label(t3_scroll,"",0,0,T3TextW,fit(&fq_font_dejavu_20),Muted);
         t3_side=clear_box(t3_detail,Pad+CardW+sc(24),y0,T3SideW,T3BodyH);
     }
-    /* Mixer: no heading, the faders take the whole height */
+    /* Mixer: no heading, the faders take the whole height. Swipe right outside fader columns returns to Keys. */
+    lv_obj_set_clickable(views[ViewMixer],true);lv_obj_set_gesture_bubble(views[ViewMixer],false);
+    lv_obj_add_event_cb(views[ViewMixer],subscreen_back_swipe,LV_EVENT_GESTURE,nullptr);
     mixer_area=clear_box(views[ViewMixer],Pad,Top,ContentW,H-2*Top);
+    lv_obj_set_clickable(mixer_area,true);
     lv_obj_set_flex_flow(mixer_area,LV_FLEX_FLOW_ROW);lv_obj_set_style_pad_column(mixer_area,FaderGap,0);
     lv_obj_set_flex_align(mixer_area,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_START);
     /* Status: four cards to a row (4 x StatW and 3 gaps fit ContentW), the rest wrap below. Three rows fit at 1024 x 600 and 800 x 480. */
+    lv_obj_set_clickable(views[ViewStatus],true);lv_obj_set_gesture_bubble(views[ViewStatus],false);
+    lv_obj_add_event_cb(views[ViewStatus],subscreen_back_swipe,LV_EVENT_GESTURE,nullptr);
     head(views[ViewStatus],"This PC",&stats_summary);
     stats_area=clear_box(views[ViewStatus],Pad,Top+HeadH,ContentW,H-Top-HeadH);
+    lv_obj_set_clickable(stats_area,true);
     lv_obj_set_flex_flow(stats_area,LV_FLEX_FLOW_ROW_WRAP);lv_obj_set_style_pad_column(stats_area,StatGap,0);lv_obj_set_style_pad_row(stats_area,StatGap,0);
     /* To-do: the list lives on the panel too, so it works and takes ticks with the PC away (no offline card). */
     build_todo(views[ViewTodo]);
@@ -2611,3 +2660,9 @@ extern "C" void ui_boot_start(void) {
 }
 /* Shows one of the four screens (keys, T3 Code, mixer, status); used by the tests. */
 extern "C" void ui_show_view(int index) {if(screen)set_view(index);}
+extern "C" void ui_rotation_changed(void) {
+    drop_picture(shown_picture);shown_stale=true;
+    for(auto &side:ahead)drop_picture(side.picture);
+    t3_drop_picture();
+    if(t3_open_id[0])t3_text_seen=0;
+}

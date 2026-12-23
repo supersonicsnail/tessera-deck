@@ -39,17 +39,27 @@ static const char *TAG = "ws10";
 /* Vertical front porch for 60 Hz at Waveshare's 80 MHz pixel clock: 1280 + 4 + 10 + 221 = 1515 lines a frame. */
 #define PANEL_60HZ_VFP          (221)
 
-#if CONFIG_TESSERA_DISPLAY_ROTATION == 270
-#define LANDSCAPE LV_DISPLAY_ROTATION_270
-#else
-#define LANDSCAPE LV_DISPLAY_ROTATION_90
-#endif
-
 static i2c_master_bus_handle_t s_i2c;
 static i2c_master_dev_handle_t s_backlight;
 static esp_ldo_channel_handle_t s_phy_ldo;
+static esp_lcd_panel_handle_t s_panel;
 static lv_indev_t *s_touch;
 static float s_refresh_hz;
+static int s_rotation = CONFIG_TESSERA_DISPLAY_ROTATION == 270 ? 270 : 90;
+static bool s_panel_on = false;
+static int s_backlight_raw = -1;
+
+/* Non-blocking smooth backlight fade state (~24 bytes in BSS, driven on Core 1 by bsp_display_brightness_tick). */
+static struct {
+    bool active;
+    uint8_t start_raw;
+    uint8_t target_raw;
+    uint32_t duration_ms;
+    int64_t start_us;
+    int64_t last_step_us;
+} s_fade;
+
+#define FADE_STEP_INTERVAL_US (16000LL) /* ~60 steps/s over I2C */
 
 esp_err_t bsp_i2c_init(void)
 {
@@ -88,6 +98,41 @@ static esp_err_t backlight_init(void)
     return i2c_master_bus_add_device(s_i2c, &config, &s_backlight);
 }
 
+static esp_err_t backlight_write_raw(uint8_t raw)
+{
+    ESP_RETURN_ON_ERROR(backlight_init(), TAG, "Backlight controller not ready");
+    const uint8_t data[2] = {BACKLIGHT_REGISTER, raw};
+    const esp_err_t err = i2c_master_transmit(s_backlight, data, sizeof(data), 100);
+    if (err == ESP_OK) {
+        s_backlight_raw = raw;
+    }
+    return err;
+}
+
+esp_err_t bsp_display_set_panel_on(bool on)
+{
+    if (s_panel_on == on) {
+        return ESP_OK;
+    }
+    if (!s_panel) {
+        s_panel_on = on;
+        return ESP_OK;
+    }
+    const esp_err_t err = esp_lcd_panel_disp_on_off(s_panel, on);
+    if (err == ESP_OK) {
+        s_panel_on = on;
+        ESP_LOGI(TAG, "Panel display %s", on ? "on" : "sleep");
+    } else {
+        ESP_LOGW(TAG, "Panel display %s failed: %s", on ? "on" : "sleep", esp_err_to_name(err));
+    }
+    return err;
+}
+
+bool bsp_display_is_panel_on(void)
+{
+    return s_panel_on;
+}
+
 esp_err_t bsp_display_brightness_set(int brightness_percent)
 {
     if (brightness_percent > 100) {
@@ -96,10 +141,69 @@ esp_err_t bsp_display_brightness_set(int brightness_percent)
     if (brightness_percent < 0) {
         brightness_percent = 0;
     }
+    s_fade.active = false;
+    const uint8_t raw = bsp_brightness_gamma(brightness_percent);
+    if (raw > 0 && !s_panel_on) {
+        (void)bsp_display_set_panel_on(true);
+    }
+    ESP_LOGI(TAG, "Backlight %d%% (raw %u)", brightness_percent, (unsigned)raw);
+    return backlight_write_raw(raw);
+}
+
+esp_err_t bsp_display_brightness_fade(int target_percent, uint32_t duration_ms)
+{
+    if (target_percent > 100) {
+        target_percent = 100;
+    }
+    if (target_percent < 0) {
+        target_percent = 0;
+    }
+    const uint8_t target_raw = bsp_brightness_gamma(target_percent);
+    if (target_raw > 0 && !s_panel_on) {
+        (void)bsp_display_set_panel_on(true);
+    }
     ESP_RETURN_ON_ERROR(backlight_init(), TAG, "Backlight controller not ready");
-    const uint8_t data[2] = {BACKLIGHT_REGISTER, (uint8_t)(255U * (uint32_t)brightness_percent / 100U)};
-    ESP_LOGI(TAG, "Backlight %d%%", brightness_percent);
-    return i2c_master_transmit(s_backlight, data, sizeof(data), 100);
+    if (duration_ms == 0 || s_backlight_raw < 0 || s_backlight_raw == target_raw) {
+        s_fade.active = false;
+        ESP_LOGI(TAG, "Backlight %d%% (raw %u)", target_percent, (unsigned)target_raw);
+        return backlight_write_raw(target_raw);
+    }
+    const int64_t now = esp_timer_get_time();
+    s_fade.start_raw = (uint8_t)s_backlight_raw;
+    s_fade.target_raw = target_raw;
+    s_fade.duration_ms = duration_ms;
+    s_fade.start_us = now;
+    s_fade.last_step_us = now;
+    s_fade.active = true;
+    ESP_LOGI(TAG, "Backlight fade -> %d%% (raw %u -> %u over %u ms)", target_percent, (unsigned)s_fade.start_raw,
+             (unsigned)target_raw, (unsigned)duration_ms);
+    return ESP_OK;
+}
+
+void bsp_display_brightness_tick(int64_t now_us)
+{
+    if (!s_fade.active) {
+        return;
+    }
+    const int64_t elapsed_us = now_us > s_fade.start_us ? now_us - s_fade.start_us : 0;
+    const uint32_t elapsed_ms = (uint32_t)(elapsed_us / 1000LL);
+    const bool done = elapsed_ms >= s_fade.duration_ms;
+    if (!done && (now_us - s_fade.last_step_us) < FADE_STEP_INTERVAL_US) {
+        return;
+    }
+    s_fade.last_step_us = now_us;
+    const uint8_t next = bsp_brightness_fade_step(s_fade.start_raw, s_fade.target_raw, elapsed_ms, s_fade.duration_ms);
+    if ((int)next != s_backlight_raw) {
+        (void)backlight_write_raw(next);
+    }
+    if (done) {
+        s_fade.active = false;
+    }
+}
+
+bool bsp_display_brightness_fading(void)
+{
+    return s_fade.active;
 }
 
 static esp_err_t screen_new(esp_lcd_panel_io_handle_t *ret_io, esp_lcd_panel_handle_t *ret_panel)
@@ -157,6 +261,8 @@ static esp_err_t screen_new(esp_lcd_panel_io_handle_t *ret_io, esp_lcd_panel_han
     ESP_GOTO_ON_ERROR(esp_lcd_panel_reset(panel), err, TAG, "Panel reset failed");
     ESP_GOTO_ON_ERROR(esp_lcd_panel_init(panel), err, TAG, "Panel init failed");
     ESP_GOTO_ON_ERROR(esp_lcd_panel_disp_on_off(panel, true), err, TAG, "Panel on failed");
+    s_panel = panel;
+    s_panel_on = true;
 
     /* 1280 x 800 at 60 Hz in RGB565 reads about 120 MB/s from PSRAM. Highest read priority for the panel's DW-GDMA
      * ports, so CPU use of PSRAM cannot leave a line without data. */
@@ -241,13 +347,13 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
     const int32_t x = s_inject.x0 + (int32_t)((s_inject.x1 - s_inject.x0) * done / span);
     const int32_t y = s_inject.y0 + (int32_t)((s_inject.y1 - s_inject.y0) * done / span);
     /* The inverse of lv_display_rotate_point for the landscape turn. */
-#if CONFIG_TESSERA_DISPLAY_ROTATION == 270
-    data->point.x = BSP_LCD_H_RES - 1 - y;
-    data->point.y = x;
-#else
-    data->point.x = y;
-    data->point.y = BSP_LCD_V_RES - 1 - x;
-#endif
+    if (s_rotation == 270) {
+        data->point.x = BSP_LCD_H_RES - 1 - y;
+        data->point.y = x;
+    } else {
+        data->point.x = y;
+        data->point.y = BSP_LCD_V_RES - 1 - x;
+    }
     data->state = LV_INDEV_STATE_PRESSED;
     s_fingers_now = 1;
     s_peak_fingers = 1;
@@ -378,6 +484,44 @@ static void scan_wake_start(void)
     }
 }
 
+void bsp_display_set_initial_rotation(int degrees)
+{
+    if (degrees == 90 || degrees == 270) {
+        s_rotation = degrees;
+    }
+}
+
+int bsp_display_get_rotation(void)
+{
+    return s_rotation;
+}
+
+esp_err_t bsp_display_set_rotation(int degrees)
+{
+    if (degrees != 90 && degrees != 270) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s_rotation == degrees) {
+        return ESP_OK;
+    }
+    s_rotation = degrees;
+    if (!s_headless) {
+        const lv_display_rotation_t rot = degrees == 270 ? LV_DISPLAY_ROTATION_270 : LV_DISPLAY_ROTATION_90;
+        frame_pipe_set_rotation(rot);
+    }
+    if (lv_screen_active()) {
+        lv_obj_invalidate(lv_screen_active());
+    }
+    if (lv_layer_top()) {
+        lv_obj_invalidate(lv_layer_top());
+    }
+    if (lv_layer_sys()) {
+        lv_obj_invalidate(lv_layer_sys());
+    }
+    ESP_LOGI(TAG, "Display rotation set to %d", degrees);
+    return ESP_OK;
+}
+
 lv_display_t *bsp_display_start_with_config(const bsp_display_cfg_t *cfg)
 {
     if (lvgl_port_init(&cfg->lvgl_port_cfg) != ESP_OK) {
@@ -401,8 +545,9 @@ lv_display_t *bsp_display_start_with_config(const bsp_display_cfg_t *cfg)
     const uint32_t caps = cfg->flags.buff_spiram ? MALLOC_CAP_SPIRAM
                                                  : (MALLOC_CAP_INTERNAL | (cfg->flags.buff_dma ? MALLOC_CAP_DMA : 0));
     lv_display_t *display = NULL;
+    const lv_display_rotation_t initial_rot = s_rotation == 270 ? LV_DISPLAY_ROTATION_270 : LV_DISPLAY_ROTATION_90;
     lvgl_port_lock(0);
-    const esp_err_t err = frame_pipe_start(panel, BSP_LCD_H_RES, BSP_LCD_V_RES, LANDSCAPE, stripe_lines, caps, &display);
+    const esp_err_t err = frame_pipe_start(panel, BSP_LCD_H_RES, BSP_LCD_V_RES, initial_rot, stripe_lines, caps, &display);
     lvgl_port_unlock();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "LVGL display not added: %s", esp_err_to_name(err));
