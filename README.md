@@ -32,7 +32,7 @@ This is a fork of [Tessera](https://github.com/catorendal-a11y/tessera-deck), re
 | | |
 |---|---|
 | ✅ **Running on the hardware** | Picture, rotation, colours, backlight and touch on all 28 keys checked on the board. Flashing works over the board's USB-C port with no BOOT button. |
-| ✅ **60 fps** | On 23 December 2026 a scripted run over every screen with test content (swipes, scrolling, faders, opening each screen, lists and messages that change) had no late frame in seven restarts, 5,788 frames in all, three of them with heavy Wi-Fi traffic. A refresh is 16.7 ms. [VERIFICATION.md](VERIFICATION.md) says what it covers. |
+| ✅ **60 fps** | On 23 December 2026 a scripted run over every screen with test content (swipes, scrolling, faders, opening each screen, lists and messages that change) had no late frame in seven restarts, 5,785 frames in all, three of them with heavy Wi-Fi traffic. A refresh is 16.7 ms. [VERIFICATION.md](VERIFICATION.md) says what it covers. |
 | ✅ **T3 Code screen** | Your coding threads at a glance. Read rich rendered messages from the host/Zima bridge, answer questions (bound to the displayed request), send live suggested prompts, settle or snooze threads (persisted across restarts), browse and restore settled history, or stop a thread. |
 | ✅ **To-do screen** | Synced both ways with Google Tasks and kept on the panel, so ticks made while the PC is off reach Google later. |
 | ✅ **Discord screen** | Local RPC voice controls (mute, deafen, leave, quick-join channels, speaking indicators) and Mixer-style per-user volume faders. |
