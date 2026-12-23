@@ -189,6 +189,33 @@ try {
   }
   check(true, `axe ran (${violations.length} rule(s) with findings in total)`);
 
+  // The Spotify page, with stand-in answers: the Client ID, the approval and the new button.
+  const spotify = {signed_in: false, pending: false, redirect: 'http://127.0.0.1:8000/spotify-callback'};
+  await page.route('**/api/status', route => route.fulfill({json: {running: false, device: {}, spotify}}));
+  await page.route('**/api/command/spotify-*', route => {
+    const command = route.request().url().split('/').pop();
+    if (command === 'spotify-client') spotify.client_id = route.request().postDataJSON().client_id;
+    spotify.pending = command === 'spotify-sign-in';
+    if (command === 'spotify-sign-out') spotify.signed_in = false;
+    return route.fulfill({json: {...spotify, address: spotify.pending ? 'https://example.invalid/approve' : ''}});
+  });
+  await page.click('#more-toggle'); await page.click('#spotify-open');
+  const spotifyAction = name => page.locator('#screens-view').getByRole('button', {name, exact: true});
+  check(await page.getByText('http://127.0.0.1:8000/spotify-callback').isVisible(), 'Spotify: shows the redirect address to register');
+  await page.fill('#spotify-client-id', '0123456789abcdef0123456789abcdef');
+  await spotifyAction('Save').click();
+  await spotifyAction('Sign in with Spotify …').waitFor();
+  const spotifyAxe = await new AxeBuilder({page}).include('#screens-view').analyze();
+  check(spotifyAxe.violations.length === 0, 'Spotify page: axe rules ' + spotifyAxe.violations.map(v => v.id).join(', '));
+  if (process.env.SMOKE_SHOTS) await page.screenshot({path: join(process.env.SMOKE_SHOTS, 'spotify-page.png')});
+  await spotifyAction('Sign in with Spotify …').click();
+  await page.getByRole('link', {name: 'Open the Spotify page again'}).waitFor();
+  spotify.pending = false; spotify.signed_in = true;
+  await page.locator('.rail-item[aria-label="Spotify"]').waitFor();
+  check(true, 'Spotify: approval adds the button');
+  await page.unroute('**/api/status'); await page.unroute('**/api/command/spotify-*');
+  await page.evaluate(() => { setEditorView('keys'); savePanel({screens: [...DEFAULT_SCREENS]}); renderRail(); });
+
   // Keep Google and the OS credential store out of this test. The real status poll delivers browser approval.
   const todo = {signed_in: false, pending: false};
   const commands = [];

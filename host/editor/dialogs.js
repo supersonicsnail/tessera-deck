@@ -804,6 +804,7 @@ const RAIL = [
   ['mixer', 'Mixer', '<line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/>'],
   ['status', 'Status', '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>'],
   ['discord', 'Discord', '<path d="M3 17v-5a9 9 0 0 1 18 0v5M3 13h4v7H3zM17 13h4v7h-4z"/>'],
+  ['spotify', 'Spotify', '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>'],
   ['todo', 'To-do', '<rect x="3" y="5" width="6" height="6" rx="1"/><path d="m3 17 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/>']
 ];
 /* A rail nobody chose shows the first four screens; the to-do list joins when it is set up (cockpit.DEFAULT_SCREENS). */
@@ -831,6 +832,7 @@ async function t3Do(command, data = {}, done = () => {}, focus = '') {
 }
 $('#t3-open').onclick = () => { document.querySelectorAll('.more-menu').forEach(menu => { menu.hidden = true; }); setEditorView('t3'); };
 $('#discord-open').onclick = () => { document.querySelectorAll('.more-menu').forEach(menu => { menu.hidden = true; }); setEditorView('discord'); };
+$('#spotify-open').onclick = () => { document.querySelectorAll('.more-menu').forEach(menu => { menu.hidden = true; }); setEditorView('spotify'); };
 $('#todo-open').onclick = () => { document.querySelectorAll('.more-menu').forEach(menu => { menu.hidden = true; }); setEditorView('todo'); };
 const OLD_SCREENS = {agents: 't3'};  // the agents screen became the T3 screen (2026-12); cockpit.OLD_SCREENS on the host
 function panelChoice() {
@@ -970,6 +972,54 @@ function discordScreen(head) {
         button('Disconnect', () => save({disconnect: true}), 'outline')] : []))];
 }
 
+/* The Spotify page: the user's own Client ID (there is no secret), and the sign-in in the browser. */
+const spotifyDraft = {id: null, busy: false, address: '', addScreen: false};
+async function spotifyDo(command, data = {}, done = () => {}) {
+  if (spotifyDraft.busy) return;
+  spotifyDraft.busy = true; renderScreen();
+  try {
+    const state = await api('command/' + command, data);
+    dashboard.spotify = {...(dashboard.spotify || {}), ...state};
+    done(state);
+  } catch (error) { showError(error); }
+  finally { spotifyDraft.busy = false; lastScreenLive = ''; renderScreen(); }
+}
+function addSpotifyScreen() {
+  const choice = panelChoice(), screens = choice.screens || DEFAULT_SCREENS;
+  if (screens.includes('spotify')) return;
+  if (screens.length + (choice.shortcuts || []).length >= 7) { toast('Signed in. There is no room left beside the other screens: hide one to show Spotify.'); return; }
+  savePanel({screens: [...screens, 'spotify']});
+  toast('Signed in. The panel now has a Spotify button.');
+}
+function spotifyScreen(head) {
+  const spotify = dashboard.spotify || {}, busy = spotifyDraft.busy, signedIn = Boolean(spotify.signed_in), hostRunning = dashboard.running !== false;
+  if (spotifyDraft.id === null && dashboard.spotify) spotifyDraft.id = spotify.client_id || '';
+  if (signedIn && spotifyDraft.addScreen) { spotifyDraft.addScreen = false; addSpotifyScreen(); }
+  const redirect = spotify.redirect || 'http://127.0.0.1:8000/spotify-callback';
+  const id = element('input', {type: 'text', id: 'spotify-client-id', value: spotifyDraft.id ?? '', placeholder: '32 letters and digits', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Spotify Client ID', oninput: event => { spotifyDraft.id = event.target.value; }});
+  const client = element('div', {class: 'screen-card t3-card'},
+    element('div', {}, text('strong', '1. Your Spotify app'), element('small', {}, 'In the ', element('a', {href: 'https://developer.spotify.com/dashboard', target: '_blank', rel: 'noopener noreferrer', text: 'Spotify dashboard'}),
+      ', create an app with the Web API and this redirect address. Then paste its Client ID here. You need Spotify Premium.')),
+    element('div', {class: 't3-row'}, text('code', redirect), button('Copy', () => navigator.clipboard.writeText(redirect).then(() => toast('Copied.'), () => toast('Select the address and copy it.')), 'outline')),
+    element('div', {class: 't3-row'}, id, element('button', {type: 'button', class: 'outline', text: 'Save', disabled: busy, onclick: () => spotifyDo('spotify-client', {client_id: spotifyDraft.id}, state => toast(state.signed_in ? 'Saved.' : 'Saved. Now sign in.'))})));
+  let status, actions;
+  const start = label => element('button', {type: 'button', class: 'primary', text: label, disabled: busy, onclick: () => spotifyDo('spotify-sign-in', {}, state => { spotifyDraft.address = state.address || ''; spotifyDraft.addScreen = true; })});
+  if (!spotify.client_id) { status = 'Save your Client ID first.'; actions = []; }
+  else if (spotify.pending) {
+    status = 'Finish in your browser: allow Tessera. This page updates when Spotify answers.';
+    actions = [...(spotifyDraft.address ? [element('a', {href: spotifyDraft.address, target: '_blank', rel: 'noopener noreferrer', text: 'Open the Spotify page again'})] : []),
+      button('Cancel', () => spotifyDo('spotify-cancel', {}, () => { spotifyDraft.address = ''; }), 'outline')];
+  } else if (!signedIn) { status = 'Not signed in.'; actions = [start('Sign in with Spotify …')]; }
+  else {
+    status = !hostRunning ? 'Signed in. Start the host to show your music on the panel.' : spotify.problem ? spotify.problem : 'Signed in. Spotify asks you to sign in again every six months.';
+    actions = [...(spotify.auth && hostRunning ? [start('Sign in again …')] : []),
+      button('Sign out', () => askDialog('Sign out of Spotify?', 'The panel stops showing your music. To withdraw the access at Spotify too, remove the app on your Spotify account page.', {ok: 'Sign out', danger: true}).then(ok => ok && spotifyDo('spotify-sign-out', {}, () => toast('Signed out of Spotify.'))), 'outline')];
+  }
+  const sign = element('div', {class: 'screen-card t3-card lane-' + (!spotify.client_id ? 'off' : spotify.pending ? 'waiting' : signedIn && spotify.problem ? 'failed' : signedIn ? 'working' : 'idle')},
+    element('div', {}, text('strong', '2. Sign-in'), element('small', {role: 'status', text: status})), element('div', {class: 't3-row'}, ...actions));
+  return [...head('Spotify', 'Your playlists, albums, liked and recent songs, search and devices on the panel.'), client, sign];
+}
+
 /* The To-do page: the user's own Google client, the sign-in in the browser, and the list as the panel shows it. */
 
 const todoDraft = {id: null, secret: '', busy: false, address: '', addScreen: false};
@@ -1042,6 +1092,8 @@ function renderScreen() {
     body = t3Screen(head);
   } else if (editorView === 'discord') {
     body = discordScreen(head);
+  } else if (editorView === 'spotify') {
+    body = spotifyScreen(head);
   } else if (editorView === 'todo') {
     body = todoScreen(head);
   } else if (editorView === 'mixer') {
@@ -1103,7 +1155,7 @@ $('#rail-open').onclick = railSettings;
 renderRail();
 
 /* The rail dialog: a live preview of the rail beside the screens (on/off, order) and the shortcuts (page and icon). */
-const SCREEN_INFO = {discord: ['Discord', 'Voice controls and individual volumes'], keys: ['Keys', 'Your pages and keys'], t3: ['T3 Code', 'Your T3 Code threads, and answering their questions'], mixer: ['Mixer', 'Sound per program and the microphone'], status: ['Status', 'CPU, GPU, RAM, disk and network'], todo: ['To-do', 'Your Google Tasks, ticked off on the panel']};
+const SCREEN_INFO = {spotify: ['Spotify', 'Your playlists, search and devices'], discord: ['Discord', 'Voice controls and individual volumes'], keys: ['Keys', 'Your pages and keys'], t3: ['T3 Code', 'Your T3 Code threads, and answering their questions'], mixer: ['Mixer', 'Sound per program and the microphone'], status: ['Status', 'CPU, GPU, RAM, disk and network'], todo: ['To-do', 'Your Google Tasks, ticked off on the panel']};
 let railDraft = null;
 const railIcon = path => { const node = element('span', {class: 'rail-ic', 'aria-hidden': 'true'}); node.innerHTML = `<svg viewBox="0 0 24 24">${path}</svg>`; return node; };
 /* A shortcut's icon: one of the quick icons, or any icon from the library. */

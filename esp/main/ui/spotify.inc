@@ -10,13 +10,13 @@ EXT_RAM_BSS_ATTR deck_spotify_now_t music_now{};
 uint32_t music_list_version=0,music_now_version=0,music_now_at=0,music_volume_hold=0,music_volume_sent=0,music_tap_at=0;
 int music_tab=0,music_second=-1,music_volume=-1,music_row_width=0;
 char music_query[DECK_SPOTIFY_QUERY]="";
-int MusicBarY=686,MusicRowPitch=90,MusicRowH=82,MusicKeysW=430,MusicVolumeW=220;
+int MusicBarY=686,MusicRowPitch=90,MusicRowH=82,MusicKeysW=430,MusicVolumeW=200;
 lv_obj_t *music_all=nullptr,*music_area=nullptr,*music_keys=nullptr,*music_bar=nullptr,*music_tabs[MusicTabs]{},*music_heading=nullptr;
 lv_obj_t *music_back=nullptr,*music_play_all=nullptr,*music_up=nullptr,*music_down=nullptr,*music_pages=nullptr,*music_note=nullptr;
 lv_obj_t *music_row[MusicRows]{},*music_title[MusicRows]{},*music_sub[MusicRows]{},*music_right[MusicRows]{},*music_play[MusicRows]{};
 lv_obj_t *music_song=nullptr,*music_artist=nullptr,*music_time=nullptr,*music_done=nullptr,*music_button[5]{},*music_icon[5]{};
 lv_obj_t *music_level=nullptr,*music_level_fill=nullptr,*music_level_text=nullptr;
-/* Rows are marked for drawing at the scans after they are filled, three a scan, as the to-do list's (todo_draw_changed). */
+/* Rows are marked for drawing at the scans after they are filled, two a scan, as the to-do list's (todo_draw_changed). */
 uint32_t music_changed=0,music_seen[MusicRows]{};bool music_filled_now=false;
 constexpr int MusicPlayW=92;
 
@@ -76,8 +76,7 @@ void music_set_width(int width) {
 }
 void music_fill_rows() {
     uint32_t changed=0;
-    lv_display_t *display=lv_obj_get_display(music_area);
-    lv_display_enable_invalidation(display,false);
+    marks_off(music_area);
     for(int r=0;r<MusicRows;++r){
         const bool shown=r<music_list.count;
         const auto &row=music_list.rows[r];
@@ -96,7 +95,7 @@ void music_fill_rows() {
         music_prepare_row(r);
     }
     if(changed)lv_obj_update_layout(music_area);
-    lv_display_enable_invalidation(display,true);
+    marks_on(music_area);
     music_changed|=changed;music_filled_now=changed!=0;
     if(!idle_running())music_draw_changed();
 }
@@ -107,15 +106,14 @@ void music_show_tab() {
     }
 }
 void music_show_query() {
-    char text[DECK_SPOTIFY_QUERY+8];
-    snprintf(text,sizeof(text),"%s_",music_query);
+    char text[DECK_SPOTIFY_QUERY+8];  
+    snprintf(text,sizeof(text),"%.*s_",DECK_SPOTIFY_QUERY,music_query);
     set_text(music_heading,music_query[0]?text:"What do you want to hear?");
     set_color(music_heading,LV_STYLE_TEXT_COLOR,music_query[0]?Text:Muted);
 }
 void music_show_list() {
     const bool search=music_tab==MusicSearch&&!music_list.open,letters_change=lv_obj_is_hidden(music_keys)==search;
-    lv_display_t *display=lv_obj_get_display(music_all);
-    if(letters_change)lv_display_enable_invalidation(display,false);
+    if(letters_change)marks_off(music_all);
     lv_obj_set_hidden(music_keys,!search);
     music_set_width(search?ContentW-MusicKeysW-sc(16):ContentW);
     lv_obj_set_hidden(music_back,!music_list.open);lv_obj_set_hidden(music_play_all,!music_list.open);
@@ -135,7 +133,7 @@ void music_show_list() {
     if(letters_change){
         music_changed=0;
         lv_obj_update_layout(music_all);
-        lv_display_enable_invalidation(display,true);
+        marks_on(music_all);
         draw_in_strips(music_all);
         update_tile_cuts();
     }
@@ -145,7 +143,7 @@ void music_show_level(int level) {
     lv_obj_set_hidden(music_level,!known);lv_obj_set_hidden(music_level_text,!known);
     if(!known)return;
     lv_obj_set_width(music_level_fill,LV_MAX(sc(22),MusicVolumeW*level/100));
-    char text[12];snprintf(text,sizeof(text),"%d %%",level);set_text(music_level_text,text);
+    char text[16];snprintf(text,sizeof(text),"%d %%",level);set_text(music_level_text,text);
 }
 void music_show_time() {
     const int run=music_now.playing?static_cast<int>((millis()-music_now_at)/1000):0;
@@ -162,8 +160,12 @@ void music_show_now() {
     char who[160];
     if(music_now.artist[0]&&music_now.device[0])snprintf(who,sizeof(who),"%s  \xC2\xB7  %s",music_now.artist,music_now.device);
     else snprintf(who,sizeof(who),"%s",music_now.artist[0]?music_now.artist:music_now.device);
-    set_text(music_artist,music_now.note[0]&&music_now.ok?music_now.note:who);
-    set_color(music_artist,LV_STYLE_TEXT_COLOR,music_now.note[0]&&music_now.ok?Amber:Muted);
+    const bool note=music_now.note[0]&&music_now.ok;  /* a note takes the time's place too */
+    set_text(music_artist,note?music_now.note:who);
+    set_color(music_artist,LV_STYLE_TEXT_COLOR,note?Amber:Muted);
+    const int32_t words=lv_obj_get_style_width(music_song,LV_PART_MAIN),width=note?words:words-sc(140);
+    if(lv_obj_get_style_width(music_artist,LV_PART_MAIN)!=width)lv_obj_set_width(music_artist,width);
+    lv_obj_set_hidden(music_time,note);
     char packed[5]{};
     if(music_icon[MusicToggle]&&deck_lucide_glyph(music_now.playing?"lc:e12e":"lc:e13c",packed))set_text(music_icon[MusicToggle],packed);
     set_color(music_icon[MusicShuffle],LV_STYLE_TEXT_COLOR,music_now.shuffle?Accent:Soft);
@@ -332,7 +334,7 @@ void build_music(lv_obj_t *view) {
 #endif
     /* What plays. */
     music_bar=box(music_all,0,MusicBarY,ContentW,96,sc(18),Card);
-    const int buttons=5,button_w=72,controls=buttons*button_w,controls_x=ContentW-MusicVolumeW-sc(90)-controls-sc(24),words_w=controls_x-sc(36);
+    const int buttons=5,button_w=72,controls=buttons*button_w,controls_x=ContentW-MusicVolumeW-sc(90)-controls-sc(12),words_w=controls_x-sc(26);
     music_song=label(music_bar,"",sc(18),12,words_w,bold,Text);
     music_artist=label(music_bar,"",sc(18),12+lv_font_get_line_height(bold),words_w-sc(140),small,Muted);
     for(auto *shown:{music_song,music_artist}){

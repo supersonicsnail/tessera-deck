@@ -228,6 +228,26 @@ To connect Tessera to Google Tasks, once. Google lets an app like Tessera in onl
 
 The editor then lists what the panel shows, and adds the To-do button to the panel's rail if there is room (otherwise turn it on under **Panel → Rail …**). The client secret and the sign-in are stored sealed for your Windows account (on Linux, in the system keyring) in `host/todo.local.json`, never in a profile or an export. *Sign out* removes the sign-in and withdraws it at Google too. When Google no longer accepts it, the panel and the editor say so: sign in again.
 
+### The Spotify screen
+
+The Spotify screen shows your playlists, saved albums, *Liked Songs* and what you played last, searches Spotify, and picks the device that plays. It works from the PC or a phone nearby, without leaving your game.
+
+- **Tap a playlist or album** to see its songs, then a song to play from there. The **▶** at the right end of its row plays it at once.
+- **Search** has its letters on the left, so one hand reaches them all. Results come when you pause typing.
+- **Devices** lists where Spotify runs now. Tap one to move the music there. When nothing plays yet, Tessera uses a device that is ready.
+- Swipe up or down to turn a page, and right to go back. The bar at the bottom has shuffle, previous, play, next, like and the volume.
+- Spotify is asked only while this screen shows.
+
+To connect it, once. You need **Spotify Premium**. Spotify lets a personal app in only with a Client ID of its own, so you make one (free, about five minutes):
+
+1. Open [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard), sign in and press *Create app*. Any name will do.
+2. As **Redirect URI** enter exactly `http://127.0.0.1:8000/spotify-callback`, and tick **Web API**. Save.
+3. Open the app's settings and copy the **Client ID**. The client secret is not needed.
+4. In the editor, open **More → Spotify …**, paste the Client ID and press *Save*.
+5. Press *Sign in with Spotify …* and allow Tessera in the browser that opens.
+
+Spotify ends every sign-in after six months; the panel then asks you to sign in again. The sign-in is stored sealed in `host/spotify.local.json`, never in a profile or an export. Some lists made by Spotify itself do not show their songs to apps like this one; *Play all* still works on them. Album covers are not shown.
+
 ### Display settings
 
 Open **Panel → Display …** (or the tray's *Brightness* menu).

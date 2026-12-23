@@ -1167,18 +1167,6 @@ class SpotifyScreen(PanelCase):
                 self.assertEqual(self.link.request(f'{name} {body}', name + ' '), name + ' INVALID')
         self.assertAlive()
 
-    def test_both_drawing_paths_give_the_same_picture(self):
-        def frame():
-            self.panel.sleep(400)
-            return self.panel.screenshot().crop((104, 0, 1280, 680)).tobytes()  # above the bar, whose clock runs
-        for body in ({'tab': 0}, {'tab': 4, 'q': 'abc'}):
-            self.rows(rev=9, **body)
-            self.panel.sleep(400)
-            self.panel.ctl('draw_path', turned=False)
-            upright = frame()
-            self.panel.ctl('draw_path', turned=True)
-            self.assertEqual(upright, frame())
-
 
 @needs_panel
 class ScreensAhead(PanelCase):
@@ -1400,6 +1388,15 @@ class DrawPath(PanelCase):
             self.assertIn(rows[2]['at'], self.panel.texts())
             self.assertSamePixels(*self.both_paths(), f'six rows {stage}')
         self.assertAlive()
+
+    def test_spotify_rows_match(self):
+        self.link.heartbeat()
+        self.assertEqual(self.link.request('AD_SPOTIFY_NOW ' + json.dumps(dict(SpotifyScreen.NOW, on=0)), 'AD_SPOTIFY_NOW '), 'AD_SPOTIFY_NOW OK')  # paused: its clock stands
+        rows = [{'t': f'List {i} with a name long enough to be cut somewhere on the narrower rows', 's': 'Ünal', 'r': f'{i} songs', **({'p': 1} if i % 2 else {'on': 1})} for i in range(6)]
+        for tab in (0, 4):
+            self.assertEqual(self.link.request('AD_SPOTIFY_LIST ' + json.dumps({'tab': tab, 'q': 'abc', 'rows': rows}, ensure_ascii=False), 'AD_SPOTIFY_LIST '), 'AD_SPOTIFY_LIST OK')
+            self.link.send('AD_VIEW spotify')
+            self.assertSamePixels(*self.both_paths(), f'Spotify, tab {tab}')
 
     def test_a_pressed_key_matches_the_ppa(self):
         """A held key is drawn through a scaled layer, blended into the stripe as a picture."""

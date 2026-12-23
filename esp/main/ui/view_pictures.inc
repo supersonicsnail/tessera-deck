@@ -191,7 +191,7 @@ void idle_work(lv_event_t *) {
     }
     if(todo_changed&&!todo_filled_now)todo_draw_changed(2);
     todo_filled_now=false;
-    if(music_changed&&!music_filled_now)music_draw_changed(3);
+    if(music_changed&&!music_filled_now)music_draw_changed(2);
     music_filled_now=false;
     /* An animation has not moved yet for this scan: it is about to mark what it draws. */
     if(display->inv_p||drag.on||lv_anim_count_running())return;
