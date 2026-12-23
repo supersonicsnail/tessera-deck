@@ -10,7 +10,7 @@ The editor is laid out like the panel.
 
 | Area | What it does |
 |---|---|
-| Rail (left) | Switches between **Keys** and the T3 Code, mixer, status and to-do screens. The **+** at its foot opens *Rail …*. |
+| Rail (left) | Switches between **Keys** and the T3 Code, to-do, Discord, mixer and status screens. The **+** at its foot opens *Rail …*. |
 | Action list (right) | Four tabs: **Basics**, **Widgets**, **Ready-made** (Windows, browser, meetings, media) and **Apps** (your installed programs and app packs). The search looks in all of them. A button folds the list into a narrow strip; `/` opens it again. |
 | Deck (middle) | The **Profile** selector, the **Profile**, **Page**, **Panel** and **More** menus, the keys, and the page tabs with **＋** for a new page. |
 | Key settings | A click on a key opens its settings: beside the deck from 1280 px wide, below it on a narrower window. |
@@ -30,8 +30,8 @@ Nothing runs in the editor: keys run only when you press them on the panel, or w
 |---|---|
 | **Profile** | New profile, *Profile from a template …*, Duplicate, *Profile settings …*, *Delete this profile* |
 | **Page** | New page, *Page from a template …*, Duplicate, *Page settings …*, *Delete this page* |
-| **Panel** | *Display …*, *Panel firmware and updates …*, *Rail …*, *Key colors …* |
-| **More** | *Getting started*, *T3 Code …*, *To-do …*, *Plugins …*, *Automatic actions …*, *Export to a file*, *Import from a file …*, *Restore a backup …*, *Host log …*, *Save diagnostics* |
+| **Panel** | *Display …*, *Panel firmware and updates …*, *Wi-Fi and devices …*, *Rail …*, *Key colors …* |
+| **More** | *Getting started*, *T3 Code …*, *Discord …*, *To-do …*, *Plugins …*, *Automatic actions …*, *Export to a file*, *Import from a file …*, *Restore a backup …*, *Host log …*, *Save diagnostics* |
 
 **Program settings** in the top bar holds only what the PC does: starting the host at sign-in, Windows notifications, switching profiles by program, and the calendar for the Next meeting widget.
 
@@ -128,9 +128,12 @@ To keep the panel on the profile it shows, hold **Home** for about half a second
 
 ### Discord
 
-Bring the Discord desktop app to the front to show its controls. New installs include the profile. To add it to an existing setup, choose **Profile → Profile from a template … → Discord**, add the profile and save. If another profile already matches `discord.exe`, remove that rule from the older profile.
+Tessera supports Discord in two ways:
 
-**Mute** and **Deafen** send Ctrl+Shift+M and Ctrl+Shift+D to the active window. Keep Discord in front and check the call state there. The three pairs of **−** and **+** keys adjust levels in five-point steps.
+1. **The Discord rail screen (local RPC voice controls):** configure your Discord application under **More → Discord …** (and enable **Discord** under **Panel → Rail …**). The panel then shows a dedicated voice screen connected to Discord desktop over local IPC: mute, deafen, leave call, quick-join up to three voice channels, live speaking indicators, and Mixer-style per-user volume faders (0–200 %, up to 6 users per page with paging).
+2. **Focus-following Discord key profile:** bring the Discord desktop app to the front to show its key page. New installs include the profile. To add it to an existing setup, choose **Profile → Profile from a template … → Discord**, add the profile and save. If another profile already matches `discord.exe`, remove that rule from the older profile.
+
+On the key profile, **Mute** and **Deafen** send Ctrl+Shift+M and Ctrl+Shift+D to the active window. Keep Discord in front and check the call state there. The three pairs of **−** and **+** keys adjust levels in five-point steps.
 
 - **Discord** changes only Discord playback in the system mixer. Join a call or play audio if no session appears.
 - **Mic** changes the default microphone input level for all apps. Its mute indicator reflects the system microphone.
@@ -138,9 +141,9 @@ Bring the Discord desktop app to the front to show its controls. New installs in
 
 ### The rail and the panel's screens
 
-The rail on the left of the panel switches between your keys, your **T3 Code** threads, a sound **mixer**, the PC's **status** and your **to-do** list.
+The rail on the left of the panel switches between your keys, your **T3 Code** threads, your **to-do** list, **Discord** voice controls, a sound **mixer** and the PC's **status**.
 
-- To choose the screens and shortcuts, open **Panel → Rail …** (or **+** in the editor's rail). Turn the T3 Code, mixer, status and to-do screens on or off, put them in order and add up to three shortcuts. The panel has room for seven places; the preview shows which are free. Press *Apply*.
+- To choose the screens and shortcuts, open **Panel → Rail …** (or **+** in the editor's rail). Turn the T3 Code, to-do, Discord, mixer and status screens on or off, put them in order and add up to three shortcuts. The panel has room for seven places; the preview shows which are free. Press *Apply*.
 - A shortcut opens a page of any profile, or runs steps like a key without leaving the screen you are on (copy the steps from one of your keys and give it a name). It can use any icon from the library. After a page shortcut, a tap on Keys takes you back. Step shortcuts need panel firmware 0.6.3 or later.
 - To set what a screen shows, click that screen in the editor's rail.
 
@@ -194,7 +197,7 @@ mixer and be controlled from keys. The host talks to KDE Connect itself, so ther
 
 The T3 Code screen shows your [T3 Code](https://github.com/pingdotgg/t3code) threads: the ones that work or wait for you, and the ones that finished in the last three hours, waiting ones first. A thread that starts waiting lights a dot on the T3 button of the rail and gives a Windows notification; the panel never jumps to it.
 
-Touch a thread to open it. Its latest message scrolls under your finger. Answer a question using its options (*Next* and *Send answer* for several answers). You can also stop the thread. There are no preset replies. On the list, settle a thread or snooze it for one hour, three hours or until 9 am tomorrow. A locked panel shows the threads but ignores the buttons.
+Touch a thread to open it. Its latest message scrolls under your finger—rendered as rich message tiles when the host or Zima bridge supplies them, with plain text as fallback. Answer a question using its options (*Next* and *Send answer* for several answers; each tap is bound to the displayed request so a late update cannot answer the wrong prompt), send a live suggested prompt when the T3 app session provides one, or stop the thread. On the list, settle a thread or snooze it for one hour, three hours or until 9 am tomorrow (snoozes persist across restarts), or browse settled-thread history and restore a settled thread. A locked panel shows the threads but ignores the buttons.
 
 To connect Tessera to T3 Code, once:
 

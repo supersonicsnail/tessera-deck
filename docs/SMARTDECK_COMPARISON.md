@@ -54,6 +54,6 @@ README states it; behaviour that was not stated is marked *not stated*.
 
 - Counters and timers live in the Windows host. If the PC is off, the panel shows the last layout but timers do
   not tick and counters cannot change. Device-side timers are not built (see the [roadmap](ROADMAP.md)).
-- The offline layout is limited to 8 KB of layout text, and the panel keeps the previous one as a backup. A layout
-  over 8 KB gets a "too big" answer and is not kept.
+- The offline layout is limited to 16 KB of layout text (`layoutMax`), and the panel keeps the previous one as a backup. A layout
+  over 16 KB gets a "too big" answer and is not kept.
 - What has been checked on the physical panel, and what has not been tried or measured, is listed in [VERIFICATION.md](../VERIFICATION.md).

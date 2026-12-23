@@ -1,8 +1,10 @@
 # Wi-Fi: the panel without a data cable
 
 The encrypted link, pairing and T3 bridge are implemented and tested on the virtual panel
-(`tests/sim`). The display and touch checks on the real board did not verify the ESP32-C5 radio.
-Items marked *board* still need physical Wi-Fi checks, including the 24-hour SDIO soak.
+(`tests/sim`). On the real Waveshare ESP32-P4-WIFI6-DB board, 5 GHz Wi-Fi connected at −35 dBm
+and kept 620/620 frames at 60 fps under traffic. Remaining *board* checks still need physical
+verification: a 24-hour SDIO soak, SDIO 40 MHz, real-radio Wi-Fi OTA, the C5 watchdog reset path,
+and Windows firewall/mDNS.
 
 ## Goal
 
@@ -187,12 +189,11 @@ at run time. None of it is ever in the image. How to set it up: [docker/t3-bridg
 
 ## To check on the board
 
-1. The SDIO pins and GPIO54 match the schematic, and the C5 answers and reports its version.
-2. Joining the router, the signal at the desk, and a key press under 30 ms median over Wi-Fi.
-3. No dropped frames during an upload over Wi-Fi.
-4. Windows firewall and mDNS on the laptop.
-5. A 24-hour soak, then SDIO at 40 MHz.
-6. The band it joins with one name on both bands, and *Find networks* before and after pairing.
-7. The watchdog: hold the C5 in reset (GPIO54 low) while connected. It must come back by itself, with the keys working over
-   USB meanwhile. Also free internal RAM (`heap`) while connected and during an update.
-8. A firmware update from the editor over Wi-Fi, on the real radio.
+- **Done:** ESP32-C5 SDIO link, joining 5 GHz Wi-Fi (−35 dBm), and 60 fps display stability under traffic (620/620 frames on time).
+- **Still open:**
+  1. Key press round-trip latency median under 30 ms over Wi-Fi.
+  2. Windows firewall (`--wifi-firewall`) and mDNS (`tessera.local`) on a real Windows laptop.
+  3. A 24-hour SDIO soak, then SDIO at 40 MHz.
+  4. *Find networks* (`AD_WIFI_SCAN`) before and after pairing, and 5 GHz preference with one SSID on both bands.
+  5. The watchdog: hold the C5 in reset (GPIO54 low) while connected. It must come back by itself, with the keys working over USB meanwhile. Also check free internal RAM (`heap`) during an OTA update.
+  6. A firmware update from the editor over Wi-Fi on the real radio.
