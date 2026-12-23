@@ -374,7 +374,7 @@ static void turned_copy(const stripe_t *s, const lv_area_t *a, const uint8_t *sr
 
 /* ---------------------------------------------------------------------------------------------- turned pictures */
 
-#define PICTURES 4
+#define PICTURES 12  /* three pages of keys, a message and its next, a screen each and the quick settings */
 typedef struct {
     const uint8_t *data;
     int32_t w, h, stride;
