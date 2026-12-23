@@ -1229,6 +1229,7 @@ void build_history() {
     t3_count=deck_model_t3_history(t3_shown,&prev,&more);
     t3_close_snooze();lv_obj_clean(t3_area);memset(t3_rows,0,sizeof(t3_rows));
     memset(t3_name_label,0,sizeof(t3_name_label));memset(t3_text_label,0,sizeof(t3_text_label));memset(t3_at_label,0,sizeof(t3_at_label));
+    for(auto& f:t3_fast)for(auto& item:f.item){item.obj=nullptr;item.draw=item.hid=false;}
     const int w=sc(160);
     for(int i=0;i<t3_count;++i){
         const int y=i*(LaneH+sc(10));
@@ -1254,7 +1255,7 @@ void t3_draw_list(lv_event_t *event) {
         if(t3_area_skipped){t3_area->hidden=0;t3_area_skipped=false;}
         return;
     }
-    if(t3_count<=0||t3_history)return;
+    if(t3_count<=0||t3_history||t3_dirty)return;
     if(code==LV_EVENT_COVER_CHECK){
         if(lv_event_get_cover_area(event)->y1>=t3_area->coords.y1)
             static_cast<lv_cover_check_info_t*>(lv_event_get_param(event))->res=LV_COVER_RES_COVER;
@@ -1264,15 +1265,16 @@ void t3_draw_list(lv_event_t *event) {
     const lv_area_t clip=layer->_clip_area;
     const int top=t3_area->coords.y1;
     if(clip.y1<top)return;
-    const int pitch=LaneH+sc(10);
+    const int pitch=LaneH+sc(10),footer=top+H-Top-HeadH-sc(50);
     const int first=(clip.y1-top)/pitch,last=LV_MIN(t3_count-1,(clip.y2-top)/pitch);
-    bool ready=first<=last&&!t3_area->hidden&&!t3_snooze_card;
+    bool ready=first<=last&&clip.y2<footer&&!t3_area->hidden&&!t3_snooze_card&&
+               lv_obj_get_style_opa(t3_area,LV_PART_MAIN)==LV_OPA_COVER;
     for(int i=first;ready&&i<=last;++i){
         auto *button=t3_rows[i];
         auto& row=t3_layout[i];
-        ready=t3_shown[i].state!=DECK_T3_WAITING&&!button->hidden&&
+        ready=button&&t3_shown[i].state!=DECK_T3_WAITING&&!button->hidden&&
               lv_obj_get_state(button)==LV_STATE_DEFAULT&&lv_obj_get_style_opa(button,LV_PART_MAIN)==LV_OPA_COVER;
-        for(int j=0;ready&&j<6;++j)ready=t3_fast[i].item[j].draw&&row.labels[j].count>=0;
+        for(int j=0;ready&&j<6;++j)ready=t3_fast[i].item[j].draw&&t3_fast[i].item[j].obj&&row.labels[j].count>=0;
         /* Layout is stable for the whole refresh, including all tiles of this row. */
         if(ready&&!lv_area_is_equal(&row.card,&button->coords)){
             row.card=button->coords;
