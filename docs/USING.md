@@ -130,7 +130,7 @@ To keep the panel on the profile it shows, hold **Home** for about half a second
 
 Tessera supports Discord in two ways:
 
-1. **The Discord rail screen (local RPC voice controls):** configure your Discord application under **More → Discord …** (and enable **Discord** under **Panel → Sidebar …**). The panel then shows a dedicated voice screen connected to Discord desktop over local IPC: mute, deafen, leave call, quick-join up to three voice channels, live speaking indicators, and Mixer-style per-user volume faders (0–200 %, up to 6 users per page with paging).
+1. **The Discord rail screen (local RPC voice controls):** configure your Discord application under **More → Discord …** (and enable **Discord** under **Panel → Sidebar …**). Once it is connected, pick up to three voice channels there from your own servers, give each a short name and press *Save*. The panel then shows a dedicated voice screen connected to Discord desktop over local IPC: mute, deafen, leave call, quick-join up to three voice channels, live speaking indicators, and Mixer-style per-user volume faders (0–200 %, up to 6 users per page with paging).
 2. **Focus-following Discord key profile:** bring the Discord desktop app to the front to show its key page. New installs include the profile. To add it to an existing setup, choose **Profile → Profile from a template … → Discord**, add the profile and save. If another profile already matches `discord.exe`, remove that rule from the older profile.
 
 On the key profile, **Mute** and **Deafen** send Ctrl+Shift+M and Ctrl+Shift+D to the active window. Keep Discord in front and check the call state there. The three pairs of **−** and **+** keys adjust levels in five-point steps.

@@ -333,20 +333,24 @@ class Editor:
 
     def wifi_command(self, command, data):
         """The Wi-Fi window: the running host owns the panel, so these go to its control API (docs/WIFI.md)."""
+        # A status asks the panel twice; a change asks up to four times (5 s each) and may wait for a status first.
+        return self.host_call(command, {key: data[key] for key in WIFI_COMMANDS[command] if key in data},
+                              15.0 if command == 'wifi' else 45.0,
+                              'The panel is slow to answer. Close this window and open it again to see whether it took the change.')
+
+    def host_call(self, command, sent, timeout, slow):
+        """A command only the running host can do; `slow` is the message when it does not answer in time."""
         import deckctl
-        sent = {key: data[key] for key in WIFI_COMMANDS[command] if key in data}
         try:
             info = deckctl.load_info()
         except deckctl.DeckctlError:
             raise ValueError('The Tessera background service is not running. Start it from the tray icon.') from None
         try:
-            # A status asks the panel twice; a change asks up to four times (5 s each) and may wait for a status first.
-            return deckctl.call(info, 'POST', '/v1/' + command, sent, timeout=15.0 if command == 'wifi' else 45.0)
+            return deckctl.call(info, 'POST', '/v1/' + command, sent, timeout=timeout)
         except deckctl.DeckctlError as exc:
             cause = exc.__cause__
             if isinstance(cause, TimeoutError) or isinstance(getattr(cause, 'reason', None), TimeoutError):
-                raise ValueError('The panel is slow to answer. Close this window and open it again to see whether '
-                                 'it took the change.') from None
+                raise ValueError(slow) from None
             raise ValueError(str(exc).removeprefix('The host rejected the request: ')) from None
 
     def t3_state(self):
@@ -908,6 +912,8 @@ class Editor:
             return self.t3_command(command, data)
         if command == 'discord-setup':
             return discord_rpc.setup(self.path.parent, data)
+        if command == 'discord-browse':
+            return self.host_call(command, {key: data[key] for key in ('server',) if data.get(key)}, 15.0, 'Discord did not answer. Try again.')
         if command in ('todo', 'todo-client', 'todo-sign-in', 'todo-cancel', 'todo-sign-out'):
             return self.todo_command(command, data)
         if command == 'plugins':

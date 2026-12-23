@@ -2,6 +2,8 @@ import json
 import socket
 import struct
 import tempfile
+import threading
+import time
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
@@ -108,6 +110,45 @@ class VoiceTests(HostCase):
             call('SELECT_VOICE_CHANNEL', {'channel_id': '456'}), call('SELECT_VOICE_CHANNEL', {'channel_id': None}),
             call('SET_USER_VOICE_SETTINGS', {'user_id': '2', 'volume': 200})])
         self.assertEqual(self.voice.members()['2']['volume'], 200)
+
+    def browse(self, answers, server=None):
+        rpc = Mock()
+        rpc.call.side_effect = answers
+        results = []
+
+        def ask():
+            try:
+                results.append(self.voice.browse(server))
+            except ValueError as error:
+                results.append(str(error))
+        asking = threading.Thread(target=ask)
+        asking.start()
+        while not self.voice.browsing:
+            time.sleep(.001)
+        try:
+            self.voice.answer_browsing(rpc)
+        finally:
+            asking.join(5)
+        return results[0], rpc
+
+    def test_the_picker_lists_servers_and_only_voice_channels(self):
+        got, _ = self.browse([{'guilds': [{'id': '2', 'name': 'zebra'}, {'id': '1', 'name': 'Apple'}, {'id': 'x', 'name': 'bad'}, None]}])
+        self.assertEqual(got, {'servers': [{'id': '1', 'name': 'Apple'}, {'id': '2', 'name': 'zebra'}]})
+        got, rpc = self.browse([{'channels': [{'id': '5', 'name': 'chat', 'type': 0}, {'id': '7', 'name': 'Raid', 'type': 2},
+                                              {'id': '6', 'name': 'Stage', 'type': 13}]}], '2')
+        self.assertEqual(got, {'channels': [{'id': '7', 'name': 'Raid'}, {'id': '6', 'name': 'Stage'}]})
+        rpc.call.assert_called_once_with('GET_CHANNELS', {'guild_id': '2'})
+
+    def test_the_picker_says_why_it_has_no_list(self):
+        self.assertIn('did not give', self.browse([dc.Refused('GET_GUILDS')])[0])
+        self.voice.ready = False
+        with self.assertRaisesRegex(ValueError, 'not connected'):
+            self.voice.browse()
+
+    def test_a_lost_connection_lets_the_picker_go(self):
+        with self.assertRaises(ConnectionError):
+            self.browse([ConnectionError()])
+        self.assertFalse(self.voice.browsing)
 
     def test_channel_handoff(self):
         rpc = Mock()
