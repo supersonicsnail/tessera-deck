@@ -48,9 +48,19 @@ class DisplayMixin:
 
     def apply_brightness(self):
         self.send_night()
+        self.send_rotation()
         self.sent_brightness = self.wanted_brightness()
         self.panel.send_line(f'AD_BRIGHTNESS {self.sent_brightness}')
         self.dimmed = False
+
+    def send_rotation(self):
+        """Display rotation (90 or 270), sent when configured and supported by the panel (rotation in get_info)."""
+        rotation = self.config.get('display', {}).get('rotation')
+        if rotation not in (90, 270) or 'rotation' not in getattr(self, 'device_info', {}):
+            return
+        if rotation != getattr(self, 'rotation_sent', None):
+            self.panel.send_line(f'AD_ROTATION {rotation}')
+            self.rotation_sent = rotation
 
     def send_night(self):
         """The night hours, for the panel's own use while no computer is there (its away clock); sent when they change."""

@@ -16,6 +16,7 @@
 #include "lvgl.h"
 #include "esp_lvgl_port.h"
 #include "bsp/display.h"
+#include "bsp/brightness_curve.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -51,8 +52,26 @@ int bsp_touch_fingers_now(void);
  * then lifted, in place of the touch chip. False without touch or with a point off the screen. */
 bool bsp_touch_inject(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint32_t move_ms, uint32_t hold_ms);
 
-/* Backlight, 0 to 100 %. */
+/* Landscape rotation, 90 or 270 degrees (default CONFIG_TESSERA_DISPLAY_ROTATION).
+ * Call bsp_display_set_initial_rotation() before bsp_display_start_with_config(), or
+ * bsp_display_set_rotation() at runtime with the display lock held. */
+void bsp_display_set_initial_rotation(int degrees);
+int bsp_display_get_rotation(void);
+esp_err_t bsp_display_set_rotation(int degrees);
+
+/* Backlight, 0 to 100 % through a gamma 2.2 curve (bsp_brightness_gamma).
+ * bsp_display_brightness_set() applies immediately and cancels any active fade.
+ * bsp_display_brightness_fade() ramps smoothly (~60 steps/s) driven by bsp_display_brightness_tick(). */
+#define BSP_BRIGHTNESS_FADE_MS      (300U)
+#define BSP_BRIGHTNESS_AWAY_FADE_MS (600U)
 esp_err_t bsp_display_brightness_set(int brightness_percent);
+esp_err_t bsp_display_brightness_fade(int target_percent, uint32_t duration_ms);
+void bsp_display_brightness_tick(int64_t now_us);
+bool bsp_display_brightness_fading(void);
+
+/* Panel display sleep-in / sleep-out (JD9365 via esp_lcd_panel_disp_on_off; leaves MCU power 0x95 untouched). */
+esp_err_t bsp_display_set_panel_on(bool on);
+bool bsp_display_is_panel_on(void);
 
 /* LVGL lock: 0 waits for ever. */
 bool bsp_display_lock(uint32_t timeout_ms);

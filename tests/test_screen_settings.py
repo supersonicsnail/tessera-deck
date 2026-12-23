@@ -143,6 +143,24 @@ class QuietHoursTests(unittest.TestCase):
         self.assertEqual(sent(daemon)[-1], 'AD_BRIGHTNESS 60')
         self.assertTrue(daemon.jobs.empty())
 
+    def test_rotation_validation_and_sending(self):
+        for ok in (90, 270):
+            deck._check_display({'rotation': ok})
+        for bad in (0, 180, '90', True, None):
+            with self.assertRaises(ValueError):
+                deck._check_display({'rotation': bad})
+        daemon = make_daemon()
+        daemon.config['display'] = {'brightness': 80, 'rotation': 270}
+        daemon.device_info = {'rotation': 90}
+        daemon.apply_brightness()
+        self.assertIn('AD_ROTATION 270', sent(daemon))
+        # Older firmware without rotation in get_info does not receive AD_ROTATION.
+        old = make_daemon()
+        old.config['display'] = {'brightness': 80, 'rotation': 270}
+        old.device_info = {}
+        old.apply_brightness()
+        self.assertFalse(any(line.startswith('AD_ROTATION') for line in sent(old)))
+
 
 if __name__ == '__main__':
     unittest.main()

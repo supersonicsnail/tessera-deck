@@ -247,6 +247,7 @@ function displaySettings() {
     {name: 'nightFrom', label: 'From', type: 'time', value: display.night?.from || '22:00'},
     {name: 'nightTo', label: 'To', type: 'time', value: display.night?.to || '07:00'},
     {name: 'nightLevel', label: 'Brightness during quiet hours', options: displayChoices(nightLevelChoices, display.night?.brightness || 10, v => `${v}%`), value: String(display.night?.brightness || 10)},
+    {name: 'rotation', label: 'Screen rotation', options: [['auto', 'Panel default'], ['90', '90° (cable on left)'], ['270', '270° (cable on right)']], value: display.rotation === 90 || display.rotation === 270 ? String(display.rotation) : 'auto', note: 'Matches how the panel sits in its stand. Applies immediately.'},
     {name: 'clock', label: 'Clock format', options: [['auto', hostRules.platform === 'linux' ? 'Same as the system' : 'Same as Windows'], ['24h', '24-hour (14:32)'], ['12h', '12-hour (2:32 PM)']], value: display.clock || 'auto', note: 'For the idle clock and the clock on the rail.'},
     {name: 'enabled', label: 'Show a big clock when the panel has been idle', type: 'checkbox', value: ambient.enabled, note: 'Touch the panel to get your keys back. Needs the firmware that ships with this version.'},
     {name: 'after', label: 'Show it after', options: afterChoices, value: String(ambient.after)},
@@ -257,6 +258,7 @@ function displaySettings() {
     const night = nightFromValues(values.nightOn, values.nightFrom, values.nightTo, values.nightLevel);
     mutate(() => {
       config.display = {brightness: Number(values.brightness), dim_after: Number(values.dimAfter), dim_level: Number(values.dimLevel)};
+      if (values.rotation === '90' || values.rotation === '270') config.display.rotation = Number(values.rotation);
       if (values.clock !== 'auto') config.display.clock = values.clock;
       if (night) config.display.night = night;
       config.ambient = {enabled: values.enabled, after: Number(values.after)};

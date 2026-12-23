@@ -106,10 +106,13 @@ static void flush_place(void)
     nvs_close(handle);
 }
 
+static int s_rotation = CONFIG_TESSERA_DISPLAY_ROTATION == 270 ? 270 : 90;
+
 static void load_brightness(void)
 {
     nvs_handle_t handle;
     uint8_t value = 0;
+    int16_t rot = 0;
     if (nvs_open(SETTINGS_NAMESPACE, NVS_READONLY, &handle) != ESP_OK) return;
     size_t size = sizeof(saved_place);
     if (nvs_get_blob(handle, "place1", &saved_place, &size) == ESP_OK && size == sizeof(saved_place)) {
@@ -117,6 +120,18 @@ static void load_brightness(void)
         deck_model_set_place(&saved_place);
     }
     if (nvs_get_u8(handle, "brightness", &value) == ESP_OK && value >= 1 && value <= 100) s_brightness = value;
+    if (nvs_get_i16(handle, "rotation", &rot) == ESP_OK && (rot == 90 || rot == 270)) s_rotation = rot;
+    nvs_close(handle);
+}
+
+static void save_rotation(int degrees)
+{
+    nvs_handle_t handle;
+    int16_t stored = 0;
+    if (nvs_open(SETTINGS_NAMESPACE, NVS_READWRITE, &handle) != ESP_OK) return;
+    if (nvs_get_i16(handle, "rotation", &stored) != ESP_OK || stored != degrees) {
+        if (nvs_set_i16(handle, "rotation", static_cast<int16_t>(degrees)) == ESP_OK) nvs_commit(handle);
+    }
     nvs_close(handle);
 }
 
@@ -183,7 +198,8 @@ static void presence_return(void)
     deck_model_set_ambient("");
     deck_model_request_screen(DECK_SCREEN_DECK);
     deck_model_set_dimmed(false);
-    bsp_display_brightness_set(s_brightness);
+    (void)bsp_display_set_panel_on(true);
+    bsp_display_brightness_fade(s_brightness, BSP_BRIGHTNESS_FADE_MS);
 }
 
 /* Called once per loop; `woke` when a touch just woke a dimmed panel. */
@@ -210,12 +226,12 @@ static void presence_tick(bool woke)
     case PRESENCE_CLOCK:
         if (away_level() != s_away_lit && !deck_model_dimmed()) {  /* also when the night hours begin or end */
             s_away_lit = away_level();
-            bsp_display_brightness_set(s_away_lit);
+            bsp_display_brightness_fade(s_away_lit, BSP_BRIGHTNESS_AWAY_FADE_MS);
         }
         if (now >= s_presence_dark_at) {
             s_presence = PRESENCE_DARK;
             deck_model_request_screen(DECK_SCREEN_AMBIENT);  /* a touch may have left the clock for the keys */
-            bsp_display_brightness_set(0);
+            bsp_display_brightness_fade(0, BSP_BRIGHTNESS_AWAY_FADE_MS);
             deck_model_set_dimmed(true);  /* the next touch only wakes */
         }
         break;
@@ -225,6 +241,9 @@ static void presence_tick(bool woke)
             s_presence_dark_at = now + PRESENCE_TOUCH_US;
             s_away_lit = -1;  /* the wake lit it at the keys' level: the clock's comes on the next tick */
             deck_model_request_screen(DECK_SCREEN_AMBIENT);
+        } else if (!bsp_display_brightness_fading() && bsp_display_is_panel_on()) {
+            /* Backlight has finished fading to 0: put the JD9365 panel into sleep-in (0x95 power untouched). */
+            (void)bsp_display_set_panel_on(false);
         }
         break;
     }
@@ -723,13 +742,15 @@ static void usb_console_task(void *)
             /* An AD_DISPLAY_DIM that was already in the buffer may have dimmed again after the touch: the panel is lit
              * now, so it is not dimmed, or the next tap would only "wake" it. */
             deck_model_set_dimmed(false);
-            bsp_display_brightness_set(s_brightness);
+            (void)bsp_display_set_panel_on(true);
+            bsp_display_brightness_fade(s_brightness, BSP_BRIGHTNESS_FADE_MS);
             link_printf("{\"type\":\"wake\"}\n");
             host_link_flush_to(HOST_LINK_CONTROL);
             presence_tick(true);
         } else {
             presence_tick(false);
         }
+        bsp_display_brightness_tick(esp_timer_get_time());
         layout_flush_if_due();
         todo_flush_if_due();
         brightness_flush_if_due();
@@ -897,6 +918,7 @@ static void usb_console_task(void *)
                 cJSON_AddNumberToObject(reply,"psramFree",heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
                 /* The screen as the UI sees it (landscape) and the image cache size. */
                 cJSON_AddNumberToObject(reply,"w",BSP_SCREEN_W);cJSON_AddNumberToObject(reply,"h",BSP_SCREEN_H);
+                cJSON_AddNumberToObject(reply,"rotation",s_rotation);
                 cJSON_AddNumberToObject(reply,"imgCache",static_cast<double>(deck_image_cache_limit()));
                 cJSON_AddStringToObject(reply,"reset",reset_reason);cJSON_AddNumberToObject(reply,"ota",1);
                 cJSON_AddNumberToObject(reply,"imgAck",1);  /* "AD_IMG_BEGIN <id> <bytes> <crc> ack", see deck_images.cpp */
@@ -1283,10 +1305,35 @@ static void usb_console_task(void *)
                 brightness_save_soon(level);
                 deck_model_set_brightness(level);
                 deck_model_set_dimmed(false);
-                esp_err_t result = bsp_display_brightness_set(s_brightness);
+                esp_err_t result = bsp_display_brightness_fade(s_brightness, BSP_BRIGHTNESS_FADE_MS);
                 link_printf("AD_BRIGHTNESS %s %d\n", result == ESP_OK ? "OK" : "FAILED", s_brightness);
             } else {
                 link_printf("AD_BRIGHTNESS INVALID\n");
+            }
+            host_link_flush();
+        }
+        if (!overflow && strncmp(line, "AD_ROTATION ", 12) == 0) {
+            int deg = 0;
+            if (!strcmp(line + 12, "90")) deg = 90;
+            else if (!strcmp(line + 12, "270")) deg = 270;
+            if (deg) {
+                esp_err_t result = ESP_OK;
+                if (deg != s_rotation) {
+                    if (bsp_display_lock(500)) {
+                        ui_rotation_changed();
+                        result = bsp_display_set_rotation(deg);
+                        bsp_display_unlock();
+                    } else {
+                        result = ESP_ERR_TIMEOUT;
+                    }
+                    if (result == ESP_OK) {
+                        s_rotation = deg;
+                        save_rotation(deg);
+                    }
+                }
+                link_printf("AD_ROTATION %s %d\n", result == ESP_OK ? "OK" : "FAILED", s_rotation);
+            } else {
+                link_printf("AD_ROTATION INVALID\n");
             }
             host_link_flush();
         }
@@ -1310,7 +1357,8 @@ static void usb_console_task(void *)
             /* The host sends this with every page and every key's feedback. Only a dimmed panel needs the full
              * redraw: on an awake one it drew the whole screen twice more on each page change. */
             const bool was_dimmed = deck_model_dimmed();
-            esp_err_t result = bsp_display_brightness_set(s_brightness);
+            (void)bsp_display_set_panel_on(true);
+            esp_err_t result = bsp_display_brightness_fade(s_brightness, BSP_BRIGHTNESS_FADE_MS);
             deck_model_set_dimmed(false);
             bool queued = false;
             if (result == ESP_OK && was_dimmed && bsp_display_lock(200)) {
@@ -1426,6 +1474,7 @@ extern "C" void app_main(void)
     cfg.lvgl_port_cfg.task_stack = 65536;
     cfg.lvgl_port_cfg.task_stack_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
 
+    bsp_display_set_initial_rotation(s_rotation);
     lv_display_t *display = bsp_display_start_with_config(&cfg);
     /* No screen: a fresh update that has not been confirmed restarts, so the bootloader can roll it back in case the
      * update broke the screen. Otherwise the panel runs headless (the ribbon is out or loose), and the host link

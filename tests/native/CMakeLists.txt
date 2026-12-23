@@ -22,6 +22,9 @@ add_executable(test_ui test_ui.cpp "${ROOT}/main/deck_model.c" "${ROOT}/main/dec
   "${ROOT}/main/ui/fonts/fq_dejavu_bold_34.c" "${ROOT}/main/ui/fonts/fq_dejavu_bold_50.c" "${ROOT}/main/ui/fonts/fq_montserrat_60.c")
 target_include_directories(test_ui PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${ROOT}/main"
   "${ROOT}/managed_components/espressif__cjson/cJSON")
+# Only test_ui.cpp needs bsp/brightness_curve.h; keep tessera_ws10/include off ui.cpp so
+# __has_include("bsp/label_run.h") stays false when turned_draw.c is not linked.
+set_source_files_properties(test_ui.cpp PROPERTIES INCLUDE_DIRECTORIES "${ROOT}/components/tessera_ws10/include")
 target_link_libraries(test_ui PRIVATE lvgl_native)
 target_compile_options(test_ui PRIVATE -UNDEBUG)
 # cJSON gets the firmware's nesting limit, so test_ui checks the depth the panel really accepts.

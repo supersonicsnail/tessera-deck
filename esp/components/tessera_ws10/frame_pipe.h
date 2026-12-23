@@ -35,6 +35,8 @@ typedef struct {
  * with two frame buffers. */
 esp_err_t frame_pipe_start(esp_lcd_panel_handle_t panel, int32_t panel_w, int32_t panel_h, lv_display_rotation_t rotation,
                            uint32_t stripe_lines, uint32_t buffer_caps, lv_display_t **out);
+/* Switches between 90 and 270 degrees live. Call with the LVGL display lock held; marks both frame buffers dirty. */
+void frame_pipe_set_rotation(lv_display_rotation_t rotation);
 frame_pipe_stats_t frame_pipe_stats(void);
 
 /* Speed tests only (FQ_BENCH): LVGL draws as usual but nothing reaches the frame buffers, so a refresh then costs the

@@ -381,19 +381,21 @@ class VirtualPanelWifi(unittest.TestCase):
         time.sleep(7)  # USB only, nothing paired: the keys stay, with NO PC, as before
         self.assertNotIn(away, self.panel.texts())
         keys = self.panel.state()['backlight']
+        power_before = self.panel.state()['panel_power']
         self.pair()  # pairing over USB was the computer speaking; then it goes quiet
         self.panel.wait_for(lambda _: away in self.panel.texts(), 10, 'the away clock')
-        lit = 255 * 15 // 100  # the away clock at 15 %, under the keys' level
+        lit = 4  # gamma 2.2(15 %) == 4, under the keys' level
         self.panel.wait_for(lambda state: state['backlight'] == lit, 5, 'the clock at 15 %')
         self.panel.advance(10 * 60 * 1000 + 500)
-        self.panel.wait_for(lambda state: state['backlight'] == 0, 5, 'the panel going dark')
-        self.panel.tap(640, 400)  # a touch lights the clock again; it does not leave it
-        self.panel.wait_for(lambda state: state['backlight'] == lit, 5, 'the clock lit again')
+        self.panel.wait_for(lambda state: state['backlight'] == 0 and not state['panel_on'], 5, 'dark and panel sleep-in')
+        self.assertEqual(self.panel.state()['panel_power'], power_before)  # 0x95 power register left untouched
+        self.panel.tap(640, 400)  # a touch wakes the panel (sleep-out) and lights the clock again; it does not leave it
+        self.panel.wait_for(lambda state: state['panel_on'] and state['backlight'] == lit, 5, 'the clock lit again')
         self.assertIn(away, self.panel.texts())
         self.panel.advance(31 * 1000)
-        self.panel.wait_for(lambda state: state['backlight'] == 0, 5, 'dark again after 30 s')
-        self.usb.heartbeat()  # the computer is back: the keys, lit
-        self.panel.wait_for(lambda state: state['backlight'] == keys and away not in self.panel.texts(), 5, 'the keys')
+        self.panel.wait_for(lambda state: state['backlight'] == 0 and not state['panel_on'], 5, 'dark again after 30 s')
+        self.usb.heartbeat()  # the computer is back: sleep-out and keys lit
+        self.panel.wait_for(lambda state: state['panel_on'] and state['backlight'] == keys and away not in self.panel.texts(), 5, 'the keys')
 
     def test_the_away_clock_uses_the_night_level_inside_the_night_hours(self):
         self.assertEqual(self.usb.request('AD_TIME 2026-12-11T23:15:00 24h +60', 'AD_TIME '), 'AD_TIME OK')
@@ -401,7 +403,7 @@ class VirtualPanelWifi(unittest.TestCase):
         self.assertEqual(self.usb.request(f'AD_NIGHT {start} {end} 5', 'AD_NIGHT '), 'AD_NIGHT OK')
         self.assertEqual(self.usb.request('AD_NIGHT 25:00 07:00 5', 'AD_NIGHT '), 'AD_NIGHT INVALID')
         self.pair()
-        self.panel.wait_for(lambda state: state['backlight'] == 255 * 5 // 100, 15, 'the away clock at the night level')
+        self.panel.wait_for(lambda state: state['backlight'] == 1, 15, 'the away clock at the night level (gamma 5% == 1)')
 
     def test_the_zone_from_the_computer_puts_the_panel_on_real_utc_and_is_kept(self):
         self.assertEqual(self.usb.request('AD_TIME 2026-12-11T15:00:00 24h +330', 'AD_TIME '), 'AD_TIME OK')

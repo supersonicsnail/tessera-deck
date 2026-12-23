@@ -119,12 +119,15 @@ class VirtualPanel:
 
     @property
     def rotation(self):
-        if not self._rotation:
-            try:
-                self._rotation = self.state()['display']['rotation'] or None
-            except (KeyError, OSError, PanelDied):
-                pass
-        return self._rotation or self._built_rotation()
+        if self._rotation:
+            return self._rotation
+        try:
+            rot = self.state()['display']['rotation']
+            if rot in (90, 270):
+                return rot
+        except (KeyError, OSError, PanelDied):
+            pass
+        return self._built_rotation()
 
     def _built_rotation(self):
         header = ROOT / 'esp' / 'build' / 'idf6' / 'config' / 'sdkconfig.h'

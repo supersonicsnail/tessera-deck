@@ -271,7 +271,7 @@ char *deck_model_todo_save_json(uint32_t *version);
 bool deck_model_todo_restore(const char *json_text);
 typedef struct {
     char id[DECK_ID_MAX + 1]; /* the host's audio target: speaker, mic or app:NAME.exe */
-    char name[16];
+    char name[32];
     uint8_t level;            /* 0..100 */
     bool muted;
     bool mic;
