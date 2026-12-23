@@ -1,5 +1,8 @@
 // Tessera cockpit UI: a rail of four screens (keys, T3 Code, mixer, status) beside the content.
 #include "ui.h"
+#if __has_include("bsp/label_run.h")
+#include "bsp/label_run.h"
+#endif
 /* Big tables that are not on any hot path go to PSRAM (EXT_RAM_BSS_ATTR, zero-initialised only): internal RAM is
  * where the draw stripes and the console task's stack must fit. When it ran out (the page cache added 36 KB here),
  * that stack landed in the slow RTC RAM and the console, so the host link, ran about 25 times slower. */
@@ -1031,6 +1034,10 @@ void update_context() {
  * right. The panel sends {"type":"t3","do":"open|close|answer|reply|stop","id":...}; the host does the rest. */
 deck_t3_lane_t t3_shown[DECK_T3_MAX]{};  /* what each lane drew: a tap opens that thread, not whichever sits there now */
 lv_obj_t *t3_name_label[DECK_T3_MAX]{},*t3_text_label[DECK_T3_MAX]{},*t3_at_label[DECK_T3_MAX]{};int t3_count=-1;
+#if __has_include("bsp/label_run.h")
+/* Layout changes only on the UI thread, between frames. Both draw workers can read it. */
+EXT_RAM_BSS_ATTR bsp_text_row_t t3_layout[DECK_T3_MAX];
+#endif
 struct FastT3Label {
     lv_obj_t *obj=nullptr;
     const lv_font_t *font=nullptr;
@@ -1041,7 +1048,8 @@ struct FastT3Label {
 };
 struct FastT3Lane {FastT3Label item[6]{};};  /* name, line, state word, time, Settle and Snooze icons */
 FastT3Lane t3_fast[DECK_T3_MAX]{};
-void sync_fast_t3_item(FastT3Label& fl,lv_obj_t *obj,lv_text_align_t align) {
+void sync_fast_t3_item(int row,int slot,lv_obj_t *obj,lv_text_align_t align) {
+    auto& fl=t3_fast[row].item[slot];
     fl.obj=obj;fl.align=align;fl.draw=false;fl.hid=false;
     if(!obj)return;
     fl.font=lv_obj_get_style_text_font(obj,LV_PART_MAIN);
@@ -1063,6 +1071,13 @@ void sync_fast_t3_item(FastT3Label& fl,lv_obj_t *obj,lv_text_align_t align) {
             --keep;
         }
         fl.draw=sz.x<=w&&sz.y<=h;
+#if __has_include("bsp/label_run.h")
+        if(fl.draw&&t3_shown[row].state!=DECK_T3_WAITING){
+            lv_draw_label_dsc_t dsc;lv_draw_label_dsc_init(&dsc);
+            dsc.align=fl.align;dsc.color=fl.color;dsc.font=fl.font;dsc.text=fl.fitted;
+            bsp_prepare_label_run(&t3_layout[row].labels[slot],&dsc,w,h);
+        }
+#endif
     }
 }
 void fast_t3_draw(lv_event_t *event) {
@@ -1115,11 +1130,18 @@ bool update_t3(const deck_t3_lane_t *list,int count,const char *problem,bool aut
     if(t3_dirty||count!=t3_count||strcmp(problem,t3_problem_shown)||auth!=t3_auth_shown)return false;
     for(int i=0;i<count;++i)if(strcmp(t3_shown[i].id,list[i].id)||t3_shown[i].state!=list[i].state)return false;
     for(int i=0;i<count;++i){
-        char line[sizeof(list[i].project)+sizeof(list[i].text)+8];t3_lane_line(list[i],line,sizeof(line));
-        set_text(t3_name_label[i],list[i].name);set_text(t3_text_label[i],line);set_text(t3_at_label[i],list[i].at);t3_shown[i]=list[i];
-        sync_fast_t3_item(t3_fast[i].item[0],t3_name_label[i],LV_TEXT_ALIGN_LEFT);
-        sync_fast_t3_item(t3_fast[i].item[1],t3_text_label[i],LV_TEXT_ALIGN_LEFT);
-        sync_fast_t3_item(t3_fast[i].item[3],t3_at_label[i],LV_TEXT_ALIGN_RIGHT);
+        auto& old=t3_shown[i];
+        auto update_line=[i](int slot,lv_obj_t *label,const char *text){
+            set_text(label,text);
+            sync_fast_t3_item(i,slot,label,t3_fast[i].item[slot].align);
+        };
+        if(strcmp(old.name,list[i].name))update_line(0,t3_name_label[i],list[i].name);
+        if(strcmp(old.project,list[i].project)||strcmp(old.text,list[i].text)){
+            char line[sizeof(list[i].project)+sizeof(list[i].text)+8];t3_lane_line(list[i],line,sizeof(line));
+            update_line(1,t3_text_label[i],line);
+        }
+        if(strcmp(old.at,list[i].at))update_line(3,t3_at_label[i],list[i].at);
+        old=list[i];
     }
     return true;
 }
@@ -1182,6 +1204,56 @@ void t3_lane_pressed(lv_event_t *event) {
     t3_close_snooze();
     open_t3(t3_shown[index]);
 }
+#if __has_include("bsp/label_run.h")
+/* Tiles can span several rows. Only replace the widget walk if every visible row can
+ * be drawn directly, leaving the widgets in place for input and non-standard states. */
+bool t3_area_skipped=false;
+void t3_draw_list(lv_event_t *event) {
+    const auto code=lv_event_get_code(event);
+    if(code==LV_EVENT_DRAW_POST_END){
+        if(t3_area_skipped){t3_area->hidden=0;t3_area_skipped=false;}
+        return;
+    }
+    if(t3_count<=0)return;
+    if(code==LV_EVENT_COVER_CHECK){
+        if(lv_event_get_cover_area(event)->y1>=t3_area->coords.y1)
+            static_cast<lv_cover_check_info_t*>(lv_event_get_param(event))->res=LV_COVER_RES_COVER;
+        return;
+    }
+    auto *layer=lv_event_get_layer(event);
+    const lv_area_t clip=layer->_clip_area;
+    const int top=t3_area->coords.y1;
+    if(clip.y1<top)return;
+    const int pitch=LaneH+sc(10);
+    const int first=(clip.y1-top)/pitch,last=LV_MIN(t3_count-1,(clip.y2-top)/pitch);
+    bool ready=first<=last&&!t3_area->hidden&&!t3_snooze_card;
+    for(int i=first;ready&&i<=last;++i){
+        auto *button=t3_rows[i];
+        auto& row=t3_layout[i];
+        ready=t3_shown[i].state!=DECK_T3_WAITING&&!button->hidden&&
+              lv_obj_get_state(button)==LV_STATE_DEFAULT&&lv_obj_get_style_opa(button,LV_PART_MAIN)==LV_OPA_COVER;
+        for(int j=0;ready&&j<6;++j)ready=t3_fast[i].item[j].draw&&row.labels[j].count>=0;
+        /* Layout is stable for the whole refresh, including all tiles of this row. */
+        if(ready&&!lv_area_is_equal(&row.card,&button->coords)){
+            row.card=button->coords;
+            row.dot=lv_obj_get_child(button,0)->coords;
+            for(int j=0;j<6;++j)row.labels[j].box=t3_fast[i].item[j].obj->coords;
+        }
+    }
+    if(ready){
+        for(int i=first;i<=last;++i){
+            layer->_clip_area.y1=LV_MAX(clip.y1,top+i*pitch);
+            layer->_clip_area.y2=i==last?clip.y2:top+(i+1)*pitch-1;
+            if(!bsp_draw_text_row(layer,&t3_layout[i],lv_color_hex(Bg))){ready=false;break;}
+        }
+        layer->_clip_area=clip;
+        if(ready){t3_area->hidden=1;t3_area_skipped=true;return;}
+    }
+    /* We claimed coverage, so supply the normal background before LVGL visits the children. */
+    lv_draw_fill_dsc_t fill;lv_draw_fill_dsc_init(&fill);fill.color=lv_color_hex(Bg);
+    lv_draw_fill(layer,&fill,&clip);
+}
+#endif
 void build_t3() {
     const uint32_t version=deck_model_t3_version();  /* before the copy, as in build_keys */
     deck_t3_lane_t list[DECK_T3_MAX];const int count=deck_model_t3(list,DECK_T3_MAX);
@@ -1215,12 +1287,18 @@ void build_t3() {
             lv_obj_t *icons[2];
             for(int a=0;a<2;++a)icons[a]=glyph(button,a==0?"lc:e06c":"lc:e087",t3_action_x(a)+ActW/2,LaneH/2,sc(30),Soft);
             for(auto *child:{t3_name_label[i],t3_text_label[i],word,t3_at_label[i]})lv_obj_set_clickable(child,false);
-            sync_fast_t3_item(t3_fast[i].item[4],icons[0],LV_TEXT_ALIGN_CENTER);
-            sync_fast_t3_item(t3_fast[i].item[5],icons[1],LV_TEXT_ALIGN_CENTER);
-            sync_fast_t3_item(t3_fast[i].item[0],t3_name_label[i],LV_TEXT_ALIGN_LEFT);
-            sync_fast_t3_item(t3_fast[i].item[1],t3_text_label[i],LV_TEXT_ALIGN_LEFT);
-            sync_fast_t3_item(t3_fast[i].item[2],word,LV_TEXT_ALIGN_RIGHT);
-            sync_fast_t3_item(t3_fast[i].item[3],t3_at_label[i],LV_TEXT_ALIGN_RIGHT);
+#if __has_include("bsp/label_run.h")
+            auto& row=t3_layout[i];
+            row.card={};
+            row.card_color=lv_color_hex(Card);row.dot_color=lv_color_hex(color);
+            row.radius=sc(18);row.dot_radius=sc(7);
+#endif
+            sync_fast_t3_item(i,4,icons[0],LV_TEXT_ALIGN_CENTER);
+            sync_fast_t3_item(i,5,icons[1],LV_TEXT_ALIGN_CENTER);
+            sync_fast_t3_item(i,0,t3_name_label[i],LV_TEXT_ALIGN_LEFT);
+            sync_fast_t3_item(i,1,t3_text_label[i],LV_TEXT_ALIGN_LEFT);
+            sync_fast_t3_item(i,2,word,LV_TEXT_ALIGN_RIGHT);
+            sync_fast_t3_item(i,3,t3_at_label[i],LV_TEXT_ALIGN_RIGHT);
             lv_obj_add_event_cb(button,fast_t3_draw,LV_EVENT_DRAW_MAIN,&t3_fast[i]);
             lv_obj_add_event_cb(button,fast_t3_draw,LV_EVENT_DRAW_POST_END,&t3_fast[i]);
         }
@@ -2657,6 +2735,10 @@ extern "C" void ui_init(void) {
     t3_list=clear_box(views[ViewT3],0,0,W-Rail,H);
     head(t3_list,"T3 Code",&t3_summary);
     t3_area=clear_box(t3_list,Pad,Top+HeadH,ContentW,H-Top-HeadH);
+#if __has_include("bsp/label_run.h")
+    for(auto code:{LV_EVENT_COVER_CHECK,LV_EVENT_DRAW_MAIN,LV_EVENT_DRAW_POST_END})
+        lv_obj_add_event_cb(t3_list,t3_draw_list,code,nullptr);
+#endif
     t3_detail=clear_box(views[ViewT3],0,0,W-Rail,H);lv_obj_set_hidden(t3_detail,true);
     {
         const int bh=sc(38),by=Top+(HeadH-bh)/2-sc(2),ChipW=sc(330),title_y=by+bh/2-lv_font_get_line_height(fit(&fq_font_dejavu_bold_28))/2;
