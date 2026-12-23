@@ -3,21 +3,24 @@
  * scans with nothing else to draw, and opening it copies that picture onto the glass (bsp_display_show_picture, as the
  * keys do). The widgets are then drawn over it, a strip a scan: a picture that missed a change is right again within a
  * few frames. Without a fresh picture the screen is drawn as usual. */
-constexpr int DrawerPicture=ViewCount,PictureCount=ViewCount+1,PictureBand=40,HealStrips=8;
-constexpr uint32_t PictureQuietMs=300;
+/* The T3 screen has two: the list of threads under its own number, and the opened thread. */
+constexpr int DrawerPicture=ViewCount,ThreadPicture=ViewCount+1,PictureCount=ViewCount+2,PictureBand=40,HealStrips=8;
+constexpr uint32_t PictureQuietMs=150;
 constexpr size_t PictureSpare=6u*1024*1024;  /* PSRAM left for key images and long messages */
 struct ViewPicture {lv_draw_buf_t *picture=nullptr;uint32_t sig=0,changed=0;bool stale=true;};
 ViewPicture view_pictures[PictureCount];
 struct {int target=-1,y=0;uint32_t changed=0;lv_draw_buf_t *band=nullptr;} picture_job;
 struct {int target=-1,strip=0,wait=0;bool drawing=false;} heal;
 bool pictures_unsupported=false,picture_no_room=false;
+extern "C" __attribute__((weak)) uint32_t bsp_display_scan_age_us(void) {return 0;}
 uint32_t idle_at=0;bool idle_seen=false;
-int picture_rotation=-1;
+struct {lv_obj_t *obj=nullptr;int strip=0;} strips;
+constexpr int SweepStrips=4;
 
 bool idle_running() {return idle_seen&&millis()-idle_at<250;}
 /* The PC screen draws in time as it is, and its numbers change every second. */
-lv_obj_t *pictured(int i) {return i==DrawerPicture?drawer:i==ViewT3||i==ViewMixer||i==ViewTodo||i==ViewDiscord?views[i]:nullptr;}
-int picture_shown() {return drawer_open()?DrawerPicture:view;}  /* the one on the glass, or behind the clock */
+lv_obj_t *pictured(int i) {return i==DrawerPicture?drawer:i==ThreadPicture?views[ViewT3]:i==ViewT3||i==ViewMixer||i==ViewTodo||i==ViewDiscord?views[i]:nullptr;}
+int picture_shown() {return drawer_open()?DrawerPicture:view==ViewT3&&t3_open_id[0]?ThreadPicture:view;}  /* the one on the glass, or behind the clock */
 void picture_job_end() {
     if(picture_job.band)lv_draw_buf_destroy(picture_job.band);
     picture_job.band=nullptr;picture_job.target=-1;
@@ -34,11 +37,13 @@ uint32_t picture_sig(int i) {
     auto words=[&](const char *c){for(;*c;++c)add(static_cast<uint8_t>(*c));};
     add(link_subject?lv_subject_get_int(link_subject):0);
     switch(i){
-    case ViewT3:
-        add(deck_model_t3_version());add(deck_model_t3_detail_version());add(t3_history);add(t3_dirty);words(t3_open_id);
-        add(t3_text_hash);add(t3_job.on);add(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(t3_picture)));
-        if(t3_open_id[0]){uint32_t text=0;deck_model_t3_text(nullptr,nullptr,0,&text);add(text);add(lv_obj_get_scroll_y(t3_scroll));}
+    case ViewT3:add(deck_model_t3_version());add(t3_history);add(t3_dirty);break;
+    case ThreadPicture: {
+        uint32_t text=0;deck_model_t3_text(nullptr,nullptr,0,&text);
+        words(t3_open_id);add(text);add(deck_model_t3_detail_version());add(t3_text_hash);add(t3_job.on);
+        add(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(t3_picture)));add(lv_obj_get_scroll_y(t3_scroll));
         break;
+    }
     case ViewMixer:add(deck_model_faders_version());break;
     case ViewTodo:add(deck_model_todo_version());add(todo_page);add(time_service_today());add(todo_settling);break;
     case ViewDiscord:add(deck_model_discord_version());break;
@@ -55,10 +60,8 @@ uint32_t picture_sig(int i) {
 /* The widgets of a screen that is not showing, brought up to date as opening it would. */
 void sync_hidden(int i) {
     switch(i){
-    case ViewT3:
-        if(t3_open_id[0]){sync_t3_open();t3_receive_picture();}
-        else if(t3_dirty||t3_version!=deck_model_t3_version())build_t3();
-        break;
+    case ViewT3:if(t3_dirty||t3_version!=deck_model_t3_version())build_t3();break;
+    case ThreadPicture:sync_t3_open();t3_receive_picture();break;
     case ViewMixer:if(faders_version!=deck_model_faders_version())sync_faders();break;
     case ViewTodo:todo_settling=false;sync_todo();break;
     case ViewDiscord:if(!voice_synced||discord_version!=deck_model_discord_version())sync_discord();break;
@@ -96,10 +99,11 @@ void picture_step() {
         if(pictures_unsupported)return;
         for(int i=0;i<PictureCount;++i){
             auto &kept=view_pictures[i];lv_obj_t *obj=pictured(i);
-            if(!obj)continue;
+            /* The list cannot be drawn while a thread is open over it (its picture stays good), nor a thread that is not. */
+            if(!obj||(i==ViewT3&&t3_open_id[0])||(i==ThreadPicture&&!t3_open_id[0]))continue;
             const uint32_t sig=picture_sig(i);
             if(sig!=kept.sig){kept.sig=sig;kept.stale=true;kept.changed=now;}
-            if(!kept.stale||now-kept.changed<PictureQuietMs||(i==ViewT3&&t3_job.on))continue;
+            if(!kept.stale||now-kept.changed<PictureQuietMs||(i==ThreadPicture&&t3_job.on))continue;
             const int32_t w=lv_obj_get_width(obj),h=lv_obj_get_height(obj);
             if(!kept.picture){
                 if(picture_no_room&&now%5000>20)continue;
@@ -118,7 +122,9 @@ void picture_step() {
         }
         return;
     }
-    const int i=picture_job.target;auto &kept=view_pictures[i];lv_obj_t *obj=pictured(i);
+    const int i=picture_job.target;
+    if((i==ViewT3||i==ThreadPicture)&&(i==ThreadPicture)!=(t3_open_id[0]!=0)){picture_job_end();return;}
+    auto &kept=view_pictures[i];lv_obj_t *obj=pictured(i);
     if(kept.changed!=picture_job.changed||kept.sig!=picture_sig(i)){picture_job_end();return;}  /* it changed: again, later */
     const int32_t h=lv_obj_get_height(obj),rows=LV_MIN(PictureBand,h-picture_job.y);
     lv_area_t area;lv_obj_get_coords(obj,&area);area.y1+=picture_job.y;area.y2=area.y1+rows-1;
@@ -138,28 +144,47 @@ void picture_invalidated(lv_event_t *event) {
 /* Around hiding one screen and showing another: that marks areas for redraw, which is no change to either. */
 struct {bool stale;uint32_t changed;} held[PictureCount];
 void pictures_hold() {for(int i=0;i<PictureCount;++i)held[i]={view_pictures[i].stale,view_pictures[i].changed};}
+bool picture_ready(int i) {
+    const auto &kept=view_pictures[i];
+    return pictured(i)&&kept.picture&&!kept.stale&&picture_job.target!=i&&kept.sig==picture_sig(i);
+}
+bool view_needs_strips() {const int i=picture_shown();return pictured(i)&&!picture_ready(i);}
 void pictures_open() {
     for(int i=0;i<PictureCount;++i){view_pictures[i].stale=held[i].stale;view_pictures[i].changed=held[i].changed;}
-    heal.target=-1;
+    heal.target=-1;strips.obj=nullptr;
     const int i=picture_shown();auto &kept=view_pictures[i];lv_obj_t *obj=pictured(i);
-    if(!obj||!kept.picture||kept.stale||kept.sig!=picture_sig(i))return;
+    if(!picture_ready(i))return;
     lv_area_t area;lv_obj_get_coords(obj,&area);
     if(bsp_display_show_picture(obj,&area,lv_color_hex(Bg),kept.picture,area.x1)){heal.target=i;heal.strip=0;heal.wait=4;}
+}
+/* `obj`, on the glass and changed all over with nothing marked, drawn a strip a scan from the top: whole, it could take
+ * longer than a scan. Anything not showing is only marked, as LVGL would. */
+void draw_in_strips(lv_obj_t *obj) {
+    if(idle_running()&&lv_screen_active()==screen&&lv_obj_is_visible(obj)){strips.obj=obj;strips.strip=0;}
+    else lv_obj_invalidate(obj);
+}
+/* `part` 0.. of `parts` of the object, top to bottom. */
+void invalidate_strip(lv_obj_t *obj,int part,int parts) {
+    lv_area_t area;lv_obj_get_coords(obj,&area);
+    const int32_t top=area.y1,h=lv_area_get_height(&area);
+    area.y1=top+h*part/parts;area.y2=top+h*(part+1)/parts-1;
+    lv_obj_invalidate_area(obj,&area);
 }
 /* Each end of scan, after the touch is read and before the frame is drawn. With nothing to draw the scan is free. */
 void idle_work(lv_event_t *) {
     const uint32_t start=millis();
     idle_at=start;idle_seen=true;
     lv_display_t *display=lv_obj_get_display(screen);
-    if(const int rotation=lv_display_get_rotation(display);rotation!=picture_rotation){
-        /* Pictures are kept in the panel's own order: turned the other way they are all made again. */
-        if(picture_rotation>=0){
-            drop_view_pictures();
-            for(auto &side:ahead){drop_picture(side.picture);side.version=UINT32_MAX;}
-            shown_changed_now();
-            if(t3_open_id[0]){t3_drop_picture();t3_text_seen=0;}
+    /* The UI's own work ran into this scan: a frame begun now would end past it, and so would each one after. What can
+     * wait does, one scan. */
+    if(bsp_display_scan_age_us()>2500)return;
+    if(strips.obj){
+        if(!lv_obj_is_visible(strips.obj)||lv_screen_active()!=screen)strips.obj=nullptr;
+        else {
+            invalidate_strip(strips.obj,strips.strip,SweepStrips);
+            if(++strips.strip==SweepStrips)strips.obj=nullptr;
+            return;
         }
-        picture_rotation=rotation;
     }
     if(todo_changed&&!todo_filled_now)todo_draw_changed(TodoRows/2);
     todo_filled_now=false;
@@ -168,10 +193,7 @@ void idle_work(lv_event_t *) {
     if(heal.target>=0){
         if(heal.target!=picture_shown()||lv_screen_active()!=screen){heal.target=-1;return;}
         if(heal.wait-->0)return;  /* the glass's other buffer takes the picture first (frame_pipe's sync_ahead) */
-        lv_area_t area;lv_obj_get_coords(pictured(heal.target),&area);
-        const int32_t top=area.y1,h=lv_area_get_height(&area);
-        area.y1=top+h*heal.strip/HealStrips;area.y2=top+h*(heal.strip+1)/HealStrips-1;
-        heal.drawing=true;lv_obj_invalidate_area(pictured(heal.target),&area);heal.drawing=false;
+        heal.drawing=true;invalidate_strip(pictured(heal.target),heal.strip,HealStrips);heal.drawing=false;
         if(++heal.strip==HealStrips)heal.target=-1;
         return;
     }

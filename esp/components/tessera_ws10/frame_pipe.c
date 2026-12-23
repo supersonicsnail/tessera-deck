@@ -70,6 +70,7 @@ static const char *TAG = "frame";
 /* Tile columns when the UI gives no cuts: this wide (landscape). */
 #define TILE_DEFAULT_W  160
 #define TILE_CUTS_MAX   24
+#define RECOVER_WORK_US 15000
 /* Rows of the background tile the glide fills its gaps from (the box height wide). */
 #define GLIDE_TILE_ROWS 64
 /* DMA2D bursts for the glide's copies: 128 bytes copy a swipe's 1.6 MB in 11.5 ms, 64 bytes in 17 (FQ_COPY). */
@@ -141,6 +142,7 @@ typedef struct {
     /* The glide (frame_pipe_set_glide): an area of the screen put together by the PPA from turned pictures. */
     frame_pipe_glide_t glide;
     bool glide_on;
+    uint32_t last_work_us;           /* the last frame's drawing, without its wait for the swap */
     bool glide_due;                  /* this frame puts the glide's box together */
     lv_area_t glide_panel;           /* the box, turned to the panel */
     uint16_t *glide_tile;            /* GLIDE_TILE_ROWS x fb_w pixels of the background, PSRAM */
@@ -755,6 +757,7 @@ static void end_frame(pipe_t *pipe)
     frame_pipe_trace_t *entry = &s_trace[slot];
     entry->start_us = pipe->frame_start_us;
     entry->took_us = (uint32_t)esp_timer_get_time() - pipe->frame_start_us;
+    pipe->last_work_us = entry->took_us - LV_MIN(entry->took_us, pipe->frame_wait_us);
     entry->paced_scan = pipe->frame_scan;
     entry->shown_scan = 0;
     entry->px = (uint32_t)(pipe->stats.flushed_px - pipe->frame_px0);
@@ -1211,8 +1214,10 @@ static void pace(lv_timer_t *timer)
     /* A glide frame is only copies into the back buffer, so it cannot start before that buffer leaves the glass. Begun
      * while the last frame still waits for its swap, it would wait for it and end past the next end of scan, and so
      * would every frame after it (each begun as the one before ends). So it waits here for the swap and begins at the
-     * start of a scan, with the whole scan ahead of it. Frames LVGL draws start at once: they draw while they wait. */
-    if (new_scan && pipe->swap_pending && pipe->glide_on) {
+     * start of a scan, with the whole scan ahead of it. Frames LVGL draws may start at once and draw while they wait, but
+     * one slow frame then made every one after it late too (a whole scroll, 20 frames and more). So after a frame whose own
+     * work fits a scan, the next also waits: one frame is late, not all. */
+    if (new_scan && pipe->swap_pending && (pipe->glide_on || pipe->last_work_us < RECOVER_WORK_US)) {
         return;
     }
     if (new_scan && scans - pipe->paced_scan > 1 && pipe->paced_scan) {
@@ -1422,6 +1427,11 @@ frame_pipe_stats_t frame_pipe_stats(void)
 void frame_pipe_set_dry_run(bool on)
 {
     s_pipe.dry_run = on;
+}
+
+uint32_t frame_pipe_scan_age_us(void)
+{
+    return (uint32_t)esp_timer_get_time() - s_pipe.scan_at_us;
 }
 
 void frame_pipe_set_rotation(lv_display_rotation_t rotation)

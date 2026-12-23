@@ -108,6 +108,7 @@ void bsp_display_picture_forget(const lv_draw_buf_t *picture);
 /* True when no screen answered at start and the UI draws into a buffer nothing shows (bsp_display_start). */
 bool bsp_display_headless(void);
 float bsp_display_refresh_hz(void);         /* the panel's scan rate from its timing (0 before the display starts) */
+uint32_t bsp_display_scan_age_us(void);  /* since the panel's last end of scan */
 /* Times the PPA, DMA and CPU copies a frame needs, on the board only, and writes one JSON object to `json`.
  * Call it with the display lock held: it uses the PPA and the memory bus, and LVGL must not draw meanwhile. */
 esp_err_t bsp_display_bench_memory(char *json, size_t size);

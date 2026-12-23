@@ -114,6 +114,15 @@ int unread_t3=0;
 deck_place_t resume{};
 void cancel_resume(){resume.thread[0]=0;resume.scroll=0;}
 bool drawer_open(){return drawer&&!lv_obj_is_hidden(drawer);}
+/* view_pictures.inc */
+bool idle_running();
+void drop_view_pictures();
+void pictures_hold();
+void pictures_open();
+bool picture_ready(int i);
+void draw_in_strips(lv_obj_t *obj);
+bool view_needs_strips();
+void update_tile_cuts();
 /* Model state that several widgets show. update() sets these on the LVGL task and bound widgets follow; a widget's
  * bindings go away with it when it is deleted. */
 lv_subject_t *link_subject=nullptr;        /* 1 while the PC answers pings, else 0; -1 until update_link has looked */
@@ -1350,6 +1359,7 @@ void build_t3() {
     deck_t3_lane_t list[DECK_T3_MAX];const int count=deck_model_t3(list,DECK_T3_MAX);
     char problem[sizeof(t3_problem_shown)];bool auth=false;deck_model_t3_problem(problem,sizeof(problem),&auth);
     int waiting=0;for(int i=0;i<count;++i)waiting+=list[i].state==DECK_T3_WAITING;
+    bool rebuilt=false;
     if(!update_t3(list,count,problem,auth)){
         lv_display_t *display=lv_obj_get_display(t3_area);lv_display_enable_invalidation(display,false);  /* marked once, as a page of keys */
         t3_snooze_card=nullptr;t3_snooze_lane=-1;memset(t3_rows,0,sizeof(t3_rows));  /* lv_obj_clean deletes them */
@@ -1402,13 +1412,17 @@ void build_t3() {
             auto *empty=label(t3_area,title,0,sc(210),ContentW,fit(&fq_font_dejavu_bold_24),problem[0]?Amber:Muted);lv_obj_set_style_text_align(empty,LV_TEXT_ALIGN_CENTER,0);
             auto *more=label(t3_area,hint,0,sc(252),ContentW,fit(&fq_font_dejavu_20),Dim);lv_obj_set_style_text_align(more,LV_TEXT_ALIGN_CENTER,0);
         }
-        lv_display_enable_invalidation(display,true);lv_obj_invalidate(t3_area);
+        rebuilt=true;  /* marked below, with the summary */
     }
     char summary[48];
     if(problem[0])snprintf(summary,sizeof(summary),"%s",auth?"Sign-in needed":"T3 Code not answering");
     else if(waiting>1)snprintf(summary,sizeof(summary),"%d need you",waiting);
     else snprintf(summary,sizeof(summary),"%s",waiting?"One needs you":count?"Nobody is waiting":"");
     set_text(t3_summary,summary);set_color(t3_summary,LV_STYLE_TEXT_COLOR,waiting||problem[0]?Amber:Muted);
+    if(rebuilt){
+        lv_obj_update_layout(t3_list);
+        lv_display_enable_invalidation(lv_obj_get_display(t3_area),true);draw_in_strips(t3_list);
+    }
     t3_version=t3_dot=version;t3_dirty=false;update_rail_dot();
 }
 
@@ -1471,8 +1485,6 @@ size_t t3_plain(const char *in,char *out,size_t size) {
     while(n&&(out[n-1]=='\n'||out[n-1]==' '))--n;
     out[n]='\0';return n;
 }
-bool idle_running();
-void drop_view_pictures();
 void t3_draw_text(const char *text);
 /* A picture as wide as the message, kept turned (bsp_display_picture_begin) so scrolling it is a memcpy per column. */
 bool t3_job_picture(int height,int band) {
@@ -1721,9 +1733,18 @@ void close_t3() {
     cancel_resume();
     if(!t3_open_id[0])return;
     t3_line("close","");
-    t3_open_id[0]='\0';deck_model_t3_detail_clear();t3_drop_picture();
-    lv_obj_set_hidden(t3_detail,true);lv_obj_set_hidden(t3_list,false);
+    t3_open_id[0]='\0';deck_model_t3_detail_clear();
+    lv_display_t *display=lv_obj_get_display(t3_area);
     if(t3_version!=deck_model_t3_version())build_t3();  /* lanes that changed while the thread was open */
+    const bool ready=picture_ready(ViewT3);
+    pictures_hold();
+    if(!ready)lv_display_enable_invalidation(display,false);
+    t3_drop_picture();
+    lv_obj_set_hidden(t3_detail,true);lv_obj_set_hidden(t3_list,false);
+    lv_obj_update_layout(t3_list);
+    if(!ready)lv_display_enable_invalidation(display,true);
+    update_tile_cuts();
+    if(ready)pictures_open();else draw_in_strips(views[ViewT3]);
 }
 /* A new question, state or message for the opened thread. */
 void sync_t3_open() {
@@ -1850,13 +1871,27 @@ void sync_faders() {
     bool same=count==fader_count&&mixer_area&&lv_obj_get_child_count(mixer_area)>0;
     for(int i=0;same&&i<count;++i)same=!strcmp(latest[i].id,faders[i].id)&&!strcmp(latest[i].name,faders[i].name)&&latest[i].mic==faders[i].mic;
     const uint32_t now=millis();
-    if(!same){memcpy(faders,latest,sizeof(faders));fader_count=count;build_faders();}
+    lv_display_t *display=lv_obj_get_display(mixer_area);
+    if(!same){
+        memcpy(faders,latest,sizeof(faders));fader_count=count;
+        lv_display_enable_invalidation(display,false);
+        build_faders();lv_obj_update_layout(mixer_area);
+        lv_display_enable_invalidation(display,true);draw_in_strips(mixer_area);
+    }
     bool held=false;
     if(same)for(int i=0;i<count;++i){
         if(fader_hold[i]&&static_cast<int32_t>(now-fader_hold[i])<0){held=true;continue;}
         fader_hold[i]=0;
         if(latest[i].level==faders[i].level&&latest[i].muted==faders[i].muted&&latest[i].color==faders[i].color)continue;
-        faders[i]=latest[i];draw_fader(i);
+        /* Marked as two areas each, not part by part: seven faders moving at once came to more areas than LVGL keeps, and
+         * it then drew the entire screen. */
+        const bool look=latest[i].muted!=faders[i].muted||latest[i].color!=faders[i].color;
+        faders[i]=latest[i];
+        lv_display_enable_invalidation(display,false);
+        draw_fader(i);lv_obj_update_layout(mixer_area);
+        lv_display_enable_invalidation(display,true);
+        if(look)lv_obj_invalidate(lv_obj_get_parent(fader_zone[i]));
+        else{lv_obj_invalidate(fader_zone[i]);lv_obj_invalidate(fader_value[i]);}
     }
     faders_version=held?0:deck_model_faders_version();  /* 0: look again next tick, until the finger is gone */
 }
@@ -2306,8 +2341,6 @@ void refresh_rail() {
     update_rail_dot();
 }
 void update_tile_cuts();
-void pictures_hold();
-void pictures_open();
 void set_view(int next) {
     if(next<0||next>=ViewCount)return;
     confirm_stop();  /* a hold on a confirm key does not outlive the screen it was made on */
@@ -2316,6 +2349,10 @@ void set_view(int next) {
     const int before=view;view=next;
     /* Hiding or showing the keys marks their area for redraw, which is not a change to the keys: their picture stays. */
     const bool fresh=shown_picture&&!shown_stale;
+    /* Opened before its picture is made (just left, or just changed), a full screen is drawn in strips instead. */
+    const bool in_strips=before!=view&&!drawer_open()&&idle_running()&&lv_screen_active()==screen&&view_needs_strips();
+    lv_display_t *display=lv_obj_get_display(screen);
+    if(in_strips)lv_display_enable_invalidation(display,false);
     for(int i=0;i<ViewCount;++i)lv_obj_set_hidden(views[i],i!=view||drawer_open());
     shown_stale=!fresh;
     /* The keys come back as the picture of the shown page (kept for swipes) when nothing on it changed since: one DMA2D
@@ -2324,10 +2361,12 @@ void set_view(int next) {
         lv_area_t box;lv_obj_get_coords(keys_area,&box);bsp_display_show_picture(K->area,&box,lv_color_hex(Bg),shown_picture,box.x1);}
     if(view==ViewT3&&!t3_open_id[0]&&(t3_dirty||t3_version!=deck_model_t3_version()))build_t3();
     if(view==ViewTodo&&before!=ViewTodo){todo_settling=false;sync_todo();}
+    if(in_strips){lv_obj_update_layout(views[view]);lv_display_enable_invalidation(display,true);}
     refresh_rail();
     lv_obj_update_layout(views[view]);
     update_tile_cuts();
     if(before!=view)pictures_open();
+    if(in_strips)draw_in_strips(views[view]);
 }
 /* A short light on a rail button that ran something, so the tap is seen. */
 void flash_rail(int index) {
@@ -2754,7 +2793,18 @@ void show_ambient(bool on) {
     confirm_stop();wait_release_all();  /* a touch that is down now, on the clock or on a key, presses nothing on the next screen */
     deck_model_set_screen(on?DECK_SCREEN_AMBIENT:DECK_SCREEN_DECK);
     if(on){ambient_time[0]='\0';ambient_seen=0;}
-    if(!boot)lv_screen_load(on?ambient:screen);  /* the boot screen loads the one asked for when it ends */
+    if(boot)return;  /* the boot screen loads the one asked for when it ends */
+    /* Back on the deck, its screen comes from its picture as when the rail opens it. */
+    const bool fresh=shown_picture&&!shown_stale;
+    pictures_hold();
+    lv_screen_load(on?ambient:screen);
+    if(on)return;
+    shown_stale=!fresh;
+    update_tile_cuts();pictures_open();
+    if(view==ViewKeys&&fresh&&!drawer_open()&&!drag.on){
+        lv_area_t area;lv_obj_get_coords(keys_area,&area);
+        bsp_display_show_picture(K->area,&area,lv_color_hex(Bg),shown_picture,area.x1);
+    }
 }
 void ambient_touched(lv_event_t *) {
     if(deck_model_screen()!=DECK_SCREEN_AMBIENT)return;
@@ -3213,6 +3263,7 @@ extern "C" void ui_boot_start(void) {
 /* Shows one of the four screens (keys, T3 Code, mixer, status); used by the tests. */
 extern "C" void ui_show_view(int index) {if(screen)set_view(index);}
 extern "C" void ui_rotation_changed(void) {
+    drop_view_pictures();
     drop_picture(shown_picture);shown_stale=true;
     for(auto &side:ahead)drop_picture(side.picture);
     t3_drop_picture();
