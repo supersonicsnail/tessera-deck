@@ -33,11 +33,14 @@ On 12 December 2026 the Waveshare ESP32-P4-WIFI6-DB and 10.1" display showed the
 rotation and colours. Backlight control and touch on all 28 keys worked. Flashing over the USB-C UART
 port worked without pressing BOOT.
 
-In the board benchmarks, all 286 swipe and drag frames met the 60 Hz deadline (about 9.4 ms per frame).
-Screen switches and full redraws of Keys, Mixer, PC and Clock fit within 16.7 ms. Drawing a tap took
-about 1 ms. That measures drawing time only. Before the single-pass per-tile redraw optimization,
-a full redraw of six long T3 rows took a 32 ms frame; the optimized path is merged and tested in
-native/virtual-panel builds, while live board re-measurement is still pending.
+On 23 December 2026 a scripted run with test content had no late frame in seven runs, each after a restart: 5,785 frames,
+each on the glass at the first refresh after it was due. It covers page flicks and drags, taps, opening every screen,
+the T3 list and an open thread (scrolling, a long message arriving, also while scrolling), to-do pages and ticks, fader
+drags, changing PC readings, Discord voice activity, notices, quick settings and the clock. A finger was played back by
+the firmware. Wi-Fi was connected, and in three of the runs a server made 4,646 connections to the panel and sent
+broadcasts meanwhile. It does not cover key images that animate, the 6 x 3 and 8 x 4 grids or content larger than the
+test's. Before this work, opening a full To-do, Mixer, Discord or T3 screen skipped a frame, and
+a long T3 message stopped a scroll for about a third of a second.
 
 5 GHz Wi-Fi through the ESP32-C5 was verified on the real Waveshare board (−35 dBm signal,
 620/620 frames at 60 fps under traffic).
@@ -51,7 +54,6 @@ and the T3 bridge.
 
 | What | What is unknown |
 |---|---|
-| T3 6-row live board timing | Live board frame timing after the single-pass per-tile redraw optimization |
 | Installation, Wi-Fi OTA and recovery | End-to-end firmware installation and real-radio Wi-Fi OTA from the editor, and recovery after an interruption (no fork release published yet) |
 | Wi-Fi hardware | 24-hour SDIO soak, SDIO 40 MHz, C5 watchdog reset path on the board, and real Windows firewall (`--wifi-firewall`) / mDNS (`tessera.local`) |
 | Windows quick-settings audio switching | Real Windows default output/input device switching from the quick-settings shade |

@@ -34,7 +34,9 @@ the first time. A second paired device, the Zima server, runs the T3 bridge so t
   priority, so network work never waits behind a frame, and a long upload can't stall the UI task. The board's speed
   test (FQ_BENCH) checks this.
 
-- Memory (internal RAM is the scarce kind; about 44 KB were free on the board before Wi-Fi started):
+- Memory (internal RAM is the scarce kind; with three pages of keys about 62 KB of it is free for DMA before Wi-Fi
+  starts and 40 KB after, measured 23 December 2026). Nothing small lands there by itself (`heap_caps_malloc_extmem_enable(0)`:
+  the keys' own few-byte allocations took 20 KB, and the driver ran out of packet buffers):
   - A received packet is copied out of its SDIO buffer at once (`LWIP_L2_TO_L3_COPY`), so unread data waits in PSRAM.
   - The TCP receive window is 17,280 bytes: one whole 16 KB upload piece. The host waits for the answer to each piece,
     so a larger window would never fill. The send buffer stays at 5,760 bytes: the panel sends short lines.

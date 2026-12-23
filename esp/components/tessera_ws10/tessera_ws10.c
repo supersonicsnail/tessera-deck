@@ -728,6 +728,11 @@ int bsp_display_trace_json(char *json, size_t size)
     return n;
 }
 
+uint32_t bsp_display_scan_age_us(void)
+{
+    return frame_pipe_scan_age_us();
+}
+
 float bsp_display_refresh_hz(void)
 {
     return s_refresh_hz;

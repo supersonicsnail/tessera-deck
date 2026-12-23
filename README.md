@@ -4,13 +4,13 @@
 
 <p align="center">
   <strong>A DIY Stream&nbsp;Deck on a 10.1-inch touchscreen.</strong><br>
-  28 touch keys, live widgets, T3 Code threads, a to-do list and Discord voice controls, on a Waveshare ESP32-P4 board, at a locked 60&nbsp;fps.
+  28 touch keys, live widgets, T3 Code threads, a to-do list and Discord voice controls, on a Waveshare ESP32-P4 board, at 60&nbsp;fps.
 </p>
 
 <p align="center">
   <a href="https://github.com/supersonicsnail/tessera-deck/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/supersonicsnail/tessera-deck/actions/workflows/ci.yml/badge.svg"></a>
   <img alt="Runs on the real board" src="https://img.shields.io/badge/board-running-35D07F">
-  <img alt="Locked 60 fps" src="https://img.shields.io/badge/display-locked%2060%20fps-35D07F">
+  <img alt="60 fps on the board" src="https://img.shields.io/badge/display-60%20fps%20on%20the%20board-35D07F">
   <img alt="1280 x 800, 7 x 4 keys" src="https://img.shields.io/badge/screen-1280%C3%97800%20%C2%B7%207%C3%974%20keys-5AA9FF">
   <img alt="Windows 10/11" src="https://img.shields.io/badge/host-Windows%2010%2F11-0078D4?logo=windows&logoColor=white">
   <img alt="Linux" src="https://img.shields.io/badge/host-Linux-FCC624?logo=linux&logoColor=black">
@@ -27,12 +27,12 @@ This is a fork of [Tessera](https://github.com/catorendal-a11y/tessera-deck), re
 
 ## Where it stands
 
-*December 2026.* The panel runs on the real board and screen, and swipes, taps and screen changes run at a locked 60 fps.
+*December 2026.* The panel runs on the real board and screen, and the 60 fps test on the board passes on every screen.
 
 | | |
 |---|---|
 | ✅ **Running on the hardware** | Picture, rotation, colours, backlight and touch on all 28 keys checked on the board. Flashing works over the board's USB-C port with no BOOT button. |
-| ✅ **Locked 60 fps** | Swipes and drags: 286 of 286 frames on time (about 9.4 ms each). Every switch between screens, and a full redraw of the keys, mixer, PC and clock screens, fits inside one 16.7 ms refresh. A tap takes about 1 ms to draw. Single-pass per-tile T3 6-row redraw optimization is merged (live board re-measurement pending). |
+| ✅ **60 fps** | On 23 December 2026 a scripted run over every screen with test content (swipes, scrolling, faders, opening each screen, lists and messages that change) had no late frame in seven restarts, 5,785 frames in all, three of them with heavy Wi-Fi traffic. A refresh is 16.7 ms. [VERIFICATION.md](VERIFICATION.md) says what it covers. |
 | ✅ **T3 Code screen** | Your coding threads at a glance. Read rich rendered messages from the host/Zima bridge, answer questions (bound to the displayed request), send live suggested prompts, settle or snooze threads (persisted across restarts), browse and restore settled history, or stop a thread. |
 | ✅ **To-do screen** | Synced both ways with Google Tasks and kept on the panel, so ticks made while the PC is off reach Google later. |
 | ✅ **Discord screen** | Local RPC voice controls (mute, deafen, leave, quick-join channels, speaking indicators) and Mixer-style per-user volume faders. |

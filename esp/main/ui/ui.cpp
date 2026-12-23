@@ -114,6 +114,19 @@ int unread_t3=0;
 deck_place_t resume{};
 void cancel_resume(){resume.thread[0]=0;resume.scroll=0;}
 bool drawer_open(){return drawer&&!lv_obj_is_hidden(drawer);}
+/* view_pictures.inc */
+bool idle_running();
+void drop_view_pictures();
+void pictures_hold();
+void pictures_open();
+bool picture_ready(int i);
+void draw_in_strips(lv_obj_t *obj);
+bool view_needs_strips();
+/* Nothing is marked for drawing until marks_on(). Sizes changed before this are laid out first: done in between, the areas
+ * they mark would be lost, and the glass kept the old ones. */
+void marks_off(lv_obj_t *obj) {lv_obj_update_layout(obj);lv_display_enable_invalidation(lv_obj_get_display(obj),false);}
+void marks_on(lv_obj_t *obj) {lv_display_enable_invalidation(lv_obj_get_display(obj),true);}
+void update_tile_cuts();
 /* Model state that several widgets show. update() sets these on the LVGL task and bound widgets follow; a widget's
  * bindings go away with it when it is deleted. */
 lv_subject_t *link_subject=nullptr;        /* 1 while the PC answers pings, else 0; -1 until update_link has looked */
@@ -1065,6 +1078,26 @@ struct FastT3Label {
 };
 struct FastT3Lane {FastT3Label item[6]{};};  /* name, line, state word, time, Settle and Snooze icons */
 FastT3Lane t3_fast[DECK_T3_MAX]{};
+/* Text as drawn on one line `w` wide: wider than that, it is cut here, once, to whole characters and an ellipsis;
+ * the fast draw then covers long titles too, instead of LVGL's dot mode laying the label out on every frame. False when it
+ * does not fit even so. */
+bool fit_text(const char *txt,int32_t w,const lv_font_t *font,char *fitted,size_t size,const char *dots) {
+    const int32_t h=lv_font_get_line_height(font);
+    const size_t all=strlen(txt);
+    lv_point_t sz;lv_text_get_size(&sz,txt,font,0,0,LV_COORD_MAX,LV_TEXT_FLAG_NONE);
+    if(sz.x<=w&&all<size-4){snprintf(fitted,size,"%s",txt);return sz.y<=h;}
+    auto cut=[&](size_t keep){
+        while(keep>0&&(static_cast<uint8_t>(txt[keep])&0xC0)==0x80)--keep;  /* never half a character */
+        while(keep>0&&txt[keep-1]==' ')--keep;
+        snprintf(fitted,size,"%.*s%s",static_cast<int>(keep),txt,dots);
+        lv_text_get_size(&sz,fitted,font,0,0,LV_COORD_MAX,LV_TEXT_FLAG_NONE);
+        return sz.x<=w;
+    };
+    size_t fits=0,over=LV_MIN(all,size-4)+1;  /* halved: measuring the text once a letter took too long for a frame */
+    while(over-fits>1){const size_t middle=(fits+over)/2;if(cut(middle))fits=middle;else over=middle;}
+    cut(fits);
+    return sz.x<=w&&sz.y<=h;
+}
 void sync_fast_t3_item(int row,int slot,lv_obj_t *obj,lv_text_align_t align) {
     auto& fl=t3_fast[row].item[slot];
     fl.obj=obj;fl.align=align;fl.draw=false;fl.hid=false;
@@ -1073,26 +1106,12 @@ void sync_fast_t3_item(int row,int slot,lv_obj_t *obj,lv_text_align_t align) {
     fl.color=lv_obj_get_style_text_color(obj,LV_PART_MAIN);
     const char *txt=lv_label_get_text(obj);
     if(!lv_obj_is_hidden(obj)&&txt&&txt[0]){
-        /* A text wider than the label is cut here, once, to whole characters and an ellipsis on one line; the fast
-         * draw then covers long titles too, instead of LVGL's dot mode laying the label out on every frame. */
-        const int32_t w=lv_obj_get_style_width(obj,LV_PART_MAIN),h=lv_obj_get_style_height(obj,LV_PART_MAIN);
-        lv_point_t sz;lv_text_get_size(&sz,txt,fl.font,0,0,LV_COORD_MAX,LV_TEXT_FLAG_NONE);
-        size_t keep=strnlen(txt,sizeof(fl.fitted)-4);
-        if(sz.x<=w&&keep==strlen(txt))snprintf(fl.fitted,sizeof(fl.fitted),"%s",txt);
-        else for(;;){
-            while(keep>0&&(static_cast<uint8_t>(txt[keep])&0xC0)==0x80)--keep;  /* never half a character */
-            while(keep>0&&txt[keep-1]==' ')--keep;
-            snprintf(fl.fitted,sizeof(fl.fitted),"%.*s\xE2\x80\xA6",static_cast<int>(keep),txt);
-            lv_text_get_size(&sz,fl.fitted,fl.font,0,0,LV_COORD_MAX,LV_TEXT_FLAG_NONE);
-            if(sz.x<=w||keep==0)break;
-            --keep;
-        }
-        fl.draw=sz.x<=w&&sz.y<=h;
+        fl.draw=fit_text(txt,lv_obj_get_style_width(obj,LV_PART_MAIN),fl.font,fl.fitted,sizeof(fl.fitted),"\xE2\x80\xA6");
 #if __has_include("bsp/label_run.h")
-        if(fl.draw&&t3_shown[row].state!=DECK_T3_WAITING){
+        if(fl.draw){
             lv_draw_label_dsc_t dsc;lv_draw_label_dsc_init(&dsc);
             dsc.align=fl.align;dsc.color=fl.color;dsc.font=fl.font;dsc.text=fl.fitted;
-            bsp_prepare_label_run(&t3_layout[row].labels[slot],&dsc,w,h);
+            bsp_prepare_label_run(&t3_layout[row].labels[slot],&dsc,lv_obj_get_style_width(obj,LV_PART_MAIN),lv_obj_get_style_height(obj,LV_PART_MAIN));
         }
 #endif
     }
@@ -1264,52 +1283,74 @@ void build_history() {
 #if __has_include("bsp/label_run.h")
 /* Tiles can span several rows. Only replace the widget walk if every visible row can
  * be drawn directly, leaving the widgets in place for input and non-standard states. */
-bool t3_area_skipped=false;
-void t3_draw_list(lv_event_t *event) {
-    const auto code=lv_event_get_code(event);
-    if(code==LV_EVENT_DRAW_POST_END){
-        if(t3_area_skipped){t3_area->hidden=0;t3_area_skipped=false;}
-        return;
-    }
-    if(t3_count<=0||t3_history||t3_dirty)return;
-    if(code==LV_EVENT_COVER_CHECK){
-        if(lv_event_get_cover_area(event)->y1>=t3_area->coords.y1)
+struct FastRows {
+    lv_obj_t *area;           /* holds the rows, `pitch` apart from its top */
+    int count,pitch,bottom;   /* `bottom`: from here on (screen y) something else is drawn */
+    bsp_text_row_t *layout;
+    lv_obj_t *(*row)(int i);  /* its widget, up to date in `layout`; none when it must be drawn by LVGL */
+    lv_obj_t *(*ring)(int i); /* the widget whose border goes over the row, or none */
+};
+bool fast_rows_skipped(lv_event_t *event,lv_obj_t *area,bool &skipped) {
+    if(lv_event_get_code(event)!=LV_EVENT_DRAW_POST_END)return false;
+    if(skipped){area->hidden=0;skipped=false;}
+    return true;
+}
+void draw_fast_rows(lv_event_t *event,const FastRows &list,bool &skipped) {
+    const int top=list.area->coords.y1;
+    if(lv_event_get_code(event)==LV_EVENT_COVER_CHECK){
+        if(lv_event_get_cover_area(event)->y1>=top)
             static_cast<lv_cover_check_info_t*>(lv_event_get_param(event))->res=LV_COVER_RES_COVER;
         return;
     }
     auto *layer=lv_event_get_layer(event);
     const lv_area_t clip=layer->_clip_area;
-    const int top=t3_area->coords.y1;
     if(clip.y1<top)return;
-    const int pitch=LaneH+sc(10),footer=top+H-Top-HeadH-sc(50);
-    const int first=(clip.y1-top)/pitch,last=LV_MIN(t3_count-1,(clip.y2-top)/pitch);
-    bool ready=first<=last&&clip.y2<footer&&!t3_area->hidden&&!t3_snooze_card&&
-               lv_obj_get_style_opa(t3_area,LV_PART_MAIN)==LV_OPA_COVER;
+    const int first=(clip.y1-top)/list.pitch,last=LV_MIN(list.count-1,(clip.y2-top)/list.pitch);
+    bool ready=first<=last&&clip.y2<list.bottom&&!list.area->hidden&&
+               lv_obj_get_style_opa(list.area,LV_PART_MAIN)==LV_OPA_COVER;
     for(int i=first;ready&&i<=last;++i){
-        auto *button=t3_rows[i];
-        auto& row=t3_layout[i];
-        ready=button&&t3_shown[i].state!=DECK_T3_WAITING&&!button->hidden&&
-              lv_obj_get_state(button)==LV_STATE_DEFAULT&&lv_obj_get_style_opa(button,LV_PART_MAIN)==LV_OPA_COVER;
-        for(int j=0;ready&&j<6;++j)ready=t3_fast[i].item[j].draw&&t3_fast[i].item[j].obj&&row.labels[j].count>=0;
-        /* Layout is stable for the whole refresh, including all tiles of this row. */
-        if(ready&&!lv_area_is_equal(&row.card,&button->coords)){
-            row.card=button->coords;
-            row.dot=lv_obj_get_child(button,0)->coords;
-            for(int j=0;j<6;++j)row.labels[j].box=t3_fast[i].item[j].obj->coords;
-        }
+        const lv_obj_t *row=list.row(i);
+        ready=row&&!row->hidden&&lv_obj_get_state(row)==LV_STATE_DEFAULT&&lv_obj_get_style_opa(row,LV_PART_MAIN)==LV_OPA_COVER;
     }
     if(ready){
         for(int i=first;i<=last;++i){
-            layer->_clip_area.y1=LV_MAX(clip.y1,top+i*pitch);
-            layer->_clip_area.y2=i==last?clip.y2:top+(i+1)*pitch-1;
-            if(!bsp_draw_text_row(layer,&t3_layout[i],lv_color_hex(Bg))){ready=false;break;}
+            layer->_clip_area.y1=LV_MAX(clip.y1,top+i*list.pitch);
+            layer->_clip_area.y2=i==last?clip.y2:top+(i+1)*list.pitch-1;
+            if(!bsp_draw_text_row(layer,&list.layout[i],lv_color_hex(Bg))){ready=false;break;}
+            if(const lv_obj_t *ring=list.ring(i);ring&&lv_area_is_on(&layer->_clip_area,&ring->coords)){
+                lv_draw_border_dsc_t line;lv_draw_border_dsc_init(&line);
+                line.color=lv_obj_get_style_border_color(ring,LV_PART_MAIN);line.width=lv_obj_get_style_border_width(ring,LV_PART_MAIN);
+                line.radius=lv_obj_get_style_radius(ring,LV_PART_MAIN);
+                lv_draw_border(layer,&line,&ring->coords);
+            }
         }
         layer->_clip_area=clip;
-        if(ready){t3_area->hidden=1;t3_area_skipped=true;return;}
+        if(ready){list.area->hidden=1;skipped=true;return;}
     }
     /* We claimed coverage, so supply the normal background before LVGL visits the children. */
     lv_draw_fill_dsc_t fill;lv_draw_fill_dsc_init(&fill);fill.color=lv_color_hex(Bg);
     lv_draw_fill(layer,&fill,&clip);
+}
+lv_obj_t *t3_fast_row(int i) {
+    auto *button=t3_rows[i];auto& row=t3_layout[i];
+    if(!button)return nullptr;
+    for(int j=0;j<6;++j)if(!t3_fast[i].item[j].draw||!t3_fast[i].item[j].obj||row.labels[j].count<0)return nullptr;
+    /* Layout is stable for the whole refresh, including all tiles of this row. LVGL draws a bordered card's fill a
+     * pixel smaller, under the border. */
+    lv_area_t card=button->coords;
+    if(t3_shown[i].state==DECK_T3_WAITING)lv_area_increase(&card,-1,-1);
+    if(!lv_area_is_equal(&row.card,&card)){
+        row.card=card;
+        row.dot=lv_obj_get_child(button,0)->coords;
+        for(int j=0;j<6;++j)row.labels[j].box=t3_fast[i].item[j].obj->coords;
+    }
+    return button;
+}
+lv_obj_t *t3_fast_ring(int i) {return t3_shown[i].state==DECK_T3_WAITING?t3_rows[i]:nullptr;}
+bool t3_area_skipped=false;
+void t3_draw_list(lv_event_t *event) {
+    if(fast_rows_skipped(event,t3_area,t3_area_skipped)||t3_count<=0||t3_history||t3_dirty||t3_snooze_card)return;
+    draw_fast_rows(event,{t3_area,t3_count,LaneH+sc(10),t3_area->coords.y1+H-Top-HeadH-sc(50),t3_layout,t3_fast_row,t3_fast_ring},t3_area_skipped);
 }
 #endif
 void build_t3() {
@@ -1322,8 +1363,9 @@ void build_t3() {
     deck_t3_lane_t list[DECK_T3_MAX];const int count=deck_model_t3(list,DECK_T3_MAX);
     char problem[sizeof(t3_problem_shown)];bool auth=false;deck_model_t3_problem(problem,sizeof(problem),&auth);
     int waiting=0;for(int i=0;i<count;++i)waiting+=list[i].state==DECK_T3_WAITING;
+    bool rebuilt=false;
     if(!update_t3(list,count,problem,auth)){
-        lv_display_t *display=lv_obj_get_display(t3_area);lv_display_enable_invalidation(display,false);  /* marked once, as a page of keys */
+        marks_off(t3_area);  /* marked once, as a page of keys */
         t3_snooze_card=nullptr;t3_snooze_lane=-1;memset(t3_rows,0,sizeof(t3_rows));  /* lv_obj_clean deletes them */
         lv_obj_clean(t3_area);t3_count=count;snprintf(t3_problem_shown,sizeof(t3_problem_shown),"%s",problem);t3_auth_shown=auth;
         memset(t3_name_label,0,sizeof(t3_name_label));memset(t3_text_label,0,sizeof(t3_text_label));memset(t3_at_label,0,sizeof(t3_at_label));
@@ -1354,7 +1396,7 @@ void build_t3() {
             auto& row=t3_layout[i];
             row.card={};
             row.card_color=lv_color_hex(Card);row.dot_color=lv_color_hex(color);
-            row.radius=sc(18);row.dot_radius=sc(7);
+            row.radius=sc(18)-(lane.state==DECK_T3_WAITING);row.dot_radius=sc(7);
 #endif
             sync_fast_t3_item(i,4,icons[0],LV_TEXT_ALIGN_CENTER);
             sync_fast_t3_item(i,5,icons[1],LV_TEXT_ALIGN_CENTER);
@@ -1374,13 +1416,17 @@ void build_t3() {
             auto *empty=label(t3_area,title,0,sc(210),ContentW,fit(&fq_font_dejavu_bold_24),problem[0]?Amber:Muted);lv_obj_set_style_text_align(empty,LV_TEXT_ALIGN_CENTER,0);
             auto *more=label(t3_area,hint,0,sc(252),ContentW,fit(&fq_font_dejavu_20),Dim);lv_obj_set_style_text_align(more,LV_TEXT_ALIGN_CENTER,0);
         }
-        lv_display_enable_invalidation(display,true);lv_obj_invalidate(t3_area);
+        rebuilt=true;  /* marked below, with the summary */
     }
     char summary[48];
     if(problem[0])snprintf(summary,sizeof(summary),"%s",auth?"Sign-in needed":"T3 Code not answering");
     else if(waiting>1)snprintf(summary,sizeof(summary),"%d need you",waiting);
     else snprintf(summary,sizeof(summary),"%s",waiting?"One needs you":count?"Nobody is waiting":"");
     set_text(t3_summary,summary);set_color(t3_summary,LV_STYLE_TEXT_COLOR,waiting||problem[0]?Amber:Muted);
+    if(rebuilt){
+        lv_obj_update_layout(t3_list);
+        marks_on(t3_list);draw_in_strips(t3_list);
+    }
     t3_version=t3_dot=version;t3_dirty=false;update_rail_dot();
 }
 
@@ -1400,9 +1446,33 @@ int T3TextW=600,T3SideW=400,T3BodyH=600,T3ScrollH=560;  /* set by ui_init */
 void t3_line(const char *what,const char *rest) {
     char line[96];snprintf(line,sizeof(line),"{\"type\":\"t3\",\"do\":\"%s\",\"id\":\"%s\"%s}",what,t3_open_id,rest);deck_model_queue_line(line);
 }
+/* The message's next picture is made a few milliseconds at a time, in scans with nothing to draw (idle_work): made in one
+ * go, the longest held the screen still for a third of a second. The old picture stays on the glass until it is done. */
+constexpr int T3LinesMax=400,T3BandLines=3,T3BandRows=48;
+struct T3Job {
+    bool on=false,ready=false;  /* ready: drawn, to be shown at the start of the next free scan */
+    uint8_t *runs=nullptr,*run=nullptr;int left=0;uint16_t color=0;  /* the host's picture, run-length coded; else text */
+    int lines=0,at=0,height=0,y=0;bool measured=false,cut=false;     /* text: `at` is the byte read up to, then the line drawn */
+    uint32_t hash=0;
+    lv_draw_buf_t *picture=nullptr,*band=nullptr;bool turned=false;
+    lv_obj_t *sheet=nullptr,*page=nullptr,*words=nullptr;
+} t3_job;
+EXT_RAM_BSS_ATTR uint16_t t3_line_at[T3LinesMax+1];
+void t3_free(lv_draw_buf_t *&picture) {
+    if(!picture)return;
+    bsp_display_picture_forget(picture);lv_image_cache_drop(picture);lv_draw_buf_destroy(picture);picture=nullptr;
+}
+void t3_job_end() {
+    if(t3_job.runs)heap_caps_free(t3_job.runs);
+    t3_free(t3_job.picture);
+    if(t3_job.band)lv_draw_buf_destroy(t3_job.band);
+    if(t3_job.sheet)lv_obj_delete(t3_job.sheet);
+    t3_job=T3Job{};
+}
 void t3_drop_picture() {
+    t3_job_end();
     if(t3_image)lv_image_set_src(t3_image,nullptr);
-    if(t3_picture){bsp_display_picture_forget(t3_picture);lv_image_cache_drop(t3_picture);lv_draw_buf_destroy(t3_picture);t3_picture=nullptr;}
+    t3_free(t3_picture);
     t3_text_hash=0;
 }
 void t3_show_note(const char *text) {set_text(t3_note,text);lv_obj_set_hidden(t3_note,false);lv_obj_set_hidden(t3_image,true);}
@@ -1419,55 +1489,122 @@ size_t t3_plain(const char *in,char *out,size_t size) {
     while(n&&(out[n-1]=='\n'||out[n-1]==' '))--n;
     out[n]='\0';return n;
 }
-/* A picture of `page` (at 0,0 on `sheet`, a screen that never shows) kept turned (bsp_display_picture_begin): scrolling
- * it is then a memcpy per column instead of a pixel at a time. Made a band at a time, `page` seen through a window
- * that moves down it, so there is never a second full-size buffer (the longest message is 6 MB). Else a snapshot. */
-lv_draw_buf_t *t3_snapshot(lv_obj_t *sheet,lv_obj_t *page) {
-    const int32_t w=lv_obj_get_width(page),h=lv_obj_get_height(page);
-    constexpr int32_t Band=64;
-    lv_draw_buf_t *picture=lv_draw_buf_create(w,h,LV_COLOR_FORMAT_RGB565,LV_STRIDE_AUTO);
-    lv_draw_buf_t *band=picture?lv_draw_buf_create(w,Band,LV_COLOR_FORMAT_RGB565,LV_STRIDE_AUTO):nullptr;
-    if(!band||!bsp_display_picture_begin(picture)){
-        if(band)lv_draw_buf_destroy(band);
-        if(picture)lv_draw_buf_destroy(picture);
-        return lv_snapshot_take(page,LV_COLOR_FORMAT_RGB565);
+void t3_draw_text(const char *text);
+/* A picture as wide as the message, kept turned (bsp_display_picture_begin) so scrolling it is a memcpy per column. */
+bool t3_job_picture(int height,int band) {
+    auto &job=t3_job;
+    job.height=height;
+    auto make=[&]{return lv_draw_buf_create(T3TextW,height,LV_COLOR_FORMAT_RGB565,LV_STRIDE_AUTO);};
+    job.picture=make();
+    if(!job.picture){drop_view_pictures();job.picture=make();}
+    if(!job.picture){  /* the two longest together are 12 MB: then the old one goes first */
+        lv_image_set_src(t3_image,nullptr);t3_free(t3_picture);t3_text_hash=0;job.picture=make();
     }
-    auto *window=box(sheet,0,0,w,Band,0,Card);
-    lv_obj_set_parent(page,window);
-    bool drawn=true;
-    for(int32_t y=0;y<h&&drawn;y+=Band){
-        lv_obj_set_height(window,LV_MIN(Band,h-y));lv_obj_set_y(page,-y);lv_obj_update_layout(window);
-        drawn=lv_snapshot_take_to_draw_buf(window,LV_COLOR_FORMAT_RGB565,band)==LV_RESULT_OK;
-        if(drawn)bsp_display_picture_put(picture,band,y);
-    }
-    lv_draw_buf_destroy(band);
-    if(!drawn){bsp_display_picture_forget(picture);lv_draw_buf_destroy(picture);return nullptr;}
-    return picture;
+    if(job.picture)job.band=lv_draw_buf_create(T3TextW,band,LV_COLOR_FORMAT_RGB565,LV_STRIDE_AUTO);
+    if(!job.band)return false;
+    job.turned=bsp_display_picture_begin(job.picture);
+    return true;
 }
+/* Rows y.. of the picture from the band. */
+void t3_job_put(int rows) {
+    auto &job=t3_job;
+    if(job.turned){
+        const uint32_t h=job.band->header.h;
+        job.band->header.h=rows;bsp_display_picture_put(job.picture,job.band,job.y);job.band->header.h=h;
+    } else for(int r=0;r<rows;++r)
+        memcpy(job.picture->data+(job.y+r)*job.picture->header.stride,job.band->data+r*job.band->header.stride,T3TextW*2);
+    job.y+=rows;
+}
+void t3_job_show() {
+    auto &job=t3_job;
+    const int keep=lv_obj_get_scroll_y(t3_scroll);
+    auto *old=t3_picture;
+    t3_picture=job.picture;job.picture=nullptr;t3_text_hash=job.hash;
+    const int height=job.height;
+    lv_image_set_src(t3_image,t3_picture);
+    t3_free(old);t3_job_end();
+    lv_obj_set_hidden(t3_image,false);lv_obj_set_hidden(t3_note,true);
+    lv_obj_update_layout(t3_scroll);
+    const int most=LV_MAX(0,height-T3ScrollH);
+    if(keep>most)lv_obj_scroll_to_y(t3_scroll,most,LV_ANIM_OFF);
+}
+void t3_no_memory() {t3_drop_picture();t3_show_note("Not enough memory to show the message");}
+/* One step: a few milliseconds of work. */
+void t3_job_step() {
+    auto &job=t3_job;
+    if(!job.on)return;
+    if(job.ready){t3_job_show();return;}
+    if(job.runs){
+        if(!job.picture&&!t3_job_picture(job.height,T3BandRows)){
+            /* The words still fit where the picture did not. */
+            const uint32_t hash=job.hash;t3_drop_picture();
+            if(t3_text&&hash){t3_draw_text(t3_text);t3_job.hash=hash;}
+            else t3_no_memory();
+            return;
+        }
+        const int rows=LV_MIN(T3BandRows,job.height-job.y);
+        for(int r=0;r<rows;++r){
+            auto *row=reinterpret_cast<uint16_t*>(job.band->data+r*job.band->header.stride);
+            for(int x=0;x<T3TextW;){
+                if(!job.left){job.left=job.run[0];job.color=(job.run[1]<<8)|job.run[2];job.run+=3;}
+                const int n=LV_MIN(job.left,T3TextW-x);
+                std::fill_n(row+x,n,job.color);x+=n;job.left-=n;
+            }
+        }
+        t3_job_put(rows);
+        if(job.y>=job.height)job.ready=true;
+        return;
+    }
+    const lv_font_t *font=fit(&fq_font_dejavu_20);
+    const int line_h=lv_font_get_line_height(font),pitch=line_h+sc(5);
+    if(!job.measured){  /* where the lines break, as LVGL's label breaks them */
+        lv_text_attributes_t look{};look.line_space=sc(5);look.max_width=T3TextW;
+        const int most=LV_MIN(T3LinesMax,(T3TextMaxH+sc(5))/pitch);
+        for(int n=0;n<4;++n){
+            t3_line_at[job.lines]=static_cast<uint16_t>(job.at);
+            if(!t3_clean[job.at]){job.measured=true;break;}
+            if(job.lines==most){job.cut=job.measured=true;break;}
+            job.at+=lv_text_get_next_line(t3_clean+job.at,LV_TEXT_LEN_MAX,font,nullptr,&look);
+            ++job.lines;
+        }
+        if(!job.measured)return;
+        if(job.cut){  /* the last line ends in dots */
+            size_t end=t3_line_at[job.lines];
+            for(int n=0;n<4&&end>t3_line_at[job.lines-1];++n){do --end;while(end>t3_line_at[job.lines-1]&&(t3_clean[end]&0xC0)==0x80);}
+            snprintf(t3_clean+end,DECK_T3_TEXT_MAX-end,"...");
+            t3_line_at[job.lines]=static_cast<uint16_t>(end+3);
+        }
+        if(!t3_job_picture(job.lines*pitch-sc(5),T3BandLines*pitch)){t3_no_memory();return;}
+        /* Drawn on a screen that never shows. The picture is of a plain box around the label: a label's own picture has
+         * a margin for glyphs that reach past it, left black. */
+        job.sheet=lv_obj_create(nullptr);flat(job.sheet,Card);
+        job.page=lv_obj_create(job.sheet);flat(job.page,Card);lv_obj_set_pos(job.page,0,0);lv_obj_set_size(job.page,T3TextW,T3BandLines*pitch);
+        job.words=lv_label_create(job.page);lv_obj_set_width(job.words,T3TextW);lv_label_set_long_mode(job.words,LV_LABEL_LONG_WRAP);
+        lv_obj_add_style(job.words,&flat_style,0);lv_obj_set_style_bg_color(job.words,lv_color_hex(Card),0);
+        lv_obj_set_style_text_font(job.words,font,0);lv_obj_set_style_text_color(job.words,lv_color_hex(Soft),0);
+        lv_obj_set_style_text_line_space(job.words,sc(5),0);
+        job.at=0;
+        return;
+    }
+    const int last=LV_MIN(job.lines,job.at+T3BandLines);
+    const int rows=LV_MIN(T3BandLines*pitch,job.height-job.y);
+    char *stop=t3_clean+t3_line_at[last];const char kept=*stop;
+    *stop='\0';lv_label_set_text_static(job.words,t3_clean+t3_line_at[job.at]);
+    lv_obj_update_layout(job.page);
+    const bool drawn=lv_snapshot_take_to_draw_buf(job.page,LV_COLOR_FORMAT_RGB565,job.band)==LV_RESULT_OK;
+    lv_label_set_text_static(job.words,"");*stop=kept;
+    if(!drawn){t3_no_memory();return;}
+    t3_job_put(rows);job.at=last;
+    if(job.at>=job.lines)job.ready=true;
+}
+/* Without the panel's scans (the native UI tests) there are no idle ones to work in: all of it now. */
+void t3_job_start() {t3_job.on=true;while(t3_job.on&&!idle_running())t3_job_step();}
 void t3_draw_text(const char *text) {
+    t3_job_end();
     if(!t3_clean)t3_clean=static_cast<char*>(malloc(DECK_T3_TEXT_MAX));
     if(!t3_clean){t3_show_note("Not enough memory to show the message");return;}
     if(!t3_plain(text,t3_clean,DECK_T3_TEXT_MAX)){t3_drop_picture();t3_show_note("No message yet");return;}
-    /* Laid out on a screen that never shows, then drawn into the picture. The picture is of a plain box around the
-     * label: a label's own picture has a margin for glyphs that reach past it, left black. */
-    auto *sheet=lv_obj_create(nullptr);flat(sheet,Card);
-    auto *page=lv_obj_create(sheet);flat(page,Card);lv_obj_set_pos(page,0,0);lv_obj_set_width(page,T3TextW);
-    auto *words=lv_label_create(page);lv_obj_set_width(words,T3TextW);lv_label_set_long_mode(words,LV_LABEL_LONG_WRAP);
-    lv_obj_add_style(words,&flat_style,0);lv_obj_set_style_bg_color(words,lv_color_hex(Card),0);
-    lv_obj_set_style_text_font(words,fit(&fq_font_dejavu_20),0);lv_obj_set_style_text_color(words,lv_color_hex(Soft),0);
-    lv_obj_set_style_text_line_space(words,sc(5),0);lv_label_set_text_static(words,t3_clean);
-    lv_obj_update_layout(words);
-    if(lv_obj_get_height(words)>T3TextMaxH){lv_label_set_long_mode(words,LV_LABEL_LONG_DOT);lv_obj_set_height(words,T3TextMaxH);lv_obj_update_layout(words);}
-    lv_obj_set_height(page,lv_obj_get_height(words));lv_obj_update_layout(page);
-    /* The old picture goes first: two of the longest at once would be 12 MB of PSRAM. */
-    const int32_t keep=lv_obj_get_scroll_y(t3_scroll);
-    t3_drop_picture();
-    lv_draw_buf_t *picture=t3_snapshot(sheet,page);
-    lv_obj_delete(sheet);
-    if(!picture){t3_show_note("Not enough memory to show the message");return;}
-    t3_picture=picture;lv_image_set_src(t3_image,t3_picture);
-    lv_obj_set_hidden(t3_image,false);lv_obj_set_hidden(t3_note,true);
-    lv_obj_update_layout(t3_scroll);lv_obj_scroll_to_y(t3_scroll,LV_MIN(keep,LV_MAX(0,static_cast<int32_t>(picture->header.h)-T3ScrollH)),LV_ANIM_OFF);
+    t3_job_start();
 }
 void t3_side_pressed(int data);
 void t3_side_event(lv_event_t *event) {t3_side_pressed(slot_of(event));}
@@ -1488,7 +1625,7 @@ lv_obj_t *t3_button(lv_obj_t *parent,const char *text,int y,int h,int kind,int d
 }
 enum {T3Option=1,T3Next,T3Reply,T3Stop};
 void build_t3_side() {
-    lv_display_t *display=lv_obj_get_display(t3_side);lv_display_enable_invalidation(display,false);
+    marks_off(t3_side);
     lv_obj_clean(t3_side);
     const uint8_t state=t3_has_info?t3_info.state:t3_open_lane.state;
     const int ButtonH=sc(62),Gap=sc(12);  /* two lines of type fit */
@@ -1526,7 +1663,7 @@ void build_t3_side() {
     }
     /* Stop sits at the bottom, when the column leaves room for it. */
     if(!t3_sent&&t3_has_info&&(state==DECK_T3_WORKING||state==DECK_T3_WAITING)&&y<=T3BodyH-ButtonH)t3_button(t3_side,"Stop the thread",T3BodyH-ButtonH,ButtonH,2,T3Stop<<8);
-    lv_display_enable_invalidation(display,true);lv_obj_invalidate(t3_side);
+    lv_obj_update_layout(t3_side);marks_on(t3_side);draw_in_strips(t3_side);
 }
 void t3_side_pressed(int data) {
     /* Locked: nothing is answered from the panel. No host: nobody would receive it. */
@@ -1576,40 +1713,10 @@ void t3_receive_picture() {
     int height=0;
     auto *runs=deck_model_t3_take_picture(t3_open_id,T3TextW,&height);
     if(!runs)return;
-    const int keep=lv_obj_get_scroll_y(t3_scroll);
-    const uint32_t hash=t3_text_hash;
-    t3_drop_picture();
-    auto *picture=lv_draw_buf_create(T3TextW,height,LV_COLOR_FORMAT_RGB565,LV_STRIDE_AUTO);
-    if(!picture){
-        heap_caps_free(runs);
-        if(t3_text&&hash)t3_draw_text(t3_text);
-        else t3_show_note("Not enough memory to show the message");
-        return;
-    }
-    constexpr int Band=64;
-    auto *band=lv_draw_buf_create(T3TextW,Band,LV_COLOR_FORMAT_RGB565,LV_STRIDE_AUTO);
-    const bool turned=band&&bsp_display_picture_begin(picture);
-    auto *run=runs;
-    int remaining=0;
-    uint16_t color=0;
-    for(int y=0;y<height;++y){
-        auto *dest=turned?band:picture;
-        auto *row=reinterpret_cast<uint16_t*>(dest->data+(turned?y%Band:y)*dest->header.stride);
-        for(int x=0;x<T3TextW;++x){
-            if(!remaining){remaining=run[0];color=(run[1]<<8)|run[2];run+=3;}
-            row[x]=color;--remaining;
-        }
-        if(turned&&(y%Band==Band-1||y==height-1)){
-            band->header.h=y%Band+1;
-            bsp_display_picture_put(picture,band,y-y%Band);
-        }
-    }
-    heap_caps_free(runs);
-    if(band)lv_draw_buf_destroy(band);
-    t3_picture=picture;t3_text_hash=hash;
-    lv_image_set_src(t3_image,picture);lv_obj_set_hidden(t3_image,false);lv_obj_set_hidden(t3_note,true);
-    lv_obj_update_layout(t3_scroll);
-    lv_obj_scroll_to_y(t3_scroll,LV_MIN(keep,LV_MAX(0,height-T3ScrollH)),LV_ANIM_OFF);
+    const uint32_t hash=t3_job.on?t3_job.hash:t3_text_hash;  /* the words it shows: the same again change nothing */
+    t3_job_end();
+    t3_job.runs=t3_job.run=runs;t3_job.height=height;t3_job.hash=hash;
+    t3_job_start();
 }
 void t3_request_open() {
     char rest[24];snprintf(rest,sizeof(rest),",\"w\":%d",T3TextW);
@@ -1630,9 +1737,17 @@ void close_t3() {
     cancel_resume();
     if(!t3_open_id[0])return;
     t3_line("close","");
-    t3_open_id[0]='\0';deck_model_t3_detail_clear();t3_drop_picture();
-    lv_obj_set_hidden(t3_detail,true);lv_obj_set_hidden(t3_list,false);
+    t3_open_id[0]='\0';deck_model_t3_detail_clear();
     if(t3_version!=deck_model_t3_version())build_t3();  /* lanes that changed while the thread was open */
+    const bool ready=picture_ready(ViewT3);
+    pictures_hold();
+    if(!ready)marks_off(t3_area);
+    t3_drop_picture();
+    lv_obj_set_hidden(t3_detail,true);lv_obj_set_hidden(t3_list,false);
+    lv_obj_update_layout(t3_list);
+    if(!ready)marks_on(t3_area);
+    update_tile_cuts();
+    if(ready)pictures_open();else draw_in_strips(views[ViewT3]);
 }
 /* A new question, state or message for the opened thread. */
 void sync_t3_open() {
@@ -1660,8 +1775,9 @@ void sync_t3_open() {
     if(deck_model_t3_text(t3_open_id,t3_text,DECK_T3_TEXT_MAX,&version)<0)return;
     t3_text_seen=version;
     uint32_t hash=2166136261u;for(const char *c=t3_text;*c;++c)hash=(hash^static_cast<uint8_t>(*c))*16777619u;
-    if(hash==t3_text_hash&&t3_picture)return;  /* the same words again: the picture stays, and so does the scroll */
-    t3_draw_text(t3_text);t3_text_hash=hash;
+    if(t3_job.on?hash==t3_job.hash:hash==t3_text_hash&&t3_picture)return;  /* the same words again: the picture stays, and so does the scroll */
+    t3_draw_text(t3_text);
+    if(t3_job.on)t3_job.hash=hash;else if(t3_picture)t3_text_hash=hash;
 }
 
 /* ---- Mixer --------------------------------------------------------------------------------------- */
@@ -1758,13 +1874,26 @@ void sync_faders() {
     bool same=count==fader_count&&mixer_area&&lv_obj_get_child_count(mixer_area)>0;
     for(int i=0;same&&i<count;++i)same=!strcmp(latest[i].id,faders[i].id)&&!strcmp(latest[i].name,faders[i].name)&&latest[i].mic==faders[i].mic;
     const uint32_t now=millis();
-    if(!same){memcpy(faders,latest,sizeof(faders));fader_count=count;build_faders();}
+    if(!same){
+        memcpy(faders,latest,sizeof(faders));fader_count=count;
+        marks_off(mixer_area);
+        build_faders();lv_obj_update_layout(mixer_area);
+        marks_on(mixer_area);draw_in_strips(mixer_area);
+    }
     bool held=false;
     if(same)for(int i=0;i<count;++i){
         if(fader_hold[i]&&static_cast<int32_t>(now-fader_hold[i])<0){held=true;continue;}
         fader_hold[i]=0;
         if(latest[i].level==faders[i].level&&latest[i].muted==faders[i].muted&&latest[i].color==faders[i].color)continue;
-        faders[i]=latest[i];draw_fader(i);
+        /* Marked as two areas each, not part by part: seven faders moving at once came to more areas than LVGL keeps, and
+         * it then drew the entire screen. */
+        const bool look=latest[i].muted!=faders[i].muted||latest[i].color!=faders[i].color;
+        faders[i]=latest[i];
+        marks_off(mixer_area);
+        draw_fader(i);lv_obj_update_layout(mixer_area);
+        marks_on(mixer_area);
+        if(look)lv_obj_invalidate(lv_obj_get_parent(fader_zone[i]));
+        else{lv_obj_invalidate(fader_zone[i]);lv_obj_invalidate(fader_value[i]);}
     }
     faders_version=held?0:deck_model_faders_version();  /* 0: look again next tick, until the finger is gone */
 }
@@ -1910,9 +2039,109 @@ bool todo_keep_order() {
     memcpy(todo_order,kept,sizeof(int)*static_cast<size_t>(todo_count));
     return true;
 }
-void todo_fill_row(int r,const deck_todo_t *item) {
+/* An open task's row drawn in one go, as the T3 list's rows (draw_fast_rows): its title, day, star and ring. */
+#if __has_include("bsp/label_run.h")
+EXT_RAM_BSS_ATTR bsp_text_row_t todo_layout[TodoRows];
+bool todo_fast[TodoRows]{};
+lv_obj_t *todo_label_at(int r,int j) {return j==0?todo_text[r]:j==1?todo_due[r]:todo_star[r];}
+/* Where a title is cut to fit, remembered: measured ahead for the other pages (todo_measure_ahead). */
+struct TodoFit {uint32_t hash=0;uint8_t length=0;bool dots=false,fits=false;};
+EXT_RAM_BSS_ATTR TodoFit todo_fits[64];
+void todo_fit(const char *title,int32_t w,const lv_font_t *font,char *out,size_t size,bool &fits) {
+    uint32_t hash=(2166136261u^static_cast<uint32_t>(w))*16777619u;
+    for(const char *c=title;*c;++c)hash=(hash^static_cast<uint8_t>(*c))*16777619u;
+    auto &known=todo_fits[hash%64];
+    if(known.hash==hash){snprintf(out,size,"%.*s%s",known.length,title,known.dots?"...":"");fits=known.fits;return;}
+    fits=fit_text(title,w,font,out,size,"...");
+    const size_t n=strlen(out);
+    known={hash,0,strcmp(out,title)!=0,fits};known.length=static_cast<uint8_t>(LV_MIN(known.dots?n-3:n,255));
+}
+int32_t todo_title_width(bool important) {return ContentW-sc(84)-(important?sc(40):0)-sc(250);}
+void todo_measure_ahead() {
+    static uint32_t version=0;static int next=0;
+    if(version!=todo_version){version=todo_version;next=0;}
+    if(next>=todo_count)return;
+    const auto &item=todo_list[next++];char out[200];bool fits;
+    if(!item.done)todo_fit(item.title,todo_title_width(item.important),lv_obj_get_style_text_font(todo_text[0],LV_PART_MAIN),out,sizeof(out),fits);
+}
+void todo_prepare_row(int r,bool open) {
+    auto &row=todo_layout[r];
+    todo_fast[r]=false;row.card={};
+    for(auto &run:row.labels)run.count=0;
+    if(!open)return;
+    row.card_color=lv_color_hex(Card);row.radius=sc(16);row.dot_radius=0;
+    for(int j=0;j<3;++j){
+        lv_obj_t *obj=todo_label_at(r,j);
+        if(!obj||lv_obj_is_hidden(obj)||!lv_label_get_text(obj)[0])continue;
+        char fitted[200];
+        lv_draw_label_dsc_t dsc;lv_draw_label_dsc_init(&dsc);
+        dsc.font=lv_obj_get_style_text_font(obj,LV_PART_MAIN);dsc.color=lv_obj_get_style_text_color(obj,LV_PART_MAIN);
+        dsc.align=lv_obj_get_style_text_align(obj,LV_PART_MAIN);
+        /* Only a title can be too long; the day and the star always fit. */
+        if(j==0){bool fits;todo_fit(lv_label_get_text(obj),lv_obj_get_style_width(obj,LV_PART_MAIN),dsc.font,fitted,sizeof(fitted),fits);if(!fits)return;dsc.text=fitted;}
+        else dsc.text=lv_label_get_text(obj);
+        bsp_prepare_label_run(&row.labels[j],&dsc,lv_obj_get_style_width(obj,LV_PART_MAIN),lv_obj_get_style_height(obj,LV_PART_MAIN));
+        if(row.labels[j].count<0)return;
+    }
+    todo_fast[r]=true;
+}
+lv_obj_t *todo_fast_row(int r) {
+    if(!todo_fast[r])return nullptr;
+    auto &row=todo_layout[r];
+    if(!lv_area_is_equal(&row.card,&todo_row[r]->coords)){
+        row.card=todo_row[r]->coords;
+        for(int j=0;j<3;++j)if(row.labels[j].count)row.labels[j].box=todo_label_at(r,j)->coords;
+    }
+    return todo_row[r];
+}
+lv_obj_t *todo_fast_ring(int r) {return todo_ring[r];}
+bool todo_area_skipped=false;
+void todo_draw_list(lv_event_t *event) {
+    if(fast_rows_skipped(event,todo_area,todo_area_skipped))return;
+    const int shown=LV_MIN(TodoRows,todo_count-todo_page*TodoRows);
+    if(shown<=0)return;
+    draw_fast_rows(event,{todo_area,shown,TodoRowH+TodoGap,H,todo_layout,todo_fast_row,todo_fast_ring},todo_area_skipped);
+}
+#else
+void todo_prepare_row(int,bool) {}
+void todo_measure_ahead() {}
+#endif
+/* Rows that say the same are left alone. Those that change are marked for drawing once, whole: each of their parts marking
+ * itself came to more areas than LVGL keeps on a turned page, and it then drew the entire screen, rail and all. */
+void todo_set_row(int r,const deck_todo_t *item);
+/* Filling eight rows takes most of a scan and so does drawing them. So they are marked at the scans after (idle_work),
+ * two a scan, from the top: a page is whole within 70 ms, and a frame still fits when the PC sends something meanwhile. */
+uint32_t todo_changed=0;bool todo_filled_now=false;  /* filled by the touch this very scan was read for */
+void todo_draw_changed(int most=TodoRows) {
+    for(int r=0;r<TodoRows&&most;++r)if(todo_changed>>r&1){
+        --most;todo_changed&=~(1u<<r);
+        lv_area_t area;lv_obj_get_coords(todo_row[r],&area);lv_obj_invalidate_area(todo_area,&area);}
+}
+void todo_fill_rows() {
+    static uint32_t seen[TodoRows]{};
+    uint32_t changed=0;
+    marks_off(todo_area);
+    for(int r=0;r<TodoRows;++r){
+        const int k=todo_page*TodoRows+r;
+        const deck_todo_t *item=k<todo_count?&todo_list[todo_order[k]]:nullptr;
+        uint32_t hash=2166136261u;
+        auto add=[&](uint32_t v){hash=(hash^v)*16777619u;};
+        add(item!=nullptr);
+        if(item){
+            add(item->done);add(item->waiting);add(item->important);add(static_cast<uint32_t>(item->due));add(static_cast<uint32_t>(todo_today));
+            for(const char *c=item->title;*c;++c)add(static_cast<uint8_t>(*c));
+        }
+        if(hash==seen[r])continue;
+        seen[r]=hash;changed|=1u<<r;todo_set_row(r,item);
+    }
+    if(changed)lv_obj_update_layout(todo_area);
+    marks_on(todo_area);
+    todo_changed|=changed;todo_filled_now=changed!=0;
+    if(!idle_running())todo_draw_changed();
+}
+void todo_set_row(int r,const deck_todo_t *item) {
     lv_obj_set_hidden(todo_row[r],!item);
-    if(!item)return;
+    if(!item){todo_prepare_row(r,false);return;}
     set_color(todo_ring[r],LV_STYLE_BG_COLOR,item->done?Accent:Card);
     set_color(todo_ring[r],LV_STYLE_BORDER_COLOR,item->waiting?Amber:item->done?Accent:Line);  /* amber: not in Google yet */
     lv_obj_set_hidden(todo_tick[r],!item->done);
@@ -1926,6 +2155,7 @@ void todo_fill_row(int r,const deck_todo_t *item) {
     char due[32];const uint32_t color=todo_due_text(item->done?0:item->due,todo_today>0?todo_today:0,due,sizeof(due));
     set_text(todo_due[r],due);set_color(todo_due[r],LV_STYLE_TEXT_COLOR,color);
     set_color(todo_star[r],LV_STYLE_TEXT_COLOR,item->done?Muted:Amber);
+    todo_prepare_row(r,!item->done);
 }
 /* An arrow with nothing further that way fades into the row colour (not LVGL's disabled state: the theme greys it
    lighter). A tap on it still shakes the list. */
@@ -1943,7 +2173,7 @@ void sync_todo() {
     for(int k=0;k<todo_count;++k)memcpy(todo_order_ids[k],todo_list[todo_order[k]].id,sizeof(todo_order_ids[k]));
     const int pages=LV_MAX(1,(todo_count+TodoRows-1)/TodoRows);
     todo_page=LV_CLAMP(0,todo_page,pages-1);
-    for(int r=0;r<TodoRows;++r){const int k=todo_page*TodoRows+r;todo_fill_row(r,k<todo_count?&todo_list[todo_order[k]]:nullptr);}
+    todo_fill_rows();
     /* The header: how many are left and late, and what has not reached Google yet. */
     char problem[96],synced[8];bool auth=false;deck_model_todo_status(problem,sizeof(problem),&auth,synced,sizeof(synced));
     int open=0,late=0,done=0;
@@ -2073,6 +2303,9 @@ void build_todo(lv_obj_t *view) {
         lv_obj_set_hidden(row,true);
         bsp_display_cull_children(row);
     }
+#if __has_include("bsp/label_run.h")
+    for(auto code:{LV_EVENT_COVER_CHECK,LV_EVENT_DRAW_MAIN,LV_EVENT_DRAW_POST_END})lv_obj_add_event_cb(view,todo_draw_list,code,nullptr);
+#endif
     todo_empty=clear_box(todo_area,0,0,ContentW,AreaH);lv_obj_set_clickable(todo_empty,false);
     todo_empty_icon=glyph(todo_empty,ViewIcons[ViewTodo],ContentW/2,sc(150),sc(72),Line);
     todo_empty_title=label(todo_empty,"",0,sc(210),ContentW,fit(&fq_font_dejavu_bold_24),Muted);lv_obj_set_style_text_align(todo_empty_title,LV_TEXT_ALIGN_CENTER,0);
@@ -2113,9 +2346,13 @@ void set_view(int next) {
     if(next<0||next>=ViewCount)return;
     confirm_stop();  /* a hold on a confirm key does not outlive the screen it was made on */
     if(next!=view)wait_release_all();  /* nor does any other touch: a hidden key would still get its click */
+    pictures_hold();
     const int before=view;view=next;
     /* Hiding or showing the keys marks their area for redraw, which is not a change to the keys: their picture stays. */
     const bool fresh=shown_picture&&!shown_stale;
+    /* Opened before its picture is made (just left, or just changed), a full screen is drawn in strips instead. */
+    const bool in_strips=before!=view&&!drawer_open()&&idle_running()&&lv_screen_active()==screen&&(view==ViewKeys?!fresh:view_needs_strips());
+    if(in_strips)marks_off(screen);
     for(int i=0;i<ViewCount;++i)lv_obj_set_hidden(views[i],i!=view||drawer_open());
     shown_stale=!fresh;
     /* The keys come back as the picture of the shown page (kept for swipes) when nothing on it changed since: one DMA2D
@@ -2124,9 +2361,12 @@ void set_view(int next) {
         lv_area_t box;lv_obj_get_coords(keys_area,&box);bsp_display_show_picture(K->area,&box,lv_color_hex(Bg),shown_picture,box.x1);}
     if(view==ViewT3&&!t3_open_id[0]&&(t3_dirty||t3_version!=deck_model_t3_version()))build_t3();
     if(view==ViewTodo&&before!=ViewTodo){todo_settling=false;sync_todo();}
+    if(in_strips){lv_obj_update_layout(views[view]);marks_on(screen);}
     refresh_rail();
     lv_obj_update_layout(views[view]);
     update_tile_cuts();
+    if(before!=view)pictures_open();
+    if(in_strips)draw_in_strips(views[view]);
 }
 /* A short light on a rail button that ran something, so the tap is seen. */
 void flash_rail(int index) {
@@ -2553,7 +2793,18 @@ void show_ambient(bool on) {
     confirm_stop();wait_release_all();  /* a touch that is down now, on the clock or on a key, presses nothing on the next screen */
     deck_model_set_screen(on?DECK_SCREEN_AMBIENT:DECK_SCREEN_DECK);
     if(on){ambient_time[0]='\0';ambient_seen=0;}
-    if(!boot)lv_screen_load(on?ambient:screen);  /* the boot screen loads the one asked for when it ends */
+    if(boot)return;  /* the boot screen loads the one asked for when it ends */
+    /* Back on the deck, its screen comes from its picture as when the rail opens it. */
+    const bool fresh=shown_picture&&!shown_stale;
+    pictures_hold();
+    lv_screen_load(on?ambient:screen);
+    if(on)return;
+    shown_stale=!fresh;
+    update_tile_cuts();pictures_open();
+    if(view==ViewKeys&&fresh&&!drawer_open()&&!drag.on){
+        lv_area_t area;lv_obj_get_coords(keys_area,&area);
+        bsp_display_show_picture(K->area,&area,lv_color_hex(Bg),shown_picture,area.x1);
+    }
 }
 void ambient_touched(lv_event_t *) {
     if(deck_model_screen()!=DECK_SCREEN_AMBIENT)return;
@@ -2577,10 +2828,17 @@ void build_ambient() {
     lv_label_set_long_mode(ambient_line,LV_LABEL_LONG_WRAP);  /* a long weather line wraps */
     lv_obj_add_event_cb(ambient,ambient_touched,LV_EVENT_PRESSED,nullptr);
 }
+void fill_ambient();
 void update_ambient() {
     const int request=deck_model_take_screen_request();
+    /* The clock comes up with its time, date and weather set, in strips: it has many tiles. */
+    const bool coming=request==DECK_SCREEN_AMBIENT&&ambient&&lv_screen_active()!=ambient&&!boot;
+    if(coming)marks_off(ambient);
     if(request==DECK_SCREEN_AMBIENT)show_ambient(true);else if(request==DECK_SCREEN_DECK)show_ambient(false);
-    if(deck_model_screen()!=DECK_SCREEN_AMBIENT)return;
+    if(deck_model_screen()==DECK_SCREEN_AMBIENT)fill_ambient();
+    if(coming){lv_obj_update_layout(ambient);marks_on(ambient);draw_in_strips(ambient);}
+}
+void fill_ambient() {
     const char *now=time_service_time_text();
     char shown[sizeof(ambient_time)];snprintf(shown,sizeof(shown),"%s%s",now,time_service_meridiem());  /* "12:00" AM and PM differ */
     if(strcmp(shown,ambient_time)){snprintf(ambient_time,sizeof(ambient_time),"%s",shown);draw_big_clock(now,time_service_meridiem());lv_label_set_text(ambient_date,time_service_date_text());}
@@ -2675,6 +2933,7 @@ void show_notice(const char *text,int level,int seconds) {
     notice_until=millis()+static_cast<uint32_t>(seconds)*1000;
 }
 #include "quick_settings.inc"
+#include "view_pictures.inc"
 void update_notice() {
     if(notice&&static_cast<int32_t>(millis()-notice_until)>=0)close_notice();
     char text[DECK_NOTICE_MAX+1];int level=0,seconds=0;
@@ -2700,21 +2959,28 @@ void update_tile_cuts() {
         memmove(list+at+1,list+at,sizeof(int16_t)*(n-at));list[at]=static_cast<int16_t>(v);++n;
     };
     lv_obj_t *cards=nullptr;
-    bool t3_lanes_mode=false;
+    bool t3_lanes_mode=false,fast_list=false;
     if(lv_screen_active()==screen){
         if(drawer_open()){cards=drawer;t3_lanes_mode=true;}
         else if(view==ViewT3&&!t3_open_id[0]&&t3_area&&!lv_obj_is_hidden(t3_list)&&lv_obj_get_child_count(t3_area)>0){
-            cards=t3_area;t3_lanes_mode=true;
+            cards=t3_area;t3_lanes_mode=fast_list=true;
         } else {
             cards=view==ViewKeys?(drag.on?nullptr:K->area):view==ViewMixer?mixer_area:view==ViewStatus?stats_area:view==ViewDiscord?voice_cards:nullptr;
+            if(view==ViewTodo){cards=todo_area;t3_lanes_mode=fast_list=true;}
         }
         add(xs,nx,Rail);
     }
     if(cards&&!lv_obj_is_hidden(cards)){
         const uint32_t count=lv_obj_get_child_count(cards);
+        /* Lists drawn a tile at a time (draw_fast_rows) need no cut at each row: that made more tiles than LVGL keeps,
+         * and the header, joined to the first row, was then drawn with it the slow way. As tall as a draw buffer holds. */
+        if(fast_list){
+            lv_area_t at;lv_obj_get_coords(cards,&at);
+            for(int32_t y=at.y1;y<H;y+=138)add(ys,ny,y);
+        }
         for(uint32_t i=0;i<count;++i){
             lv_obj_t *card=lv_obj_get_child(cards,i);
-            if(lv_obj_is_hidden(card))continue;
+            if(lv_obj_is_hidden(card)||(fast_list&&(cards!=t3_area||static_cast<int>(i)<t3_count)))continue;
             lv_area_t at;lv_obj_get_coords(card,&at);
             if(!t3_lanes_mode)add(xs,nx,at.x1);
             add(ys,ny,at.y1);
@@ -2847,6 +3113,8 @@ extern "C" void ui_init(void) {
     lv_obj_add_event_cb(slide,slide_cover,LV_EVENT_COVER_CHECK,nullptr);lv_obj_add_event_cb(slide,slide_draw,LV_EVENT_DRAW_MAIN,nullptr);
     lv_display_add_event_cb(lv_obj_get_display(keys_area),keys_invalidated,LV_EVENT_INVALIDATE_AREA,nullptr);
     lv_display_register_vsync_event(lv_obj_get_display(keys_area),drag_vsync,nullptr);
+    lv_display_register_vsync_event(lv_obj_get_display(keys_area),idle_work,nullptr);
+    lv_display_add_event_cb(lv_obj_get_display(keys_area),picture_invalidated,LV_EVENT_INVALIDATE_AREA,nullptr);
     keys_veil=box(views[ViewKeys],Pad,Top+HeadH,ContentW,H-Top-HeadH-Top,0,Bg);lv_obj_set_clickable(keys_veil,false);
     lv_obj_set_hidden(keys_veil,true);
     page_dots=clear_box(views[ViewKeys],0,H-Top+(Top-sc(8))/2,LV_SIZE_CONTENT,sc(8));
@@ -3002,6 +3270,7 @@ extern "C" void ui_boot_start(void) {
 /* Shows one of the four screens (keys, T3 Code, mixer, status); used by the tests. */
 extern "C" void ui_show_view(int index) {if(screen)set_view(index);}
 extern "C" void ui_rotation_changed(void) {
+    drop_view_pictures();
     drop_picture(shown_picture);shown_stale=true;
     for(auto &side:ahead)drop_picture(side.picture);
     t3_drop_picture();
