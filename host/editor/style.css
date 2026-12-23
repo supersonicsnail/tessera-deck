@@ -327,7 +327,7 @@ body{background:#2b2b2b}
 .screen-card input[type=text]{width:280px}
 .lane-working{border-left-color:#4dd0e1}.lane-waiting{border-left-color:#ffb74d}.lane-idle{border-left-color:#3a4950}.lane-off{opacity:.6}
 .lane-done{border-left-color:#58e09b}.lane-failed{border-left-color:#ef5350}.lane-stopped{border-left-color:#7a8a92}
-.t3-card{flex-wrap:wrap}.t3-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.t3-card input[type=text]{width:320px;max-width:100%}
+.discord-channels{display:grid;gap:10px}.discord-channels .t3-row select{min-width:220px;max-width:100%}.t3-card{flex-wrap:wrap}.t3-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.t3-card input[type=text]{width:320px;max-width:100%}
 .t3-steps a{color:#4dd0e1}.t3-steps{display:block}.t3-steps ol{margin:0 0 12px;padding-left:20px;line-height:1.6}.t3-steps input[type=text]{flex:1;width:auto;min-width:240px}
 .t3-card input[type=password]{width:240px;max-width:100%}
 .todo-item{display:flex;align-items:center;gap:12px;padding:12px 16px}.todo-item .todo-title{flex:1;overflow-wrap:anywhere}

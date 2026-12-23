@@ -19,6 +19,8 @@ REDIRECT = 'http://localhost'
 EVENTS = ('VOICE_STATE_CREATE', 'VOICE_STATE_UPDATE', 'VOICE_STATE_DELETE', 'SPEAKING_START', 'SPEAKING_STOP')
 ID = re.compile(r'[1-9][0-9]{0,19}')
 PAGE = 6
+VOICE_TYPES = (2, 13)  # voice and stage channels
+BROWSE_SECONDS = 12
 
 
 class Refused(Exception):
@@ -155,7 +157,7 @@ def setup(folder, data=None):
         if not ID.fullmatch(app) or secrets_store.is_sealed(secret):
             raise ValueError('Enter your Discord application ID and client secret.')
         if len(channels) > 3 or any(not re.fullmatch(r'.{1,22} [1-9][0-9]{0,19}', row) for row in channels):
-            raise ValueError('Use up to three lines, each with a short name and a voice channel ID.')
+            raise ValueError('Choose up to three voice channels, each with a name of at most 22 characters.')
         if secret or app != settings.get('client_id') or data.get('authorize'):
             if not secret and app != settings.get('client_id'):
                 raise ValueError('Enter the client secret for this application.')
@@ -183,6 +185,7 @@ class Discord:
         self.stop = threading.Event()
         self.lock = threading.Lock()
         self.pending = {}
+        self.browsing = []
         self.status = 'Set up Discord in the editor'
         self.payload = json.dumps(dict(title=self.status, users=[]))
         self.ready = False
@@ -209,6 +212,48 @@ class Discord:
                 # Keep the last drag sample per person. Button presses remain ordered.
                 key = uid if action == 'volume' else uuid.uuid4().hex
                 self.pending[key] = (action, uid, msg.get('level'))
+
+    def browse(self, server=None):
+        """For the editor's picker: the servers the user is in, or one server's voice channels. The worker asks Discord."""
+        request = {'server': server, 'done': threading.Event(), 'result': None}
+        with self.lock:
+            if not self.ready:
+                raise ValueError(f'Discord is not connected: {self.status}')
+            self.browsing.append(request)
+        if not request['done'].wait(BROWSE_SECONDS):
+            with self.lock:
+                if request in self.browsing:
+                    self.browsing.remove(request)
+            raise ValueError('Discord did not answer. Try again.')
+        if request['result'] is None:
+            raise ValueError('Discord did not give that list. Try again.')
+        return request['result']
+
+    def answer_browsing(self, rpc=None):
+        with self.lock:
+            requests, self.browsing = self.browsing, []
+        try:
+            for request in requests if rpc else ():
+                try:
+                    request['result'] = self.listing(rpc, request['server'])
+                except (Refused, TimeoutError):
+                    pass
+        finally:  # also when the connection broke: nobody waits for a list that cannot come
+            for request in requests:
+                request['done'].set()
+
+    @staticmethod
+    def listing(rpc, server):
+        if server is None:
+            rows = rpc.call('GET_GUILDS').get('guilds')
+        else:
+            rows = [row for row in rpc.call('GET_CHANNELS', {'guild_id': server}).get('channels') or []
+                    if isinstance(row, dict) and row.get('type') in VOICE_TYPES]
+        rows = [{'id': row['id'], 'name': str(row.get('name') or 'No name')} for row in rows or []
+                if isinstance(row, dict) and isinstance(row.get('id'), str) and ID.fullmatch(row['id'])]
+        if server is None:  # channels stay in the order Discord gives them
+            rows.sort(key=lambda row: row['name'].casefold())
+        return {'servers' if server is None else 'channels': rows}
 
     def event(self, msg):
         evt = msg.get('evt') or ''
@@ -320,6 +365,7 @@ class Discord:
                 self.refresh(rpc)
             with self.lock:
                 jobs, self.pending = self.pending, {}
+            self.answer_browsing(rpc)
             for job in jobs.values():
                 try:
                     self.execute(rpc, *job)
@@ -356,6 +402,7 @@ class Discord:
                 with self.lock:
                     self.ready = False
                     self.pending.clear()
+                self.answer_browsing()
             self.publish(problem)
             self.stop.wait(self.delay)
             self.delay = min(30, self.delay * 2)

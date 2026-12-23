@@ -124,7 +124,29 @@ try {
   await page.click('#more-toggle'); await page.click('#discord-open');
   check(await page.getByLabel('Application ID', {exact: true}).isVisible(), 'Discord setup opens from Connect');
   check(await page.getByLabel('Client secret', {exact: true}).getAttribute('type') === 'password', 'Discord secret is masked');
-  await page.getByLabel('Channel name and ID').fill('Lobby 123456789');
+  // The voice channel picker, with stand-in answers from Discord: two servers, one channel chosen, renamed and saved.
+  await page.click('text=Choose a voice channel …');
+  await page.getByText(/not running/i).last().waitFor({timeout: 5000});
+  check(await page.getByRole('button', {name: 'Try again'}).isVisible(), 'Discord picker: says the host is not running and offers another try');
+  await page.route('**/command/discord-browse', route => route.fulfill({json: route.request().postDataJSON().server === '20'
+    ? {channels: [{id: '201', name: 'Lobby'}, {id: '202', name: 'A channel with a very long name'}]}
+    : {servers: [{id: '10', name: 'Book club'}, {id: '20', name: 'Game night'}]}}));
+  await page.getByRole('button', {name: 'Try again'}).click();
+  await page.getByLabel('Server', {exact: true}).selectOption({label: 'Game night'});
+  await page.getByLabel('Voice channel', {exact: true}).selectOption({label: 'A channel with a very long name'});
+  check(await page.getByLabel('Name on the panel for channel 1').inputValue() === 'A channel with a very', 'Discord picker: a long name is cut for the panel');
+  await page.getByLabel('Name on the panel for channel 1').fill('Raid'); await page.keyboard.press('Tab');
+  const discordAxe = await new AxeBuilder({page}).include('#screens-view').analyze();
+  check(discordAxe.violations.length === 0, 'Discord page: axe rules ' + discordAxe.violations.map(v => v.id).join(', '));
+  if (process.env.SMOKE_SHOTS) await page.locator('#screens-view').screenshot({path: join(process.env.SMOKE_SHOTS, 'discord-picker.png')});
+  let discordSaved;
+  await page.route('**/command/discord-setup', route => { discordSaved = route.request().postDataJSON(); return route.fulfill({json: {client_id: '1', channels: discordSaved.channels}}); });
+  await page.getByRole('button', {name: 'Save', exact: true}).click();
+  await page.waitForTimeout(300);
+  check(discordSaved?.channels === 'Raid 202', 'Discord picker: saves the chosen channel under its new name');
+  await page.getByRole('button', {name: 'Remove', exact: true}).click();
+  check(await page.getByLabel('Name on the panel for channel 1').count() === 0, 'Discord picker: a channel can be removed');
+  await page.unroute('**/command/discord-browse'); await page.unroute('**/command/discord-setup');
   await page.click('.rail-item[aria-label="Keys"]');
   const t3 = spawn(process.env.PYTHON || 'python', ['tests/fake_t3_server.py'], {cwd: root});
   try {
