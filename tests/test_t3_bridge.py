@@ -99,6 +99,48 @@ class SetupLine(unittest.TestCase):
                 self.assertEqual(stored.stat().st_mode & 0o777, 0o600)
             self.assertEqual(bridge.main(['setup', 'not a line']), 2)
 
+    def test_serve_panel_forwards_width_and_snooze_duration(self):
+        seen = []
+
+        class FakePanel:
+            def __init__(self):
+                self.lines = [
+                    json.dumps({'type': 't3', 'do': 'open', 'id': '0000000a', 'w': 626}, separators=(',', ':')),
+                    json.dumps({'type': 't3', 'do': 'snooze', 'id': '0000000a', 'for': '3h'}, separators=(',', ':')),
+                ]
+                self.closed = False
+
+            def read_lines(self):
+                if self.lines:
+                    return [self.lines.pop(0)]
+                stop.set()
+                return []
+
+            def send_line(self, line):
+                pass
+
+            def close(self):
+                self.closed = True
+
+        class FakeService:
+            def attach(self, sink):
+                pass
+
+            def detach(self):
+                pass
+
+            def act(self, msg):
+                seen.append(msg)
+
+        stop = threading.Event()
+        panel = FakePanel()
+        bridge.serve_panel(panel, FakeService(), stop)
+        self.assertTrue(panel.closed)
+        self.assertEqual(seen, [
+            {'do': 'open', 'id': '0000000a', 'w': 626},
+            {'do': 'snooze', 'id': '0000000a', 'for': '3h'},
+        ])
+
 
 @unittest.skipUnless(EXE, 'build/sim/virtual_panel is missing (run `.local/devenv/dev sim-build`)')
 class BridgeOverWifi(unittest.TestCase):

@@ -4,11 +4,14 @@ The fake T3 below answers with the shapes the real T3 Code 0.1.15 gave on 2026-1
 AskUserQuestion shows status 'running' in the list; only the pending-request list tells it is waiting)."""
 from __future__ import annotations
 
+import base64
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 import urllib.error
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,8 +39,9 @@ REQUEST = {'requestId': REQUEST_ID, 'questions': [{
 
 
 class FakeT3:
-    def __init__(self, threads, pending=None, texts=None):
+    def __init__(self, threads, pending=None, texts=None, settled_pages=None):
         self.threads, self.pending, self.texts = threads, pending or {}, texts or {}
+        self.settled_pages = settled_pages or {}
         self.calls = []
 
     def call(self, tool, arguments):
@@ -46,6 +50,9 @@ class FakeT3:
             return {'projects': [{'id': 'p1', 'title': 'tessera-deck mods'}, {'id': 'p2', 'title': 'Background Setup'}],
                     'nextCursor': None}
         if tool == 't3_thread_list':
+            if arguments.get('settled'):
+                cursor = arguments.get('cursor', 0)
+                return self.settled_pages.get(cursor, {'threads': [], 'nextCursor': None})
             wanted = arguments.get('statuses')
             return {'threads': [t for t in self.threads if not wanted or t['status'] in wanted]}
         if tool == 't3_pending_request':
@@ -343,6 +350,85 @@ class TextTest(unittest.TestCase):
     def test_an_empty_message_still_tells_the_panel(self):
         self.assertEqual([json.loads(line) for line in t3_link.text_payloads('d', '')],
                          [{'id': t3_link.handle('d'), 'i': 0, 'n': 1, 't': ''}])
+
+
+class HistoryAndTilesTest(unittest.TestCase):
+    def test_settled_history_paging_and_restore(self):
+        page0 = [thread('s1', 'Old fix', 'completed', settled=True),
+                 thread('s2', 'Older fix', 'completed', settled=True)]
+        page1 = [thread('s3', 'Ancient fix', 'completed', settled=True)]
+        fake = FakeT3([], settled_pages={0: {'threads': list(page0), 'nextCursor': 2},
+                                         2: {'threads': list(page1), 'nextCursor': None}})
+        link, sent = link_with(fake)
+
+        self.assertEqual(link.act({'do': 'settled', 'id': ''}), '')
+        cmd, payload = sent[-1]
+        self.assertEqual(cmd, 'AD_T3')
+        self.assertTrue(payload['history'])
+        self.assertFalse(payload['prev'])
+        self.assertTrue(payload['more'])
+        self.assertEqual([lane['n'] for lane in payload['t3']], ['Old fix', 'Older fix'])
+
+        self.assertEqual(link.act({'do': 'older', 'id': ''}), '')
+        _, payload = sent[-1]
+        self.assertTrue(payload['history'])
+        self.assertTrue(payload['prev'])
+        self.assertFalse(payload['more'])
+        self.assertEqual([lane['n'] for lane in payload['t3']], ['Ancient fix'])
+
+        self.assertEqual(link.act({'do': 'newer', 'id': ''}), '')
+        _, payload = sent[-1]
+        self.assertFalse(payload['prev'])
+        self.assertTrue(payload['more'])
+
+        self.assertEqual(link.act({'do': 'restore', 'id': 'deadbeef'}), 'Refresh settled threads')
+        fake.settled_pages[0]['threads'] = [page0[1]]
+        self.assertEqual(link.act({'do': 'restore', 'id': t3_link.handle('s1')}), '')
+        self.assertIn(('t3_thread_organize', {'threadId': 's1', 'action': 'unsettle'}), fake.calls)
+        self.assertEqual([lane['n'] for lane in sent[-1][1]['t3']], ['Older fix'])
+
+    def test_image_payloads_chunks_valid_rle_and_ignores_invalid_or_failed_render(self):
+        # 256 x 2 = 512 pixels -> three runs: 200 + 200 + 112
+        runs = bytes([200, 0x18, 0xE3, 200, 0x18, 0xE3, 112, 0xFF, 0xFF])
+        encoded = base64.b64encode(runs).decode('ascii')
+        fake_proc = subprocess.CompletedProcess(['node'], 0, stdout=f'2:{encoded}'.encode('ascii'))
+        with patch.object(t3_link.subprocess, 'run', return_value=fake_proc):
+            lines = [json.loads(line) for line in t3_link.image_payloads('d', '# Hi', 256)]
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(lines[0], {'id': t3_link.handle('d'), 'w': 256, 'h': 2, 'i': 0,
+                                    'n': len(encoded), 'd': encoded})
+
+        # Multi-chunk output (> 960 base64 chars)
+        many_runs = bytes([1, 0x18, 0xE3]) * 512  # 512 pixels -> 1536 raw bytes -> 2048 base64 chars
+        many_b64 = base64.b64encode(many_runs).decode('ascii')
+        fake_proc_many = subprocess.CompletedProcess(['node'], 0, stdout=f'2:{many_b64}'.encode('ascii'))
+        with patch.object(t3_link.subprocess, 'run', return_value=fake_proc_many):
+            chunks = [json.loads(line) for line in t3_link.image_payloads('d', '# Hi', 256)]
+        self.assertEqual(len(chunks), 3)
+        self.assertTrue(all(len(c['d']) <= 960 and len(c['d']) % 4 == 0 for c in chunks))
+        self.assertEqual(''.join(c['d'] for c in chunks), many_b64)
+
+        # Bad pixel sum or failed process yields nothing
+        bad_runs = base64.b64encode(bytes([10, 0, 0])).decode('ascii')
+        with patch.object(t3_link.subprocess, 'run',
+                          return_value=subprocess.CompletedProcess(['node'], 0, stdout=f'2:{bad_runs}'.encode('ascii'))):
+            self.assertEqual(list(t3_link.image_payloads('d', '# Hi', 256)), [])
+        with patch.object(t3_link.subprocess, 'run', side_effect=OSError('no node')):
+            self.assertEqual(list(t3_link.image_payloads('d', '# Hi', 256)), [])
+        self.assertEqual(list(t3_link.image_payloads('d', '# Hi', 100)), [])  # width out of bounds
+
+    def test_open_with_width_emits_tiles_after_text(self):
+        fake = FakeT3([thread('d', 'Rich msg', 'completed')], texts={'d': '**bold**'})
+        link, sent = link_with(fake)
+        link.tick()
+        runs = base64.b64encode(bytes([200, 0x18, 0xE3, 200, 0x18, 0xE3, 112, 0x18, 0xE3])).decode('ascii')
+        proc = subprocess.CompletedProcess(['node'], 0, stdout=f'2:{runs}'.encode('ascii'))
+        with patch.object(t3_link.subprocess, 'run', return_value=proc):
+            self.assertEqual(link.act({'do': 'open', 'id': t3_link.handle('d'), 'w': 256}), '')
+        commands = [c for c, _ in sent]
+        self.assertIn('AD_T3_TEXT', commands)
+        self.assertIn('AD_T3_TILE', commands)
+        self.assertLess(commands.index('AD_T3_TEXT'), commands.index('AD_T3_TILE'))
 
 
 class FakeReply(io.BytesIO):

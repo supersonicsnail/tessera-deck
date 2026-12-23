@@ -938,6 +938,10 @@ static void usb_console_task(void *)
             link_printf("AD_T3_DETAIL %s\n", deck_model_t3_detail_from_json(line + 13) ? "OK" : "INVALID");
             host_link_flush();
         }
+        if (!overflow && strncmp(line, "AD_T3_TILE ", 11) == 0) {
+            if (!deck_model_t3_tile_from_json(line + 11)) link_printf("AD_T3_TILE INVALID\n");
+            host_link_flush();
+        }
         if (!overflow && strncmp(line, "AD_T3_TEXT ", 11) == 0) {
             link_printf("AD_T3_TEXT %s\n", deck_model_t3_text_from_json(line + 11) ? "OK" : "INVALID");
             host_link_flush();

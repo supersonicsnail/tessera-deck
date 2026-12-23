@@ -21,6 +21,7 @@ on:
       - host/secrets_store.py
       - host/substitution.py
       - host/t3_link.py
+      - host/t3_render/**
       - host/t3_service.py
       - host/requirements.lock
       - .github/workflows/t3-bridge.yml
@@ -41,6 +42,7 @@ on:
       - host/secrets_store.py
       - host/substitution.py
       - host/t3_link.py
+      - host/t3_render/**
       - host/t3_service.py
       - host/requirements.lock
       - .github/workflows/t3-bridge.yml

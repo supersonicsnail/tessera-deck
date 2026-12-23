@@ -23,6 +23,8 @@ import base64
 import hashlib
 import json
 import secrets
+import subprocess
+from pathlib import Path
 import threading
 import time
 import urllib.error
@@ -377,6 +379,28 @@ def text_payloads(thread_id: str, text: str) -> list[str]:
     return [_line({'id': tag, 'i': index, 'n': len(pieces), 't': piece}) for index, piece in enumerate(pieces)]
 
 
+def image_payloads(tid: str, text: str, width: int):
+    """Optional local renderer. Each four base64 characters encode a run (count, RGB565 high, low)."""
+    script = Path(__file__).with_name('t3_render') / 'render.mjs'
+    if not text or not 256 <= width <= 1024 or not script.is_file():
+        return
+    try:
+        result = subprocess.run(['node', str(script), str(width)], input=text[:TEXT_MAX].encode(),
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15, check=True)
+        height, data = result.stdout.decode('ascii').split(':', 1)
+        height = int(height)
+        if not 1 <= height <= 4800 or not 0 < len(data) <= 1048576 or len(data) % 4:
+            return
+        runs = base64.b64decode(data, validate=True)
+        if not all(runs[::3]) or sum(runs[::3]) != width * height:
+            return
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return  # plain text was sent first
+    for offset in range(0, len(data), 960):
+        yield _line({'id': handle(tid), 'w': width, 'h': height, 'i': offset, 'n': len(data),
+                     'd': data[offset:offset + 960]})
+
+
 def latest_text(items: list[dict]) -> str:
     """The newest agent message's text in a t3_thread_read answer."""
     for item in sorted(items or [], key=lambda item: item.get('position', 0), reverse=True):
@@ -478,6 +502,10 @@ class T3Link:
         self.activity: dict[str, str] = {}
         self.read_at: dict[str, str] = {}           # thread id -> updatedAt its activity was read at
         self.shown: list[dict] = []
+        self.width = 0
+        self.history = {}
+        self.cursors = [0]
+        self.next_cursor = None
         self.opened = ''                             # the thread the panel has open
         self.opened_key = None
         self.feed = feed
@@ -581,8 +609,11 @@ class T3Link:
         data = self.client.call('t3_thread_read', {'threadId': tid, 'limit': 6, 'maxCharsPerItem': TEXT_MAX})
         self.offered = suggestion
         self.send('AD_T3_DETAIL', detail_payload(thread, self.projects, request, suggestion))
-        for line in text_payloads(tid, latest_text(data.get('items', []))):
+        text = latest_text(data.get('items', []))
+        for line in text_payloads(tid, text):
             self.send('AD_T3_TEXT', line)
+        for line in image_payloads(tid, text, self.width):
+            self.send('AD_T3_TILE', line)
         self.opened_key = key
 
     def close(self):
@@ -590,10 +621,38 @@ class T3Link:
         if self.feed:
             self.feed.watch('')
 
+    def _history_page(self, cursors):
+        page = self.client.call('t3_thread_list', {'allProjects': True, 'settled': True,
+                                                   'cursor': cursors[-1], 'limit': MAX_LANES})
+        rows = [dict(t, _state='idle') for t in page.get('threads', []) if t.get('settled') and t.get('threadId')]
+        if not rows and len(cursors) > 1:
+            return self._history_page(cursors[:-1]) if len(cursors) == 2 else self._history_page([0])
+        self.cursors, self.next_cursor = cursors, page.get('nextCursor')
+        self.history = {handle(t['threadId']): t['threadId'] for t in rows}
+        payload = json.loads(lanes_payload(rows, self.projects, {}))
+        payload.update(history=True, prev=len(cursors) > 1, more=self.next_cursor is not None)
+        self.send('AD_T3', _line(payload))
+
     def act(self, message: dict) -> str:
         """Carry out one tap from the panel. Returns '' or a short reason it could not be done, for a notice."""
         what, tag = message.get('do'), str(message.get('id', ''))
         try:
+            if what == 'settled':
+                self._history_page([0])
+                return ''
+            if what == 'older' and self.next_cursor is not None:
+                self._history_page([*self.cursors, self.next_cursor])
+                return ''
+            if what == 'newer' and len(self.cursors) > 1:
+                self._history_page(self.cursors[:-1])
+                return ''
+            if what == 'restore':
+                if tag not in self.history:
+                    return 'Refresh settled threads'
+                self.client.call('t3_thread_organize', {'threadId': self.history.pop(tag), 'action': 'unsettle'})
+                self.listed_at = 0
+                self._history_page(self.cursors)
+                return ''
             if what == 'close':
                 self.close()
                 return ''
@@ -608,6 +667,7 @@ class T3Link:
                 return 'That thread is gone'
             tid = thread['threadId']
             if what == 'open':
+                self.width = message.get('w') if type(message.get('w')) is int else 0
                 self.opened, self.opened_key = tid, None
                 self._send_detail(force=True)
             elif what == 'answer':

@@ -322,7 +322,8 @@ static const char* const T3Lanes=R"({"t3":[
  {"id":"0000000c","n":"Nightly build","p":"tessera-deck","s":"d","x":"Merged","at":"09:40"}]})";
 static const char* const T3Question=R"({"id":"0000000a","n":"Pick the scroll approach","p":"tessera-deck","k":"abc123_-","s":"w",
  "q":[{"h":"Scrolling","t":"How should long messages scroll?","o":["Snapshot","Label","Pages"]}],"r":["Now open a pull request"]})";
-static void press(const char* text){auto* found=find(lv_screen_active(),text);if(!found)fprintf(stderr,"no label %s\n",text);assert(found);lv_area_t area;lv_obj_get_coords(found,&area);tap((area.x1+area.x2)/2,(area.y1+area.y2)/2);}
+static lv_obj_t* find_shown(lv_obj_t* root,const char* text){if(lv_obj_check_type(root,&lv_label_class)&&!strcmp(lv_label_get_text(root),text)&&shown(root))return root;for(uint32_t i=0;i<lv_obj_get_child_count(root);++i)if(auto* result=find_shown(lv_obj_get_child(root,i),text))return result;return nullptr;}
+static void press(const char* text){auto* found=find_shown(lv_screen_active(),text);if(!found)fprintf(stderr,"no label %s\n",text);assert(found);lv_area_t area;lv_obj_get_coords(found,&area);tap((area.x1+area.x2)/2,(area.y1+area.y2)/2);}
 static void t3_back(){press(LV_SYMBOL_LEFT);}  /* the opened thread's Back button (the keys' one is on a hidden screen) */
 static void test_t3_lanes(){
     /* T3 Code: one lane per thread, the waiting one first and called out; nothing jumps to the screen by itself. */
@@ -364,7 +365,7 @@ static void test_t3_words_change_in_place(){
 static void test_t3_open_answer_close(){
     /* A tap opens the thread; its question's options answer it by number; Back closes it. */
     keep_host(1000);while(!taken().empty()){}
-    press("Pick the scroll approach");assert(taken()==R"({"type":"t3","do":"open","id":"0000000a"})"&&taken().empty());
+    press("Pick the scroll approach");assert(taken()==R"({"type":"t3","do":"open","id":"0000000a","w":626})"&&taken().empty());
     assert(visible("Loading\xE2\x80\xA6"));
     assert(deck_model_t3_detail_from_json(T3Question));
     assert(deck_model_t3_text_from_json(R"({"id":"0000000a","i":0,"n":2,"t":"## The plan\n\nDraw the **message** once, "})"));
@@ -407,7 +408,35 @@ static void test_t3_open_answer_close(){
     assert(deck_model_t3_text("0000000a",text,sizeof(text),&version)<0&&deck_model_t3_text("0000000c",text,sizeof(text),&version)>0);
     t3_back();while(!taken().empty()){}
 }
+static void test_t3_history_and_tiles(){
+    /* Settled-thread history paging + restore, and bounded AD_T3_TILE picture assembly. */
+    keep_host(1000);while(!taken().empty()){}
+    press("Settled threads");assert(taken()==R"({"type":"t3","do":"settled","id":""})"&&taken().empty());
+    assert(deck_model_t3_from_json(R"({"history":true,"prev":false,"more":true,"t3":[
+     {"id":"0000001a","n":"Archived refactor","p":"tessera-deck","s":"i","x":"","at":"08:00"}]})"));
+    updates();assert(visible("Archived refactor")&&visible("Restore")&&visible("Older")&&!visible("Newer"));
+    press("Older");assert(taken()==R"({"type":"t3","do":"older","id":""})"&&taken().empty());
+    press("Restore");assert(taken()==R"({"type":"t3","do":"restore","id":"0000001a"})"&&taken().empty());
+    press("Back");updates();assert(taken().empty()&&visible("Pick the scroll approach"));
+
+    /* Open thread and send a valid 626x2 (1252 px) RLE picture in two chunks: 5 runs of 250 + 1 run of 2. */
+    press("Pick the scroll approach");assert(taken()==R"({"type":"t3","do":"open","id":"0000000a","w":626})");
+    assert(deck_model_t3_detail_from_json(T3Question));updates();
+    /* Bad width, wrong id, out-of-order offset, or bad pixel count are refused. */
+    assert(!deck_model_t3_tile_from_json(R"({"id":"0000000a","w":100,"h":2,"i":0,"n":4,"d":"AAAA"})"));
+    assert(!deck_model_t3_tile_from_json(R"({"id":"0000000b","w":626,"h":2,"i":0,"n":4,"d":"AAAA"})"));
+    assert(!deck_model_t3_tile_from_json(R"({"id":"0000000a","w":626,"h":2,"i":4,"n":8,"d":"AAAA"})"));
+    assert(!deck_model_t3_tile_from_json(R"({"id":"0000000a","w":626,"h":2,"i":0,"n":4,"d":"CgAA"})"));
+    /* 6 runs x 3 bytes = 18 bytes -> 24 base64 chars (12 + 12): 5x(250,0x18,0xE3) + 1x(2,0xFF,0xFF). */
+    /* Base64 of [250,0x18,0xe3] is "+hjj"; [2,0xff,0xff] is "Av//". */
+    assert(deck_model_t3_tile_from_json(R"({"id":"0000000a","w":626,"h":2,"i":0,"n":24,"d":"+hjj+hjj+hjj"})"));
+    assert(deck_model_t3_tile_from_json(R"({"id":"0000000a","w":626,"h":2,"i":12,"n":24,"d":"+hjj+hjjAv//"})"));
+    updates();
+    assert(!visible("Loading the latest message\xE2\x80\xA6"));
+    t3_back();while(!taken().empty()){}
+}
 static void test_discord(){
+    keep_host(1000);while(!taken().empty()){}
     assert(deck_model_rail_from_json(R"({"rail":[{"k":"keys"},{"k":"discord"}]})"));
     const uint32_t v0=deck_model_discord_version();
     assert(deck_model_discord_from_json(R"({"title":"Lobby","ready":true,"page":0,"pages":0,"channels":["Gaming"],"users":[{"id":"123","name":"Alex","level":180,"speaking":true}]})"));
@@ -1006,7 +1035,7 @@ int main(int argc,char** argv){
      {"confirm key",test_confirm_key},{"swipe goes back",test_swipe_goes_back},{"feedback queue",test_feedback_queue},
      {"feedback after a page change",test_feedback_after_page_change},
      {"host disconnect and reconnect",test_host_disconnect_reconnect},{"T3 lanes",test_t3_lanes},{"T3 words change in place",test_t3_words_change_in_place},{"T3 settle and snooze",test_t3_settle_and_snooze},
-     {"T3 open, answer and close",test_t3_open_answer_close},{"discord",test_discord},{"mixer",test_mixer},{"rail shortcuts",test_rail_shortcuts},
+     {"T3 open, answer and close",test_t3_open_answer_close},{"T3 history and tiles",test_t3_history_and_tiles},{"discord",test_discord},{"mixer",test_mixer},{"rail shortcuts",test_rail_shortcuts},
      {"rail back after a shortcut",test_rail_back_after_shortcut},{"panel lock",test_panel_lock},{"lock covers T3 and mixer",test_lock_covers_t3_and_mixer},{"about sheet",test_about_sheet},
      {"status screen",test_status_screen},{"image cache",test_image_cache},{"image upload with acknowledgements",test_image_upload_ack},{"key styling",test_key_styling},
      {"tap after a layout swap",test_tap_after_layout_swap},{"image fills its key",test_image_fills_its_key},
