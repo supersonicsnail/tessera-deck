@@ -39,7 +39,7 @@ The host and the panel talk over UART0 of the ESP32-P4 at 921600 baud, through t
 | `AD_T3_DETAIL {…}` | `AD_T3_DETAIL OK` or `INVALID` | The thread the panel has open: its questions and an optional suggested next message from T3. |
 | `AD_T3_TEXT {"id":"…","i":N,"n":N,"t":"…"}` | `AD_T3_TEXT OK` or `INVALID` | Piece `i` of `n` of the open thread's latest message. |
 | `AD_T3_TILE {"id":"…","w":N,"h":N,"i":N,"n":N,"d":"…"}` | `AD_T3_TILE INVALID` on error (silent on OK) | Chunk of a base64-encoded RGB565 run-length picture (`3` bytes per run: count `1..255`, big-endian RGB565) for the open thread's rendered message (`w` in `256..1024`, `h` in `1..4800`, total base64 chars `n` ≤ `1,048,576`, chunk `d` ≤ `960` chars, multiples of `4`). Sent after `AD_T3_TEXT`; the panel keeps plain text if no tiles arrive or memory is short. |
-| `AD_MIXER {"faders":[…]}` | `AD_MIXER OK` or `INVALID` | The mixer screen, up to 5 faders (protocol 4). |
+| `AD_MIXER {"faders":[…]}` | `AD_MIXER OK` or `INVALID` | The mixer screen, up to `fadersMax` (7) faders: speaker, up to 5 programs and microphone (protocol 4). |
 | `AD_STATS {"stats":[…]}` | `AD_STATS OK` or `INVALID` | The status screen, up to `statsMax` readings, 8 when the panel does not send it (protocol 4). |
 | `AD_RAIL {"rail":[…]}` | `AD_RAIL OK` or `INVALID` | The rail's buttons, at most 7 (protocol 4). |
 | `AD_TODO {"i":N,"n":N,"ack":N,"items":[…]}` | `AD_TODO OK` or `INVALID` | Piece `i` of `n` of the to-do list, up to `todoMax` (40) tasks. Sent only to a panel with `todoMax`. See [To-do screen](#to-do-screen). |
@@ -97,7 +97,7 @@ A color is a hex string. A wrong color, an unknown `k` or a missing name makes t
 
 | Message | When | What the host does |
 |---|---|---|
-| `{"type":"info","boardId":"tessera-p4-ws10","firmwareVersion":"…","protocol":5,"bootId":N,"uptime":N,"heap":N,"psramFree":N,"w":N,"h":N,"imgCache":N,"reset":"…","ota":1,"imgAck":1,"notify":1,"statsMax":12,"layoutMax":N,"imgSize":112,"imgBpp":3,"imgHas":1,"railMax":7,"fadersMax":5,"t3Max":6,"layoutSaved":N,"draws":N,"drawMaxMs":N,"cols":7,"rows":4,"grids":[[6,3],[7,4],[8,4]]}` | The answer to `get_info` | Accepts a board id from `BOARD_IDS` in `host/panel_serial.py` and a supported protocol. See [Handshake fields](#handshake-fields). |
+| `{"type":"info","boardId":"tessera-p4-ws10","firmwareVersion":"…","bootId":N,"protocol":6,"cols":7,"rows":4,"grids":[[6,3],[7,4],[8,4]],"uptime":N,"heap":N,"psramFree":N,"w":1280,"h":800,"imgCache":16777216,"reset":"…","ota":1,"imgAck":1,"bin":16384,"quick":1,"notify":1,"statsMax":12,"layoutMax":16384,"imgSize":112,"imgHas":1,"imgBpp":3,"railMax":7,"fadersMax":7,"t3Max":6,"discordMax":6,"todoMax":40,"ahead":1,"wifi":{"state":"…","ssid":"…","ip":"…","rssi":N},"link":"usb","devices":N,"linkPort":5747,"wifiScan":1,"layoutSaved":N,"draws":N,"drawMaxMs":N}` | The answer to `get_info` | Accepts a board id from `BOARD_IDS` in `host/panel_serial.py` and a supported protocol. See [Handshake fields](#handshake-fields). |
 | `{"type":"deck_event","id":N,"button":N,"label":"…","hold":true}` | A key was pressed. `hold` is present for a long press. `button` is the key's slot in the panel's grid. | Runs the key's actions. |
 | `{"type":"wake"}` | A touch woke the dimmed panel. | Resets the idle timer. No key is pressed. |
 | `{"type":"brightness","level":N}` | The brightness slider was released. | Stores the level (1 to 100). |
@@ -133,7 +133,8 @@ A color is a hex string. A wrong color, an unknown `k` or a missing name makes t
 | `cols`, `rows`, `grids` | Protocol 5 only: the panel's key grid, and every grid `AD_GRID` can switch to, as `[[6,3],[7,4],[8,4]]`. A panel without them is 6 × 3. See [Key grids](GRID.md). |
 | `ahead` | `1` when the panel keeps the pages either side of the shown one. See [Pages kept ahead](#pages-kept-ahead). Missing on older firmware. |
 | `layoutMax` | The largest layout in bytes `AD_CFG` takes. Missing on older firmware, which takes 8,192. |
-| `imgSize`, `railMax`, `fadersMax` | The key image size in pixels (160 for 6×3, 112 for 7×4, 104 for 8×4, 72 on older panels), and how many rail buttons (7) and faders (5) the panel shows. Missing on older firmware, which has those values. |
+| `imgSize`, `imgBpp`, `imgHas` | The key image size in pixels (`160` for 6×3, `112` for 7×4, `104` for 8×4, `72` on older panels), decoded bytes per pixel (`3` for RGB565A8; `4` on older panels), and `1` when the panel supports `AD_IMG_HAS` lookup against RAM and LittleFS. |
+| `railMax`, `fadersMax` | How many rail buttons (7) and mixer faders (7: speaker, up to 5 programs and microphone) the panel shows. |
 | `t3Max` | How many threads the T3 screen shows (6). Only a panel that sends it gets `AD_T3`. |
 | `todoMax` | How many tasks the to-do screen keeps (40). Only a panel that sends it gets `AD_TODO` and a `todo` rail button. |
 | `discordMax` | How many users per page the Discord voice screen shows (6). Only a panel that sends it gets `AD_DISCORD` and a `discord` rail button. |

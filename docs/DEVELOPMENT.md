@@ -41,7 +41,7 @@ host/            The host, for Windows and Linux
   deckctl.py           Command line for the control API, adapters and hooks
   control_api.py       Local API with scoped tokens and the event stream
   action_runner.py     Bounded, killable command execution
-  cockpit.py           Payloads for the agents, mixer and status screens and the rail
+  cockpit.py           Payloads for the T3 Code, To-do, Discord, mixer and status screens and the rail
   widgets.py           Content of the wide-key widgets
   permission.py        Claude Code permission questions on the panel
   agent_activity.py    What the AI tools are doing
@@ -130,7 +130,7 @@ idf.py -B build/idf6 build
 python ../tools/package_firmware.py build/idf6 ../dist    # writes dist/tessera-firmware-<version>.zip
 ```
 
-The first build downloads LVGL and the other components into `esp/managed_components/` (not in git). `dependencies.lock` pins their versions. `VERSION` sets the firmware version, and a change to it reconfigures the build. The flash layout is in `partitions.csv` (two 6 MB app slots and a 4 MB storage partition, so the upper 16 MB of the 32 MB flash are unused). The screen is drawn by one thread (`CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT=1` in `sdkconfig.defaults`); two threads garbled text and icons, see [the original project's measurements](https://github.com/catorendal-a11y/tessera-deck/blob/main/VERIFICATION.md#screen-speed). Install a package with *Panel firmware and updates …* in the editor, or by hand as [INSTALL.md](INSTALL.md) describes.
+The first build downloads LVGL and the other components into `esp/managed_components/` (not in git). `dependencies.lock` pins their versions. `VERSION` sets the firmware version, and a change to it reconfigures the build. The flash layout is in `partitions.csv` (32 MB flash: two 8 MB app slots, 2 MB `c5fw` for a future C5 image, 12 MB `images` LittleFS for persistent key images, and ~2 MB `storage` mounted as LittleFS for the offline layout and to-do list). The screen is drawn by one thread (`CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT=1` in `sdkconfig.defaults`); two threads garbled text and icons, see [the original project's measurements](https://github.com/catorendal-a11y/tessera-deck/blob/main/VERIFICATION.md#screen-speed). Install a package with *Panel firmware and updates …* in the editor, or by hand as [INSTALL.md](INSTALL.md) describes.
 
 ## Native LVGL tests and render tools
 
@@ -142,7 +142,7 @@ cmake --build build/native
 build\native\test_ui.exe build\previews
 ```
 
-`test_ui` asserts on the model and the UI: image cache limits, key colors, the ambient screen, hold events, the rail, the agents, mixer and status screens, wide keys and text contrast. It writes 1280 x 800 frames as `.ppm` files to the folder you give. `TESSERA_ROTATION=90` or `270` creates the screen as the 800 x 1280 portrait panel turned to landscape, as on the board, and sends every tap as the raw point the touch controller would report; CI runs both.
+`test_ui` asserts on the model and the UI: image cache limits, key colors, the ambient screen, hold events, the rail, the T3 Code, to-do, Discord, mixer and status screens, wide keys and text contrast. It writes 1280 x 800 frames as `.ppm` files to the folder you give. `TESSERA_ROTATION=90` or `270` creates the screen as the 800 x 1280 portrait panel turned to landscape, as on the board, and sends every tap as the raw point the touch controller would report; CI runs both.
 
 The UI is laid out in units of the original 1024 x 600 design, and `sc()` scales every length by 1.25 to 1280 x 800. Text outside the keys is one size up (DejaVu 30 and 34, bold 30, 34 and 50, Montserrat 60 for the status values, all in `esp/main/ui/fonts`). Inside a key, lengths and type follow the key's own size: 7 x 4 keys are about 145 x 159 px and are drawn like the 138 x 160 keys of the original design; the larger 6 x 3 keys get the larger type, the smaller 8 x 4 keys the smaller.
 
@@ -188,7 +188,7 @@ A run in the dev container (Release build, 7 x 4 keys) gave:
 | Taps dropped, of 12 | 0 | 0 |
 | Blank keys, re-requests, disagreements | 0 | 0 |
 
-Still icons fit in the 8 MiB cache on all four pages. A 12-frame icon takes 249 kB once decoded, so the cache holds 33 of them; four pages need 62, so by the time a page comes back its own icons are gone and every switch sends 15 images again. At 92 kB/s that takes about 45 s. With `--pages 2 --frames 12` both pages stay in the cache and a switch costs 1.7 kB, as with still icons. The link rate is the UART's, not measured on the board, and the panel's paint time on a switch was not measured.
+Still icons fit easily in the 16 MiB PSRAM cache on all four pages, and key images persist across restarts in the 12 MB LittleFS `images` partition (`AD_IMG_HAS`). The link rate in the benchmark is the UART's default 921600 baud, not measured on the board, and the panel's paint time on a switch was not measured.
 
 ## CI
 

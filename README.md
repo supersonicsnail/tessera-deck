@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>A DIY Stream&nbsp;Deck on a 10.1-inch touchscreen.</strong><br>
-  28 touch keys, live widgets, your AI coding threads and a to-do list, on a Waveshare ESP32-P4 board, at a locked 60&nbsp;fps.
+  28 touch keys, live widgets, T3 Code threads, a to-do list and Discord voice controls, on a Waveshare ESP32-P4 board, at a locked 60&nbsp;fps.
 </p>
 
 <p align="center">
@@ -23,7 +23,7 @@
   <img src="docs/images/hero.png" alt="The panel's main page: a clock, CPU and T3 Code widgets across the top, then 21 keys for apps, media, the microphone, lights and builds, with the side rail for Keys, T3, To-do, Mixer and PC" width="860">
 </p>
 
-This is a fork of [Tessera](https://github.com/catorendal-a11y/tessera-deck), rebuilt for one hardware setup: the **Waveshare ESP32-P4-WIFI6-DB** board with the **Waveshare 10.1-inch DSI touchscreen**, turned to landscape at 1280 × 800. Instead of scaling up the original 6 × 3 layout, every screen is laid out for the bigger glass: 28 keys per page (7 × 4), wide widget keys, and screens for your [T3 Code](https://github.com/pingdotgg/t3code) threads, a to-do list, a sound mixer and the PC's readings. You set it up in a drag-and-drop editor on Windows or Linux. No soldering, no account, no cloud.
+This is a fork of [Tessera](https://github.com/catorendal-a11y/tessera-deck), rebuilt for one hardware setup: the **Waveshare ESP32-P4-WIFI6-DB** board with the **Waveshare 10.1-inch DSI touchscreen**, turned to landscape at 1280 × 800. Instead of scaling up the original 6 × 3 layout, every screen is laid out for the bigger glass: 28 keys per page (7 × 4), wide widget keys, and screens for your [T3 Code](https://github.com/pingdotgg/t3code) threads, a to-do list, Discord voice controls, a sound mixer and the PC's readings. You set it up in a drag-and-drop editor on Windows or Linux. No soldering, no account, no cloud.
 
 ## Where it stands
 
@@ -32,11 +32,12 @@ This is a fork of [Tessera](https://github.com/catorendal-a11y/tessera-deck), re
 | | |
 |---|---|
 | ✅ **Running on the hardware** | Picture, rotation, colours, backlight and touch on all 28 keys checked on the board. Flashing works over the board's USB-C port with no BOOT button. |
-| ✅ **Locked 60 fps** | Swipes and drags: 286 of 286 frames on time (about 9.4 ms each). Every switch between screens, and a full redraw of the keys, mixer, PC and clock screens, fits inside one 16.7 ms refresh. A tap takes about 1 ms to draw. Still being tuned: a full redraw of the T3 list with six long rows. |
-| ✅ **T3 Code screen** | Your coding threads at a glance. Answer an agent's question, settle or snooze a thread, or stop it, from the panel. |
+| ✅ **Locked 60 fps** | Swipes and drags: 286 of 286 frames on time (about 9.4 ms each). Every switch between screens, and a full redraw of the keys, mixer, PC and clock screens, fits inside one 16.7 ms refresh. A tap takes about 1 ms to draw. Single-pass per-tile T3 6-row redraw optimization is merged (live board re-measurement pending). |
+| ✅ **T3 Code screen** | Your coding threads at a glance. Read rich rendered messages from the host/Zima bridge, answer questions (bound to the displayed request), send live suggested prompts, settle or snooze threads (persisted across restarts), browse and restore settled history, or stop a thread. |
 | ✅ **To-do screen** | Synced both ways with Google Tasks and kept on the panel, so ticks made while the PC is off reach Google later. |
+| ✅ **Discord screen** | Local RPC voice controls (mute, deafen, leave, quick-join channels, speaking indicators) and Mixer-style per-user volume faders. |
 | ✅ **Swipes and the away clock** | One finger swipes pages, two fingers swipe profiles. Without its PC the panel shows a network clock, then goes dark. |
-| 🧪 **Wi-Fi** | Built and tested on the virtual panel: an encrypted link through the board's ESP32-C5, pairing, and a T3 bridge for a home server in Docker. Next up on the board. |
+| 🧪 **Wi-Fi** | 5 GHz Wi-Fi verified on the real Waveshare board (−35 dBm, 620/620 frames at 60 fps under traffic), with 5 GHz preference, 30 s C5 watchdog, network picker (*Find networks*) and editor Wi-Fi OTA. Still to verify on hardware: 24 h SDIO soak, SDIO 40 MHz, real-radio Wi-Fi OTA and Windows firewall/mDNS. |
 | ⏳ **First release** | No release of this fork is published yet. Until then, build from source ([Install](docs/INSTALL.md#flash-from-source)). |
 
 The [roadmap](docs/ROADMAP.md) lists what is not done yet.
@@ -120,10 +121,11 @@ Open **Panel → Panel firmware and updates …** and press *Check for updates*.
 
 ## What it does
 
-- **Screens:** as many pages of keys as you like, your T3 Code threads, a to-do list, a sound mixer and the PC's readings. A side rail you arrange yourself switches between them and can hold shortcuts to up to three of your pages. Swipe with one finger for the next page, with two for the next profile.
+- **Screens:** as many pages of keys as you like, your T3 Code threads, a to-do list, Discord voice controls, a sound mixer and the PC's readings. A side rail you arrange yourself switches between them and can hold shortcuts to up to three of your pages. Swipe with one finger for the next page, with two for the next profile.
 - **Wide keys and widgets:** a key can cover two or three slots and show the clock, the date, CPU, GPU, memory, network, volume, your T3 Code threads, your next meeting, the music that plays or a timer.
-- **T3 Code:** see which threads work, which wait for you and which failed. Answer a question, settle or snooze a thread, or stop it. A home server can feed this screen too, so it works without the PC.
+- **T3 Code:** see which threads work, which wait for you and which failed. Read rich rendered messages, answer a question, send a live suggested prompt, settle or snooze a thread (persisted across restarts), browse and restore settled history, or stop it. A home server can feed this screen too, so it works without the PC.
 - **To-do:** your Google Tasks list, both ways. Star = important, due days shown, ticks are kept on the panel until Google has them.
+- **Discord:** local RPC voice controls (mute, deafen, leave, quick-join channels, speaking indicators) and Mixer-style per-user volume faders.
 - **Icons:** real app icons from the PC, 1,895 Lucide icons or your own images.
 - **Live gauges:** CPU, GPU, VRAM, RAM, disk, network, temperatures, voltages, power, fan and FPS. The status screen shows up to 12 of them.
 - **Profiles that follow the program in front.** Hold Home to stay on the one you are in.

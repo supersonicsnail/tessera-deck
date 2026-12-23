@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md)
 
-Tessera turns the **Waveshare ESP32-P4-WIFI6-DB** with the **Waveshare 10.1-inch** touchscreen, in landscape at 1280 × 800, into a Stream Deck-style panel with pages of 28 keys (7 × 4; 6 × 3 or 8 × 4 if you choose), a T3 Code screen for your AI coding threads, a mixer and the PC's status, and an idle clock. A small host on the PC, for Windows or Linux, owns the USB connection and runs the actions. It also serves the editor, which shows the same keys as the panel.
+Tessera turns the **Waveshare ESP32-P4-WIFI6-DB** with the **Waveshare 10.1-inch** touchscreen, in landscape at 1280 × 800, into a Stream Deck-style panel with pages of 28 keys (7 × 4; 6 × 3 or 8 × 4 if you choose), a T3 Code screen for your AI coding threads, a to-do list, Discord voice controls, a mixer, the PC's status, and an idle clock. A small host on the PC, for Windows or Linux, owns the USB or encrypted Wi-Fi connection and runs the actions. It also serves the editor, which shows the same keys as the panel.
 
 This page lists what the latest release does, as it works on Windows. [Tessera on Linux](LINUX.md) says what differs there, and the [changelog](../CHANGELOG.md) lists what changed. For how to use each part, see [Using Tessera](USING.md).
 
@@ -18,9 +18,9 @@ This page lists what the latest release does, as it works on Windows. [Tessera o
 |---|---|
 | <img src="images/panel-t3.png" alt="A T3 Code thread asks a question; its options, and Stop the thread, on the right"> | <img src="images/panel-mixer.png" alt="Faders for the speakers, four programs and the microphone"> |
 
-| Panel: status page |  |
+| Panel: to-do screen | Panel: T3 Code list |
 |---|---|
-| <img src="images/panel-status.png" alt="Status page drawn by the panel firmware UI"> |  |
+| <img src="images/panel-todo.png" alt="To-do screen synced with Google Tasks, drawn by the panel firmware UI"> | <img src="images/panel-t3-list.png" alt="T3 Code thread list with settle and snooze buttons, drawn by the panel firmware UI"> |
 
 <sub>The editor images show the real editor with this PC's sensor values. The panel images are rendered by the real firmware UI (LVGL) in a native build, not photographed: the key pages with `tools/render_screens.py`, the mixer screen by the native UI test with sample data, the T3 Code screen by the virtual panel (the firmware built for the PC) with a sample thread.</sub>
 
@@ -29,12 +29,14 @@ This page lists what the latest release does, as it works on Windows. [Tessera o
 | Part | What it does |
 |---|---|
 | Keys | A 7 × 4 grid drawn by LVGL; the editor can switch the panel to 6 × 3 or 8 × 4. Values and labels update in place, so a key is not rebuilt under your finger. The grid is rebuilt only when the page changes. |
-| Rail | The buttons down the left edge: the Keys, T3 Code, Mixer and Status screens, then up to three shortcuts to your own pages. You choose the screens, their order and the shortcuts under **Panel → Rail …**. |
-| T3 Code screen | Your [T3 Code](https://github.com/pingdotgg/t3code) threads: which work, which wait for you and which finished lately, waiting ones first. Open one to read its latest message (it scrolls under your finger) and answer its question or stop it. Each row can be settled or snoozed (1 hour, 3 hours or tomorrow at 9:00). A waiting thread lights a dot on the rail; the panel never jumps to it. Sign in once on the editor's T3 Code page. |
+| Rail | The buttons down the left edge: the Keys, T3 Code, To-do, Discord, Mixer and Status screens, then up to three shortcuts to your own pages (up to 7 places total). You choose the screens, their order and the shortcuts under **Panel → Rail …**. |
+| T3 Code screen | Your [T3 Code](https://github.com/pingdotgg/t3code) threads: which work, which wait for you and which finished lately, waiting ones first. Open one to read its latest message (rich rendered tiles when available from the host/Zima bridge, with plain-text fallback; scrolls under your finger), answer its question (bound to the displayed request), send a live suggested prompt, or stop it. Each row can be settled or snoozed (1 hour, 3 hours or tomorrow at 9:00, persisted across restarts), and you can browse and restore settled-thread history. A waiting thread lights a dot on the rail; the panel never jumps to it. Sign in once on the editor's T3 Code page. |
+| To-do screen | Your Google Tasks *My Tasks* list, synced both ways. Ticks made while the PC is off are saved on the panel and reach Google when the PC reconnects. |
+| Discord screen | Local RPC voice controls for Discord desktop: mute, deafen, leave, quick-join voice channels, speaking indicators, and Mixer-style per-user volume faders (up to 6 users per page). |
 | Mixer screen | Faders for the speakers, up to five programs and the microphone, and the volume of devices paired with KDE Connect. |
 | Status screen | Live gauges for the PC. |
 | Clock screen | An idle clock made of brand-colored tiles, with optional weather from Open-Meteo for a city you choose and an icon for sun, cloud, fog, drizzle, rain, snow or thunder. The clock is 24-hour or 12-hour with AM/PM; *Clock format* in Panel → Display follows Windows by default. |
-| Offline layout | The panel keeps the last layout (up to 8 KB, with the previous one as a backup) and shows it when the PC is off or the host is not running. |
+| Offline layout | The panel keeps the last layout (up to 16 KB `layoutMax`, with the previous one as a backup) in LittleFS and shows it when the PC is off or the host is not running. |
 | Boot screen | At power-on the logo builds itself tile by tile and the wordmark switches on, then the keys appear, 1.4 s in all. |
 | Banner | A short message across the top of whatever screen is open: why a key failed, or a line from `deckctl say` or a plugin. A tap closes it. |
 | About sheet | A long press on the logo shows the firmware version, whether the PC is connected and a brightness slider. Tap outside to close. |
@@ -58,7 +60,7 @@ This page lists what the latest release does, as it works on Windows. [Tessera o
 - A key can cover two or three slots (wide keys).
 - Widgets on wide keys: clock, date, processor, graphics card, memory, network speed, volume, T3 Code and next meeting. A wide key can also show the music that plays, the music of a device paired with KDE Connect, or a timer's countdown.
 - Real app icons come from the Windows shell at 256 px (Store apps, shortcuts and aliases included). You can also use 1,895 bundled [Lucide](https://lucide.dev) icons and your own PNG, JPEG, GIF and WebP images.
-- The panel's 8 MiB image cache holds about 33 animated icons of 12 frames, the most the host sends. If the pages you switch between hold more than that, a page change waits while the host sends them again, about 0.65 s per 12-frame icon and about 10 s for 15. Use still icons for most keys.
+- The panel's 16 MiB PSRAM image cache stores native per-grid key images (`160` px on 6 × 3, `112` px on 7 × 4, `104` px on 8 × 4) as RGB565A8 (3 bytes per pixel), backed by the 12 MB LittleFS `images` partition so key images persist across restarts without re-uploading (`AD_IMG_HAS`). Still icons load fastest; use still icons for most keys.
 - Live gauges cover CPU, GPU, VRAM, RAM, disk, network, uptime, temperatures, power, fan speed and FPS. The panel shows the value in the gauge's color, amber and red at the thresholds.
 - Microphone, speaker and media keys show the real Windows state (muted, live, playing) and flip on their own. Labels can show the current track and volume.
 - Secondary text meets WCAG 4.5:1 contrast, checked by a native test.
@@ -67,9 +69,10 @@ This page lists what the latest release does, as it works on Windows. [Tessera o
 
 - The panel dims after inactivity or when the PC locks. Quiet hours lower the brightness at night.
 - A watchdog restarts the panel when the screen or the USB loop hangs. The host logs the restart and why, and shows a notice after a crash, hang or power dip.
-- Firmware updates go over USB, or over Wi-Fi to a paired panel without a cable. The flash has two 8 MB app slots, and the bootloader returns to the previous firmware if a new one crashes or hangs before it confirms itself (at the first handshake with the host, or after 60 s).
-- The display, backlight, touch on all 28 keys and USB-C flashing work on the board. [VERIFICATION.md](../VERIFICATION.md) says what is tested and what has not been tried or measured.
-- The screen is drawn by one thread, and the PPA turns it to landscape in hardware. A page change draws the screen once, a picture that arrives late redraws only its key, and a change in a thread's text redraws only that text.
+- Firmware updates go over USB, or over Wi-Fi to a paired panel without a cable from the editor. The flash has two 8 MB app slots, and the bootloader returns to the previous firmware if a new one crashes or hangs before it confirms itself (at the first handshake with the host, or after 60 s).
+- Over Wi-Fi, the panel prefers 5 GHz, lets you pick a network from a scan list (*Find networks*, `AD_WIFI_SCAN`), watches for a stalled ESP32-C5 after 30 s of silence, and keeps Wi-Fi buffers in PSRAM to preserve internal RAM headroom.
+- The display, backlight, touch on all 28 keys, USB-C flashing, and 5 GHz Wi-Fi (−35 dBm, 620/620 frames at 60 fps under traffic) work on the board. [VERIFICATION.md](../VERIFICATION.md) says what is tested and what has not been tried or measured.
+- The screen is drawn by one thread with turned stripes (`turned_draw.c`) and DMA2D stripe flushes at 60 fps; a page change draws the screen once, a picture that arrives late redraws only its key, and T3 thread rows draw in one pass per tile with reused fitted glyphs.
 
 ## In the editor
 
@@ -95,8 +98,8 @@ Text is at least 14 px, dim text has more contrast, and Windows' high-contrast s
 |---|---|
 | Profile | New profile, a profile from a template, duplicate, *Profile settings …*, *Delete this profile*. |
 | Page | New page, a page from a template (Meetings, Coding, Media, Browser, OBS, Farming Simulator), duplicate, *Page settings …*, *Delete this page*. |
-| Panel | *Display …* (brightness, dimming, quiet hours, idle clock, clock format), *Panel firmware and updates …*, *Rail …*, *Key colors …*. |
-| More | *Getting started*, *T3 Code …*, *Plugins …*, *Automatic actions …*, export, import, *Restore a backup …*, *Host log …*, *Save diagnostics*. |
+| Panel | *Display …* (brightness, dimming, quiet hours, idle clock, clock format), *Panel firmware and updates …*, *Wi-Fi and devices …*, *Rail …*, *Key colors …*. |
+| More | *Getting started*, *T3 Code …*, *Discord …*, *To-do …*, *Plugins …*, *Automatic actions …*, export, import, *Restore a backup …*, *Host log …*, *Save diagnostics*. |
 
 Deleting a page or a profile asks no question. A toast offers Undo.
 

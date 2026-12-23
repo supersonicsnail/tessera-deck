@@ -4,7 +4,7 @@ This page says what is tested automatically and what has not been tried or measu
 
 ## Tested automatically
 
-CI and `python -m unittest discover -s tests` run over 1,400 tests on Windows and on Linux. Each system skips the tests written only for the other. None needs hardware.
+CI and `python -m unittest discover -s tests` run over 1,600 tests (1,693 on Linux, skipping platform-specific tests on each OS) on Windows and on Linux. None needs hardware.
 
 | Area | What the tests cover |
 |---|---|
@@ -15,12 +15,12 @@ CI and `python -m unittest discover -s tests` run over 1,400 tests on Windows an
 | Security | Shell and URL substitution, credentials from the environment, scoped plugin tokens, event filtering, import approval |
 | Features | Counters and timers (including restarts), key colors, ambient screen and weather (fake HTTP), PC state binding, long press, hold to confirm and panel lock as the host sends them, AI adapters, plugins (with one real example process), dry run, online icons (fake HTTP) |
 | Distribution | Firmware packages (checksums, board, tampering, path traversal), installer with a fake esptool, update check and verified download, diagnostics bundle, setup and uninstall |
-| Cockpit | Agents, mixer and status payloads, the rail and its shortcuts, wide keys and every widget, Claude Code permission questions (answers, time-outs, fall back to Claude's own dialog), the hook installer |
+| Cockpit | T3 Code, to-do, Discord, mixer and status payloads, the rail and its shortcuts, wide keys and every widget, T3 question binding, snooze persistence, rich message tiles and settled history, Discord local IPC, Claude Code hooks |
 | Editor | Local server security, persistence, conflicts and the static front end |
 
 Other automatic checks:
 
-- The native LVGL tests (`tests/native`) build the real firmware UI and model for the PC. They render 1280 x 800 frames, also with the screen created as the 800 x 1280 portrait panel turned 90° and 270° and every tap sent as the raw point the touch controller reports, drive touch input and check the image cache limit, key colors, the ambient screen, hold events, the rail, the agents, mixer and status screens, wide keys and text contrast. The firmware's own touch handling for hold, lock and swipe runs there only against simulated touches.
+- The native LVGL tests (`tests/native`) build the real firmware UI and model for the PC. They render 1280 x 800 frames, also with the screen created as the 800 x 1280 portrait panel turned 90° and 270° and every tap sent as the raw point the touch controller reports, drive touch input and check the image cache limit, key colors, the ambient screen, hold events, the rail, the T3 Code, to-do, Discord, mixer and status screens, wide keys and text contrast. The firmware's own touch handling for hold, lock and swipe runs there only against simulated touches.
 - CI compiles the firmware with ESP-IDF 6.1.1 and runs `cppcheck` on the sources.
 - `tests/cache_bench.py` runs the real host against the firmware's image cache, model and UI on 7 x 4, 6 x 3 and 8 x 4 keys.
 - The editor smoke test opens the editor in a real browser and checks the deck, dialogs, focus, axe accessibility rules and Google Tasks setup, cancellation, sign-out and rail capacity with simulated Google responses (see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)).
@@ -35,18 +35,27 @@ port worked without pressing BOOT.
 
 In the board benchmarks, all 286 swipe and drag frames met the 60 Hz deadline (about 9.4 ms per frame).
 Screen switches and full redraws of Keys, Mixer, PC and Clock fit within 16.7 ms. Drawing a tap took
-about 1 ms. That measures drawing time only. A full redraw of six long T3 rows took a 32 ms frame.
+about 1 ms. That measures drawing time only. Before the single-pass per-tile redraw optimization,
+a full redraw of six long T3 rows took a 32 ms frame; the optimized path is merged and tested in
+native/virtual-panel builds, while live board re-measurement is still pending.
+
+5 GHz Wi-Fi through the ESP32-C5 was verified on the real Waveshare board (−35 dBm signal,
+620/620 frames at 60 fps under traffic).
 
 See the [board guide](docs/WS10.md#check-on-the-hardware) for repeat checks. The hardware smoke
 script checks identity, layout upload, synthetic presses, boot stability, brightness and UTF-8.
-The virtual panel tests cover encrypted Wi-Fi pairing and the T3 bridge.
+The virtual panel tests cover encrypted Wi-Fi pairing, network scanning, the C5 watchdog, Wi-Fi OTA
+and the T3 bridge.
 
 ## Not tried or not measured
 
 | What | What is unknown |
 |---|---|
-| Installation and recovery | End-to-end firmware installation from the editor and recovery after an interruption |
-| Wi-Fi hardware | ESP32-C5 pairing, reconnects and a 24-hour SDIO soak on the physical board |
+| T3 6-row live board timing | Live board frame timing after the single-pass per-tile redraw optimization |
+| Installation, Wi-Fi OTA and recovery | End-to-end firmware installation and real-radio Wi-Fi OTA from the editor, and recovery after an interruption (no fork release published yet) |
+| Wi-Fi hardware | 24-hour SDIO soak, SDIO 40 MHz, C5 watchdog reset path on the board, and real Windows firewall (`--wifi-firewall`) / mDNS (`tessera.local`) |
+| Windows quick-settings audio switching | Real Windows default output/input device switching from the quick-settings shade |
+| Live third-party OAuth / RPC | Live Discord desktop local RPC and Google Tasks OAuth against real accounts |
 | Swipe right to go back | Whether a real finger can trigger a key accidentally during the gesture |
 | Tap to screen | The time from a finger on the glass to the pressed look, filmed at a high frame rate |
 | Touch accuracy | Missed or wrong keys when every key is tapped many times, edges included |
