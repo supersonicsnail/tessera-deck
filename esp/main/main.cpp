@@ -1423,8 +1423,9 @@ static void usb_console_task(void *)
 
 extern "C" void app_main(void)
 {
-    // Keep the scarce internal/DMA heap for the panel and SDIO driver.
-    heap_caps_malloc_extmem_enable(16);
+    /* Keep the scarce internal/DMA heap for the panel and the SDIO driver: only what asks for it by name gets it. The keys
+     * alone make thousands of allocations of a few bytes, 20 KB of it, and Wi-Fi then ran out of packet buffers. */
+    heap_caps_malloc_extmem_enable(0);
     host_link_start();
     host_link_init(usb_read, usb_write);
     deck_model_init();

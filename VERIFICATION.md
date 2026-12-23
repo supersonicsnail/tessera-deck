@@ -33,12 +33,13 @@ On 12 December 2026 the Waveshare ESP32-P4-WIFI6-DB and 10.1" display showed the
 rotation and colours. Backlight control and touch on all 28 keys worked. Flashing over the USB-C UART
 port worked without pressing BOOT.
 
-On 23 December 2026 a scripted run with test content had no late frame in four runs, each after a restart: 3,277 frames,
+On 23 December 2026 a scripted run with test content had no late frame in seven runs, each after a restart: 5,788 frames,
 each on the glass at the first refresh after it was due. It covers page flicks and drags, taps, opening every screen,
 the T3 list and an open thread (scrolling, a long message arriving, also while scrolling), to-do pages and ticks, fader
 drags, changing PC readings, Discord voice activity, notices, quick settings and the clock. A finger was played back by
-the firmware. It does not cover key images that animate, the 6 x 3 and 8 x 4 grids, Wi-Fi traffic at the same time or
-content larger than the test's. Before this work, opening a full To-do, Mixer, Discord or T3 screen skipped a frame, and
+the firmware. Wi-Fi was connected, and in three of the runs a server made 4,415 connections to the panel and sent
+broadcasts meanwhile. It does not cover key images that animate, the 6 x 3 and 8 x 4 grids or content larger than the
+test's. Before this work, opening a full To-do, Mixer, Discord or T3 screen skipped a frame, and
 a long T3 message stopped a scroll for about a third of a second.
 
 5 GHz Wi-Fi through the ESP32-C5 was verified on the real Waveshare board (−35 dBm signal,
