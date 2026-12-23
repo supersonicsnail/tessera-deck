@@ -1578,6 +1578,7 @@ extern "C" void app_main(void)
         ESP_LOGW(TAG, "Backlight not set: %s", esp_err_to_name(err));  /* the panel still runs dark */
 
     ESP_LOGI(TAG, "Tessera UI running");
+    abort(); /* overnight test only: an update that crashes at start */
     /* Above LVGL's drawing threads (CONFIG_LV_DRAW_THREAD_PRIO, 3), on Core 1 so USB replies and heartbeats never
      * preempt LVGL's pacer or frame loop on Core 0, while key presses still reach the PC at once. */
     constexpr UBaseType_t CONSOLE_TASK_PRIORITY = 5;
