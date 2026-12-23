@@ -6,3 +6,4 @@
 #define MALLOC_CAP_INTERNAL 0
 static inline void *heap_caps_malloc(size_t size, unsigned caps) {(void)caps;return malloc(size);}
 static inline void heap_caps_free(void *ptr) {free(ptr);}
+static inline size_t heap_caps_get_free_size(unsigned caps) {(void)caps;return 32u*1024*1024;}

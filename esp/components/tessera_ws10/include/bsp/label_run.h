@@ -22,7 +22,7 @@ typedef struct {
 typedef struct {
     lv_area_t card, dot;
     lv_color_t card_color, dot_color;
-    int radius, dot_radius;
+    int radius, dot_radius;  /* dot_radius 0: no dot */
     bsp_label_run_t labels[6];
 } bsp_text_row_t;
 

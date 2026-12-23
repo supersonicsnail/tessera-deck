@@ -126,6 +126,10 @@ CONFIG_LWIP_TCP_WND_DEFAULT=17280
 CONFIG_LWIP_TCP_RECVMBOX_SIZE=16
 # The TCP/IP task on core 1, away from LVGL's task on core 0 (docs/WIFI.md, cores).
 CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU1=y
+# Wi-Fi's driver and the TCP/IP task come after drawing (LVGL's task 4, its threads 3). At their own 22 and 18 a burst of
+# packets, even broadcasts meant for nobody, took 5 to 8 ms out of a frame and made it late. Each scan leaves them time.
+CONFIG_LWIP_TCPIP_TASK_PRIO=2
+CONFIG_ESP_HOSTED_HOST_DEFLT_TASK_PRIORITY=2
 # Give up on half-open and dead connections sooner (lwIP defaults are 12 and 12).
 CONFIG_LWIP_TCP_SYNMAXRTX=4
 CONFIG_LWIP_TCP_MAXRTX=8
