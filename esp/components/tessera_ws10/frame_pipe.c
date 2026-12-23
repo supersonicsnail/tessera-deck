@@ -1200,9 +1200,9 @@ static void pace(lv_timer_t *timer)
 {
     (void)timer;
     pipe_t *pipe = &s_pipe;
-    const uint32_t scans = pipe->scans;
+    uint32_t scans = pipe->scans;
     const int64_t now = esp_timer_get_time();
-    const bool new_scan = scans != pipe->paced_scan;
+    bool new_scan = scans != pipe->paced_scan;
     lv_timer_t *refresh = lv_display_get_refr_timer(pipe->display);
     const bool clean = !refresh || refresh->paused;  /* LVGL pauses it while nothing is invalid */
     if (!new_scan && now - pipe->paced_at_us < PACE_FALLBACK_MS * 1000) {
@@ -1245,12 +1245,21 @@ static void pace(lv_timer_t *timer)
     lv_display_send_vsync_event(pipe->display, NULL);
     pipe->frame_clock = false;
 
+    /* The panel may have ended another scan meanwhile (the UI was busy until just before it): the frame drawn now is that
+     * scan's, with all of it ahead. */
+    int64_t begun = now;
+    if (pipe->scans != scans) {
+        new_scan = true;
+        pipe->paced_scan = scans = pipe->scans;
+        begun = pipe->paced_at_us = esp_timer_get_time();
+    }
+
     /* 3. Draw what changed, or else use the idle time to bring the back buffer up to date. */
     if (refresh) {
         if (!refresh->paused) {
-            pipe->frame_start_us = (uint32_t)now;
+            pipe->frame_start_us = (uint32_t)begun;
             pipe->frame_scan = new_scan ? scans : 0;
-            pipe->frame_lag_us = new_scan ? (uint32_t)now - pipe->scan_at_us : 0;
+            pipe->frame_lag_us = new_scan ? (uint32_t)begun - pipe->scan_at_us : 0;
             lv_display_refr_timer(refresh);
             pipe->frame_start_us = 0;  /* nothing was flushed: no frame */
         } else {

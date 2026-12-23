@@ -160,7 +160,7 @@ void pictures_open() {
 /* `obj`, on the glass and changed all over with nothing marked, drawn a strip a scan from the top: whole, it could take
  * longer than a scan. Anything not showing is only marked, as LVGL would. */
 void draw_in_strips(lv_obj_t *obj) {
-    if(idle_running()&&lv_screen_active()==screen&&lv_obj_is_visible(obj)){strips.obj=obj;strips.strip=0;}
+    if(idle_running()&&lv_obj_is_visible(obj)){strips.obj=obj;strips.strip=0;}
     else lv_obj_invalidate(obj);
 }
 /* `part` 0.. of `parts` of the object, top to bottom. */
@@ -179,14 +179,14 @@ void idle_work(lv_event_t *) {
      * wait does, one scan. */
     if(bsp_display_scan_age_us()>2500)return;
     if(strips.obj){
-        if(!lv_obj_is_visible(strips.obj)||lv_screen_active()!=screen)strips.obj=nullptr;
+        if(!lv_obj_is_visible(strips.obj))strips.obj=nullptr;
         else {
             invalidate_strip(strips.obj,strips.strip,SweepStrips);
             if(++strips.strip==SweepStrips)strips.obj=nullptr;
             return;
         }
     }
-    if(todo_changed&&!todo_filled_now)todo_draw_changed(3);
+    if(todo_changed&&!todo_filled_now)todo_draw_changed(2);
     todo_filled_now=false;
     /* An animation has not moved yet for this scan: it is about to mark what it draws. */
     if(display->inv_p||drag.on||lv_anim_count_running())return;
