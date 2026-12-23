@@ -879,7 +879,7 @@ function renderRail() {
     })());
 }
 function setEditorView(id) {
-  if (id === 'discord' && editorView !== 'discord') discordDraft = null;
+  if (id === 'discord' && editorView !== 'discord') { discordDraft = null; discordPick = null; }
   editorView = id;
   $('#deck-view').hidden = id !== 'keys';
   $('#screens-view').hidden = id === 'keys';
@@ -933,13 +933,62 @@ function t3Screen(head) {
     : [];
   return [...head('T3 Code', 'The panel’s T3 screen shows your T3 Code threads: who works, who waits for you, and their questions.'), address, sign, ...steps, ...threads];
 }
+/* Up to three voice channels to join from the panel, picked from the user's servers (the host asks Discord desktop).
+ * Saved as lines of a short name and the channel's id. */
+let discordPick = null;  /* the open picker: {servers, server, channels, busy, problem} */
+const DISCORD_NAME_MAX = 22;
+const discordLines = () => discordDraft.channels.split('\n').map(line => line.trim()).filter(Boolean)
+  .map(line => ({name: line.slice(0, line.lastIndexOf(' ')), id: line.slice(line.lastIndexOf(' ') + 1)}));
+function setDiscordLines(rows) { discordDraft.channels = rows.map(row => row.name + ' ' + row.id).join('\n'); }
+async function browseDiscord(server) {
+  const pick = discordPick = {...(discordPick || {}), server: server || '', channels: null, busy: true, problem: ''};
+  renderScreen();
+  try {
+    const answer = await api('command/discord-browse', server ? {server} : {});
+    if (discordPick !== pick) return;
+    if (server) pick.channels = answer.channels; else pick.servers = answer.servers;
+  } catch (error) {
+    if (discordPick !== pick) return;
+    pick.problem = error.message;
+  }
+  pick.busy = false;
+  renderScreen();
+}
+function discordShortcuts() {
+  const rows = discordLines(), pick = discordPick;
+  const chosen = rows.map((row, index) => element('div', {class: 't3-row discord-channel'},
+    element('input', {type: 'text', value: row.name, maxlength: DISCORD_NAME_MAX, 'aria-label': `Name on the panel for channel ${index + 1}`, autocomplete: 'off',
+      onchange: event => { const list = discordLines(); list[index].name = event.target.value.trim() || row.name; setDiscordLines(list); renderScreen(); }}),
+    button('Remove', () => { setDiscordLines(discordLines().filter((_, at) => at !== index)); renderScreen(); }, 'outline')));
+  const select = (label, first, options, value, change) => element('select', {'aria-label': label, disabled: options ? null : '', onchange: change},
+    element('option', {value: '', text: first}), ...(options || []).map(item => element('option', {value: item.id, text: item.name, ...(item.id === value ? {selected: ''} : {})})));
+  let picker;
+  if (rows.length >= 3) picker = text('small', 'The panel has room for three. Remove one to choose another.');
+  else if (!pick) picker = button('Choose a voice channel …', () => browseDiscord(), 'outline');
+  else picker = element('div', {class: 't3-row'},
+    pick.servers ? select('Server', 'Choose a server', pick.servers, pick.server, event => event.target.value && browseDiscord(event.target.value)) : null,
+    pick.channels ? select('Voice channel', pick.channels.length ? 'Choose a voice channel' : 'No voice channels here',
+      pick.channels.filter(item => !rows.some(row => row.id === item.id)), '', event => {
+        const item = pick.channels.find(channel => channel.id === event.target.value);
+        if (!item) return;
+        const name = [...item.name.replace(/\s+/g, ' ').trim()].slice(0, DISCORD_NAME_MAX).join('').trim() || 'Voice';
+        setDiscordLines([...discordLines(), {name, id: item.id}]); discordPick = null; renderScreen();
+      }) : null,
+    pick.busy ? text('small', 'Asking Discord …') : null,
+    pick.problem ? text('small', pick.problem, 'warn') : null,
+    pick.problem ? button('Try again', () => browseDiscord(pick.server), 'outline') : null,
+    button('Cancel', () => { discordPick = null; renderScreen(); }, 'outline'));
+  return element('div', {class: 'screen-card t3-card'},
+    element('div', {}, text('strong', 'Voice shortcuts'), text('small', 'Up to three voice channels to join from the panel. Connect to Discord first, choose them here, then press Save.')),
+    element('div', {class: 'discord-channels'}, ...chosen, picker));
+}
 /* The Discord voice page: OAuth application, quick-join channels, and connection state. */
 let discordDraft;
 function discordScreen(head) {
   const state = dashboard.discord || {};
   discordDraft ??= {client_id: state.client_id || '', secret: '', channels: state.channels || ''};
-  const field = (key, title, type = 'text') => element(type === 'textarea' ? 'textarea' : 'input', {
-    type, ...(type === 'textarea' ? {text: discordDraft[key]} : {value: discordDraft[key]}), placeholder: title, 'aria-label': title, autocomplete: 'off',
+  const field = (key, title, type = 'text') => element('input', {
+    type, value: discordDraft[key], placeholder: title, 'aria-label': title, autocomplete: 'off',
     oninput: e => { discordDraft[key] = e.target.value; }
   });
   async function save(extra) {
@@ -948,7 +997,7 @@ function discordScreen(head) {
       dashboard.discord = extra.disconnect
         ? {...(dashboard.discord || {}), client_id: '', channels: '', ...saved}
         : {...(dashboard.discord || {}), ...saved};
-      discordDraft = null;
+      discordDraft = null; discordPick = null;
       const choice = panelChoice(), screens = choice.screens || DEFAULT_SCREENS;
       if (!extra.disconnect && !screens.includes('discord')) {
         if (screens.length + (choice.shortcuts || []).length < 7) savePanel({screens: [...screens, 'discord']});
@@ -962,8 +1011,7 @@ function discordScreen(head) {
   return [...head('Discord voice', 'Start the host and Discord desktop. Approve access in Discord when prompted.'),
     card('Discord Developer Portal', 'Create an application. Add http://localhost as an OAuth2 redirect. For an unapproved app, add your account as an RPC tester.',
       field('client_id', 'Application ID'), field('secret', state.client_id ? 'Saved secret' : 'Client secret', 'password')),
-    card('Voice shortcuts', 'Enable Developer Mode in Discord and copy voice channel IDs. Enter up to three lines like Lobby 123456789012345678.',
-      field('channels', 'Channel name and ID', 'textarea')),
+    discordShortcuts(),
     card('Connection', dashboard.running === false ? 'Start the host to connect.' : state.status || 'Save to connect.',
       button('Save', () => save({}), 'primary'), ...(state.client_id ? [
         button('Reauthorize', () => save({authorize: true}), 'outline'),
