@@ -95,12 +95,12 @@ constexpr int64_t HostTimeoutMs=3500;
  * actions confirm late, so the highlight only gives up after this long. */
 constexpr uint32_t PendingMs=10000;
 
-enum View {ViewKeys=0,ViewT3,ViewMixer,ViewStatus,ViewTodo,ViewDiscord,ViewCount};
-const char *const ViewIcons[ViewCount]={"lc:e0ff","lc:e1bb","lc:e162","lc:e038","lc:e4c3","lc:e118"};
-const char *const ViewNames[ViewCount]={"keys","t3","mixer","status","todo","discord"};
-const char *const ViewCaptions[ViewCount]={"Keys","T3","Mixer","PC","To-do","Discord"};
+enum View {ViewKeys=0,ViewT3,ViewMixer,ViewStatus,ViewTodo,ViewDiscord,ViewSpotify,ViewCount};
+const char *const ViewIcons[ViewCount]={"lc:e0ff","lc:e1bb","lc:e162","lc:e038","lc:e4c3","lc:e118","lc:e122"};
+const char *const ViewNames[ViewCount]={"keys","t3","mixer","status","todo","discord","spotify"};
+const char *const ViewCaptions[ViewCount]={"Keys","T3","Mixer","PC","To-do","Discord","Spotify"};
 /* The screen a rail entry shows: kinds 0-3 are the first four screens, 6 the to-do list; -1 for a shortcut. */
-int view_of(uint8_t kind) {return kind<4?kind:kind==6?ViewTodo:kind==8?ViewDiscord:-1;}
+int view_of(uint8_t kind) {return kind<4?kind:kind==6?ViewTodo:kind==8?ViewDiscord:kind==9?ViewSpotify:-1;}
 lv_obj_t *screen=nullptr,*views[ViewCount]{},*rail_items=nullptr,*rail_btn[DECK_RAIL_MAX]{},*rail_gl[DECK_RAIL_MAX]{};
 deck_rail_item_t rail_list[DECK_RAIL_MAX]{};
 int rail_count=0,rail_t3=-1;uint32_t rail_version=0;
@@ -2046,7 +2046,7 @@ lv_obj_t *todo_label_at(int r,int j) {return j==0?todo_text[r]:j==1?todo_due[r]:
 struct TodoFit {uint32_t hash=0;uint8_t length=0;bool dots=false,fits=false;};
 EXT_RAM_BSS_ATTR TodoFit todo_fits[64];
 void todo_fit(const char *title,int32_t w,const lv_font_t *font,char *out,size_t size,bool &fits) {
-    uint32_t hash=(2166136261u^static_cast<uint32_t>(w))*16777619u;
+    uint32_t hash=((2166136261u^static_cast<uint32_t>(w))*16777619u^static_cast<uint32_t>(reinterpret_cast<uintptr_t>(font)))*16777619u;
     for(const char *c=title;*c;++c)hash=(hash^static_cast<uint8_t>(*c))*16777619u;
     auto &known=todo_fits[hash%64];
     if(known.hash==hash){snprintf(out,size,"%.*s%s",known.length,title,known.dots?"...":"");fits=known.fits;return;}
@@ -2062,25 +2062,27 @@ void todo_measure_ahead() {
     const auto &item=todo_list[next++];char out[200];bool fits;
     if(!item.done)todo_fit(item.title,todo_title_width(item.important),lv_obj_get_style_text_font(todo_text[0],LV_PART_MAIN),out,sizeof(out),fits);
 }
+/* A one-line label's glyphs, for draw_fast_rows; a hidden or empty one has none. False: LVGL must draw it. */
+bool label_run(lv_obj_t *obj,bsp_label_run_t &run,bool may_be_long) {
+    run.count=0;
+    if(!obj||lv_obj_is_hidden(obj)||!lv_label_get_text(obj)[0])return true;
+    const int32_t w=lv_obj_get_style_width(obj,LV_PART_MAIN),h=lv_obj_get_style_height(obj,LV_PART_MAIN);
+    char fitted[200];
+    lv_draw_label_dsc_t dsc;lv_draw_label_dsc_init(&dsc);
+    dsc.font=lv_obj_get_style_text_font(obj,LV_PART_MAIN);dsc.color=lv_obj_get_style_text_color(obj,LV_PART_MAIN);
+    dsc.align=lv_obj_get_style_text_align(obj,LV_PART_MAIN);dsc.text=lv_label_get_text(obj);
+    if(may_be_long){bool fits;todo_fit(dsc.text,w,dsc.font,fitted,sizeof(fitted),fits);if(!fits)return false;dsc.text=fitted;}
+    bsp_prepare_label_run(&run,&dsc,w,h);
+    return run.count>=0;
+}
 void todo_prepare_row(int r,bool open) {
     auto &row=todo_layout[r];
     todo_fast[r]=false;row.card={};
     for(auto &run:row.labels)run.count=0;
     if(!open)return;
     row.card_color=lv_color_hex(Card);row.radius=sc(16);row.dot_radius=0;
-    for(int j=0;j<3;++j){
-        lv_obj_t *obj=todo_label_at(r,j);
-        if(!obj||lv_obj_is_hidden(obj)||!lv_label_get_text(obj)[0])continue;
-        char fitted[200];
-        lv_draw_label_dsc_t dsc;lv_draw_label_dsc_init(&dsc);
-        dsc.font=lv_obj_get_style_text_font(obj,LV_PART_MAIN);dsc.color=lv_obj_get_style_text_color(obj,LV_PART_MAIN);
-        dsc.align=lv_obj_get_style_text_align(obj,LV_PART_MAIN);
-        /* Only a title can be too long; the day and the star always fit. */
-        if(j==0){bool fits;todo_fit(lv_label_get_text(obj),lv_obj_get_style_width(obj,LV_PART_MAIN),dsc.font,fitted,sizeof(fitted),fits);if(!fits)return;dsc.text=fitted;}
-        else dsc.text=lv_label_get_text(obj);
-        bsp_prepare_label_run(&row.labels[j],&dsc,lv_obj_get_style_width(obj,LV_PART_MAIN),lv_obj_get_style_height(obj,LV_PART_MAIN));
-        if(row.labels[j].count<0)return;
-    }
+    /* Only a title can be too long; the day and the star always fit. */
+    for(int j=0;j<3;++j)if(!label_run(todo_label_at(r,j),row.labels[j],j==0))return;
     todo_fast[r]=true;
 }
 lv_obj_t *todo_fast_row(int r) {
@@ -2704,6 +2706,8 @@ void sync_discord() {
     discord_version=deck_model_discord_version();
 }
 
+#include "spotify.inc"
+
 uint32_t mix(uint32_t from,uint32_t to,float t) {
     auto channel=[&](int shift){return static_cast<uint32_t>(((from>>shift)&0xFF)+(static_cast<int>((to>>shift)&0xFF)-static_cast<int>((from>>shift)&0xFF))*t+.5f)&0xFF;};
     return channel(16)<<16|channel(8)<<8|channel(0);
@@ -2960,6 +2964,7 @@ void update_tile_cuts() {
         } else {
             cards=view==ViewKeys?(drag.on?nullptr:K->area):view==ViewMixer?mixer_area:view==ViewStatus?stats_area:view==ViewDiscord?voice_cards:nullptr;
             if(view==ViewTodo){cards=todo_area;t3_lanes_mode=fast_list=true;}
+            if(view==ViewSpotify){cards=music_area;t3_lanes_mode=fast_list=true;add(ys,ny,MusicBarY);}
         }
         add(xs,nx,Rail);
     }
@@ -2969,7 +2974,7 @@ void update_tile_cuts() {
          * and the header, joined to the first row, was then drawn with it the slow way. As tall as a draw buffer holds. */
         if(fast_list){
             lv_area_t at;lv_obj_get_coords(cards,&at);
-            for(int32_t y=at.y1;y<H;y+=138)add(ys,ny,y);
+            for(int32_t y=at.y1;y<LV_MIN(H,at.y2);y+=138)add(ys,ny,y);
         }
         for(uint32_t i=0;i<count;++i){
             lv_obj_t *card=lv_obj_get_child(cards,i);
@@ -3026,6 +3031,7 @@ void update(lv_timer_t*) {
     sample_stats();
     /* The to-do list follows while it shows, and at midnight (late and today move); a tick settles to its place. */
     if(todo_version!=deck_model_todo_version())todo_dirty=true;
+    if(view==ViewSpotify)sync_music();
     if(view==ViewTodo&&(todo_dirty||time_service_today()!=todo_today||deck_model_host_linked(HostTimeoutMs)!=todo_linked||(todo_settling&&static_cast<int32_t>(millis()-todo_settle_at)>=0)))sync_todo();
     const bool keys_seen=view==ViewKeys&&!drawer_open()&&deck_model_screen()==DECK_SCREEN_DECK&&!deck_model_dimmed();
     if(keys_seen&&!drag.on)for(auto& image:K->images)if(image.image&&image.image->frames.size()>1&&static_cast<int32_t>(millis()-image.due)>=0){image.frame=(image.frame+1)%image.image->frames.size();image_frame(image);shown_changed_now();}
@@ -3175,6 +3181,7 @@ extern "C" void ui_init(void) {
     /* To-do: the list lives on the panel too, so it works and takes ticks with the PC away (no offline card). */
     build_todo(views[ViewTodo]);
     build_discord(views[ViewDiscord]);
+    build_music(views[ViewSpotify]);
     /* Rail */
     auto *rail=box(screen,0,0,Rail,H,0,RailBg);
     logo=clear_box(rail,0,sc(8),Rail,sc(68));make_logo(logo,(Rail-sc(46))/2,sc(12));lv_obj_set_clickable(logo,true);
@@ -3201,9 +3208,9 @@ extern "C" void ui_init(void) {
     todo_page=resume.todo_page;
     build_keys();build_rail();update_context();build_t3();sync_faders();sync_stats();sync_todo();
     set_view(resume.view<ViewCount?static_cast<int>(resume.view):ViewKeys);
-    for(auto *area:{t3_area,t3_side,mixer_area,stats_area,voice_area})add_offline_card(area);
+    for(auto *area:{t3_area,t3_side,mixer_area,stats_area,voice_area,music_all})add_offline_card(area);
     /* The widgets with many children side by side: each tile of a full redraw skips the ones it cannot touch. */
-    for(auto *parent:{screen,rail,rail_items,keys_area,t3_list,t3_area,mixer_area,stats_area,todo_area,voice_area,voice_cards})bsp_display_cull_children(parent);
+    for(auto *parent:{screen,rail,rail_items,keys_area,t3_list,t3_area,mixer_area,stats_area,todo_area,voice_area,voice_cards,music_all,music_area,music_keys})bsp_display_cull_children(parent);
     for(auto *view:views)bsp_display_cull_children(view);
     for(auto &page:key_pages)bsp_display_cull_children(page.area);
     {

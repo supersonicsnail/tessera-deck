@@ -123,6 +123,7 @@ def scenes(panel, link):
     send(link, 'AD_DISCORD ' + discord_payload, wait='AD_DISCORD')
     send(link, 'AD_VIEW discord', wait='AD_VIEW')
     yield 'discord', 'Discord voice with six participants, two speaking, paging and quick-join channels'
+    yield from spotify_scenes(panel, link, heartbeat)
     send(link, 'AD_VIEW keys')
     send(link, 'AD_SCREEN ambient')
     yield 'ambient', 'the ambient clock'
@@ -135,6 +136,39 @@ def scenes(panel, link):
     panel.advance(5000)  # no heartbeat: the host is gone
     yield 'host-lost', 'the PC stopped answering'
 
+
+
+def spotify_scenes(panel, link, heartbeat):
+    """The Spotify screen: playlists, an opened one, the search with its letters, and signed out."""
+    def show(name, body):
+        send(link, heartbeat)
+        answer = send(link, f'{name} ' + json.dumps(body, ensure_ascii=False, separators=(',', ':')), wait=name)
+        if not answer.endswith(' OK'):
+            raise RuntimeError(f'{name} refused: {answer!r}')
+    lists = [('Late night coding', 'You', '214 songs'), ('Road trip 2026', 'You', '96 songs'), ('Discover Weekly', 'Spotify', '30 songs'),
+             ('Songs to sing in the car with a name far too long for one row of the panel, really', 'A friend with a long name', '1204 songs'),
+             ('Café del Mar', 'Ünal Özgür', '58 songs'), ('Gym', 'You', '41 songs')]
+    now = {'t': 'Midnight City', 'a': 'M83', 'd': 'Laptop', 'on': 1, 'sh': 1, 'lk': 1, 'vol': 62, 'pos': 74, 'len': 244, 'ok': 1}
+    show('AD_SPOTIFY_NOW', {'ok': 0, 'e': 'Sign in to Spotify in the Tessera app on the PC'})
+    show('AD_SPOTIFY_LIST', {'tab': 0, 'rows': [], 'rev': 1})
+    send(link, 'AD_VIEW spotify', wait='AD_VIEW')
+    yield 'spotify-signed-out', 'Spotify before signing in'
+    show('AD_SPOTIFY_NOW', now)
+    show('AD_SPOTIFY_LIST', {'tab': 0, 'page': 1, 'pages': 9, 'rev': 2,
+                             'rows': [{'t': t, 's': s, 'r': r, 'p': 1, **({'on': 1} if i == 0 else {})} for i, (t, s, r) in enumerate(lists)]})
+    yield 'spotify-playlists', 'the playlists, the first one playing'
+    songs = [('Midnight City', 'M83', '4:04'), ('Nightcall', 'Kavinsky', '4:18'), ('Resonance', 'HOME', '3:32'), ('Not available', '', '')]
+    show('AD_SPOTIFY_LIST', {'tab': 0, 'head': 'Late night coding', 'open': 1, 'page': 36, 'pages': 36, 'rev': 3,
+                             'rows': [{'t': t, 's': s, 'r': r, **({'on': 1} if i == 0 else {})} for i, (t, s, r) in enumerate(songs)]})
+    yield 'spotify-opened', "a playlist's last page of songs"
+    show('AD_SPOTIFY_LIST', {'tab': 4, 'q': 'daft punk', 'page': 1, 'pages': 4, 'rev': 4, 'rows': [
+        {'t': 'One More Time', 's': 'Daft Punk', 'r': '5:20'}, {'t': 'Get Lucky (feat. Pharrell Williams and Nile Rodgers)', 's': 'Daft Punk, Pharrell Williams, Nile Rodgers', 'r': '6:09'},
+        {'t': 'Around the World', 's': 'Daft Punk', 'r': '7:09'}, {'t': 'This Is Daft Punk', 's': 'Playlist · Spotify', 'r': '51 songs', 'p': 1},
+        {'t': 'Discovery', 's': 'Album · Daft Punk', 'r': '2001', 'p': 1}, {'t': 'Digital Love', 's': 'Daft Punk', 'r': '4:58'}]})
+    yield 'spotify-search', 'the search: letters on the left, the best of each on the right'
+    show('AD_SPOTIFY_NOW', {**now, 'on': 0, 'vol': -1, 'lk': 0, 'e': 'Open Spotify on a device first'})
+    show('AD_SPOTIFY_LIST', {'tab': 5, 'rows': [], 'note': 'No device is ready. Open Spotify on your PC or phone.', 'rev': 5})
+    yield 'spotify-no-device', 'no device, and a message in the bar'
 
 
 T3_PROJECTS = {'p1': 'tessera-deck', 'p2': 'website', 'p3': 'zima-bridge'}

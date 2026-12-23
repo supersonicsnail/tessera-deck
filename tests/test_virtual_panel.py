@@ -1092,6 +1092,95 @@ class T3Screen(PanelCase):
 
 
 @needs_panel
+class SpotifyScreen(PanelCase):
+    NOW = {'t': 'Song', 'a': 'Band', 'd': 'Laptop', 'on': 1, 'sh': 0, 'lk': 0, 'vol': 40, 'pos': 10, 'len': 200, 'ok': 1}
+
+    def give(self, name, **body):
+        self.link.heartbeat()
+        line = json.dumps(body, ensure_ascii=False, separators=(',', ':'))
+        self.assertEqual(self.link.request(f'{name} {line}', name + ' '), name + ' OK')
+        self.panel.sleep(150)
+
+    def rows(self, rev=1, **more):
+        self.give('AD_SPOTIFY_LIST', rev=rev, page=2, pages=5, rows=[{'t': f'List {i}', 's': 'Me', 'r': f'{i} songs', 'p': 1} for i in range(6)], **more)
+
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(self.link.info().get('spotifyRows'), 6)
+        self.give('AD_SPOTIFY_NOW', **self.NOW)
+        self.rows(tab=0)
+        self.assertEqual(self.link.request('AD_VIEW spotify', 'AD_VIEW'), 'AD_VIEW OK')
+        self.panel.sleep(400)
+
+    def said(self):
+        self.panel.sleep(80)
+        message = self.link.json('spotify')
+        self.link.heartbeat()
+        return {key: value for key, value in message.items() if key != 'type'}
+
+    def test_rows_open_or_play_and_name_their_list(self):
+        self.panel.tap_text('List 3')
+        self.assertEqual(self.said(), {'do': 'row', 'i': 3, 'rev': 1})
+        box = self.panel.find('List 3')
+        self.panel.tap(1210, (box[1] + box[3]) / 2)
+        self.assertEqual(self.said(), {'do': 'play', 'i': 3, 'rev': 1})
+        self.panel.swipe(700, 560, 700, 260)
+        self.assertEqual(self.said(), {'do': 'page', 'i': 1})
+        self.panel.tap_text('Devices')
+        self.assertEqual(self.said(), {'do': 'tab', 'i': 5})
+        self.assertAlive()
+
+    def test_an_opened_list_goes_back_with_a_swipe(self):
+        self.give('AD_SPOTIFY_LIST', tab=0, open=1, head='My list', rev=2, rows=[{'t': 'A song', 's': 'Band', 'r': '3:00', 'on': 1}])
+        self.assertTrue(self.panel.find('My list') and self.panel.find('A song'))
+        self.panel.tap_text('Play all')
+        self.assertEqual(self.said(), {'do': 'all'})
+        self.panel.swipe(400, 400, 900, 400)
+        self.assertEqual(self.said(), {'do': 'back'})
+
+    def test_the_letters_type_a_search(self):
+        self.give('AD_SPOTIFY_LIST', tab=4, q='', rev=3, rows=[])
+        self.panel.sleep(300)
+        self.assertTrue(self.panel.find('What do you want to hear?'))
+        self.panel.tap(170, 180)
+        self.assertEqual(self.said(), {'do': 'search', 'q': 'a'})
+        self.panel.tap(240, 180)
+        self.assertEqual(self.said(), {'do': 'search', 'q': 'ab'})
+        self.assertTrue(self.panel.find('ab_'))
+
+    def test_a_volume_drag_ends_on_the_last_level(self):
+        self.panel.swipe(990, 730, 1080, 730, ms=300)
+        self.panel.sleep(200)
+        levels = []
+        while True:
+            try:
+                levels.append(self.link.json('spotify', seconds=0.3)['i'])
+            except TimeoutError:
+                break
+        self.assertGreater(len(levels), 0)
+        self.assertGreater(levels[-1], levels[0])
+
+    def test_broken_lines_are_refused(self):
+        for name, body in (('AD_SPOTIFY_NOW', '{"vol":101}'), ('AD_SPOTIFY_NOW', '[]'), ('AD_SPOTIFY_NOW', '{"pos":1.5}'), ('AD_SPOTIFY_LIST', '{"rows":[1]}'),
+                           ('AD_SPOTIFY_LIST', '{"tab":6,"rows":[]}'), ('AD_SPOTIFY_LIST', '{"rows":[{},{},{},{},{},{},{}]}'), ('AD_SPOTIFY_LIST', '{"page":3,"pages":2,"rows":[]}')):
+            with self.subTest(body=body):
+                self.assertEqual(self.link.request(f'{name} {body}', name + ' '), name + ' INVALID')
+        self.assertAlive()
+
+    def test_both_drawing_paths_give_the_same_picture(self):
+        def frame():
+            self.panel.sleep(400)
+            return self.panel.screenshot().crop((104, 0, 1280, 680)).tobytes()  # above the bar, whose clock runs
+        for body in ({'tab': 0}, {'tab': 4, 'q': 'abc'}):
+            self.rows(rev=9, **body)
+            self.panel.sleep(400)
+            self.panel.ctl('draw_path', turned=False)
+            upright = frame()
+            self.panel.ctl('draw_path', turned=True)
+            self.assertEqual(upright, frame())
+
+
+@needs_panel
 class ScreensAhead(PanelCase):
     """Screens open from pictures drawn ahead in idle scans (view_pictures.inc). What shows at once, and what stays after
     the widgets were drawn over it, must be what LVGL draws on its own."""

@@ -508,7 +508,7 @@ def _check_panel(panel, pages=(), profiles=None):
     screens = panel.get('screens', list(cockpit.DEFAULT_SCREENS))
     known = (*cockpit.SCREENS, *cockpit.OLD_SCREENS)  # an older file still says agents for the T3 screen
     if not isinstance(screens, list) or len(set(screens)) != len(screens) or any(item not in known for item in screens):
-        raise ValueError('panel.screens must list keys, t3, mixer, status or todo once each')
+        raise ValueError('panel.screens must list keys, t3, mixer, status, todo, discord or spotify once each')
     shortcuts = panel.get('shortcuts', [])
     if not isinstance(shortcuts, list) or len(shortcuts) > cockpit.MAX_SHORTCUTS:
         raise ValueError(f'panel.shortcuts holds at most {cockpit.MAX_SHORTCUTS} shortcuts')

@@ -44,9 +44,11 @@ from action_preview import preview
 import html
 import t3_link
 from t3_service import T3Service
+from spotify_service import SpotifyService
 from todo_service import TodoService
 import discord_rpc
 import google_tasks
+import spotify_api
 from import_review import adapt_to_this_system, export_left_out, redact_secrets, review, strip_executable
 
 WEB = Path(__file__).with_name('editor')
@@ -57,7 +59,7 @@ def editor_build_id():
     digest = hashlib.sha256()
     files = [Path(__file__), ROOT / 'host/deck_control.py', ROOT / 'host/deck_assets.py',
              ROOT / 'host/tesserad.py', ROOT / 'host/config_check.py', ROOT / 'host/panel_serial.py',
-             ROOT / 'host/input_common.py', ROOT / 'host/desktop.py', ROOT / 'host/t3_link.py', ROOT / 'host/t3_service.py', ROOT / 'host/todo_service.py', ROOT / 'host/google_tasks.py', ROOT / 'host/discord_rpc.py', ROOT / 'host/default_profile.py', ROOT / 'host/action_packs.json',
+             ROOT / 'host/input_common.py', ROOT / 'host/desktop.py', ROOT / 'host/t3_link.py', ROOT / 'host/t3_service.py', ROOT / 'host/todo_service.py', ROOT / 'host/google_tasks.py', ROOT / 'host/account_service.py', ROOT / 'host/spotify_api.py', ROOT / 'host/spotify_service.py', ROOT / 'host/discord_rpc.py', ROOT / 'host/default_profile.py', ROOT / 'host/action_packs.json',
              *sorted((ROOT / 'host/platform_windows').glob('*.py')), *sorted((ROOT / 'host/platform_linux').glob('*.py')),
              WEB / 'index.html', WEB / 'style.css', WEB / 'streamdeck.css', WEB / 'cockpit.css', WEB / 'core.js', WEB / 'app.js', WEB / 'dialogs.js']
     for path in files:
@@ -183,6 +185,9 @@ def shortcut_target(path):
     return load('shell').shortcut_target(path)
 
 
+SPOTIFY_REDIRECT = 'http://127.0.0.1:8000/spotify-callback'  # the user registers this; the sign-in uses the editor's own port
+
+
 class Editor:
     def __init__(self, profiles=None, controller=None, dashboard=None):
         self.path = Path(profiles or ROOT / 'host/profiles.json')
@@ -205,6 +210,7 @@ class Editor:
         self.t3 = T3Service(self.path.parent, log=lambda text: None)
         # The Google Tasks sign-in for the to-do screen, the same way: the host's TodoService reads todo.local.json.
         self.todo = TodoService(self.path.parent, log=lambda text: None)
+        self.spotify = SpotifyService(self.path.parent, log=lambda text: None)  # and Spotify's
 
     def _raw(self):
         # The file as it is on disk; empty when it is missing or locked, so a restore can still replace it.
@@ -329,7 +335,8 @@ class Editor:
               **self.t3_state()}
         todo = {'items': [], 'problem': '', 'synced': '', **(result.get('todo') or {}), **self.todo_state()}
         discord = {**(result.get('discord') or {}), **discord_rpc.setup(self.path.parent)}
-        return dict(result, discord=discord, t3=t3, todo=todo, autostart=autostart_enabled(), host_version=self.version())
+        spotify = {'problem': '', **(result.get('spotify') or {}), **self.spotify_state()}
+        return dict(result, discord=discord, t3=t3, todo=todo, spotify=spotify, autostart=autostart_enabled(), host_version=self.version())
 
     def wifi_command(self, command, data):
         """The Wi-Fi window: the running host owns the panel, so these go to its control API (docs/WIFI.md)."""
@@ -376,6 +383,30 @@ class Editor:
 
     def todo_state(self):
         return {'client_id': self.todo.client_id(), 'signed_in': self.todo.signed_in(), 'pending': self.todo.login_waiting()}
+
+    def spotify_state(self):
+        return {'client_id': self.spotify.client_id(), 'signed_in': self.spotify.signed_in(), 'pending': self.spotify.login_waiting(),
+                'redirect': SPOTIFY_REDIRECT}
+
+    def spotify_command(self, command, data):
+        """The Spotify page: the user's Client ID, the sign-in in the browser, and signing out."""
+        if command == 'spotify-client':
+            self.spotify.set_client(str(data.get('client_id', '')))
+        elif command == 'spotify-sign-in':
+            if not self.port:
+                raise ValueError('Open the editor from Tessera to sign in')
+            # Spotify takes any port of 127.0.0.1 as long as the rest is the registered address.
+            address = self.spotify.begin_login(f'http://127.0.0.1:{self.port}/spotify-callback')
+            try:
+                self.open_url(address)
+            except Exception:  # noqa: BLE001 - no browser: the page shows the address to open by hand
+                pass
+            return dict(self.spotify_state(), address=address)
+        elif command == 'spotify-cancel':
+            self.spotify.cancel_login()
+        elif command == 'spotify-sign-out':
+            self.spotify.sign_out()
+        return self.spotify_state()
 
     def todo_command(self, command, data):
         """The To-do page: the user's Google client, the sign-in in the browser, and signing out."""
@@ -910,6 +941,8 @@ class Editor:
             return discord_rpc.setup(self.path.parent, data)
         if command in ('todo', 'todo-client', 'todo-sign-in', 'todo-cancel', 'todo-sign-out'):
             return self.todo_command(command, data)
+        if command in ('spotify-client', 'spotify-sign-in', 'spotify-cancel', 'spotify-sign-out'):
+            return self.spotify_command(command, data)
         if command == 'plugins':
             return self.plugin_list()
         if command == 'backups':
@@ -1128,6 +1161,8 @@ def make_server(editor, port=0, token=None):
                 return self.t3_callback()
             if self.path == '/todo-callback' or self.path.startswith('/todo-callback?'):
                 return self.todo_callback()
+            if self.path.startswith('/spotify-callback?'):
+                return self.spotify_callback()
             if self.path.startswith('/api/image/'):
                 if not self.may_preview():
                     return self.json({'error': 'Invalid session'}, 401)
@@ -1211,8 +1246,21 @@ def make_server(editor, port=0, token=None):
                 title, message = 'Signed in to Google Tasks', 'Tessera can now show your tasks on the panel. You can close this tab.'
             except (google_tasks.GoogleError, ValueError, OSError) as error:
                 title, message = 'The sign-in did not finish', f'{error}. Go back to Tessera and start it again.'
+            self.sign_in_page('Google Tasks', title, message)
+
+        def spotify_callback(self):
+            """Where Spotify sends the browser after the sign-in; checked by its state, as todo_callback."""
+            try:
+                editor.spotify.finish_login(self.path.partition('?')[2])
+                title, message = 'Signed in to Spotify', 'Tessera can now show your music on the panel. You can close this tab.'
+            except (spotify_api.SpotifyError, ValueError, OSError) as error:
+                title, message = 'The sign-in did not finish', f'{error}. Go back to Tessera and start it again.'
+            self.sign_in_page('Spotify', title, message)
+
+        def sign_in_page(self, service, title, message):
             body = ('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
-                    '<title>Tessera · Google Tasks</title><body style="font:16px system-ui,sans-serif;max-width:40em;margin:3em auto;'
+                    f'<title>Tessera · {service}</title>'
+                    '<body style="font:16px system-ui,sans-serif;max-width:40em;margin:3em auto;'
                     f'padding:0 16px;background:#101418;color:#e8eef2"><h1>{html.escape(title)}</h1><p>{html.escape(message)}</p></body>')
             raw = body.encode('utf-8')
             self.send_response(200)
