@@ -436,6 +436,7 @@ static void test_t3_history_and_tiles(){
     t3_back();while(!taken().empty()){}
 }
 static void test_discord(){
+    keep_host(1000);while(!taken().empty()){}
     assert(deck_model_rail_from_json(R"({"rail":[{"k":"keys"},{"k":"discord"}]})"));
     const uint32_t v0=deck_model_discord_version();
     assert(deck_model_discord_from_json(R"({"title":"Lobby","ready":true,"page":0,"pages":0,"channels":["Gaming"],"users":[{"id":"123","name":"Alex","level":180,"speaking":true}]})"));
