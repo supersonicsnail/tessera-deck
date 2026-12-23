@@ -846,6 +846,16 @@ function savePanel(change) {
   renderScreen();
   if (typeof label === 'string') document.querySelector(`#screens-view [aria-label="${CSS.escape(label)}"]`)?.focus();  // the screen was redrawn under the control
 }
+/* Every screen but Keys can be hidden from the sidebar, here and on the panel, and put back. Its settings stay. */
+const screensShown = () => { const ids = panelChoice().screens || DEFAULT_SCREENS; return ids.includes('keys') ? ids : ['keys', ...ids]; };
+function showOnSidebar(id, on) {
+  const shown = screensShown(), name = RAIL.find(r => r[0] === id)[1];
+  if (on && shown.length + (panelChoice().shortcuts || []).length >= 7) { toast(`The sidebar has room for seven. Hide something to show ${name}.`); railSettings(); return; }
+  savePanel({screens: on ? [...shown.filter(item => item !== id), id] : shown.filter(item => item !== id)});
+  if (!on && editorView === id) setEditorView('keys');
+  renderRail(); renderScreen();
+  toast(on ? `${name} is on the sidebar.` : `${name} is hidden. Bring it back with + in the sidebar.`, true);
+}
 let railShown = '';
 function renderRail() {
   const waiting = (dashboard.t3?.waiting || 0) > 0;
@@ -860,7 +870,8 @@ function renderRail() {
       const item = element('button', {class: 'rail-item' + (editorView === id ? ' on' : ''), type: 'button', title: name, 'aria-label': name, 'aria-pressed': String(editorView === id), onclick: () => setEditorView(id)});
       item.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${path}</svg>`;
       if (id === 't3' && waiting && editorView !== 't3') item.append(element('u', {class: 'rail-dot'}));
-      return item;
+      if (id === 'keys') return item;
+      return element('span', {class: 'rail-spot'}, item, element('button', {class: 'rail-hide', type: 'button', title: `Hide ${name} from the sidebar`, 'aria-label': `Hide ${name} from the sidebar`, onclick: () => showOnSidebar(id, false)}, '✕'));
     }),
     ...(shortcuts.length ? [element('span', {class: 'rail-sep'})] : []),
     ...shortcuts.map(shortcut => {
@@ -873,7 +884,7 @@ function renderRail() {
       return item;
     }),
     (() => {
-      const add = element('button', {class: 'rail-item rail-add', type: 'button', title: 'Customize the rail: screens and page shortcuts', 'aria-label': 'Customize the rail', onclick: () => railSettings()});
+      const add = element('button', {class: 'rail-item rail-add', type: 'button', title: 'Sidebar: show, hide and arrange screens, and add page shortcuts', 'aria-label': 'Customize the sidebar', onclick: () => railSettings()});
       add.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>';
       return add;
     })());
@@ -1001,7 +1012,7 @@ function discordScreen(head) {
       const choice = panelChoice(), screens = choice.screens || DEFAULT_SCREENS;
       if (!extra.disconnect && !screens.includes('discord')) {
         if (screens.length + (choice.shortcuts || []).length < 7) savePanel({screens: [...screens, 'discord']});
-        else toast('Make room for Discord under Customize the rail.');
+        else toast('Make room for Discord under Customize the sidebar.');
       }
       renderScreen();
     } catch (error) { showError(error); }
@@ -1035,7 +1046,7 @@ async function todoDo(command, data = {}, done = () => {}) {
 function addTodoScreen() {
   const choice = panelChoice(), screens = choice.screens || DEFAULT_SCREENS;
   if (screens.includes('todo')) return;
-  if (screens.length + (choice.shortcuts || []).length >= 7) { toast('Signed in. The rail is full: make room for To-do under Customize the rail.'); return; }
+  if (screens.length + (choice.shortcuts || []).length >= 7) { toast('Signed in. The sidebar is full: make room for To-do under Customize the sidebar.'); return; }
   savePanel({screens: [...screens, 'todo']});
   toast('Signed in. The panel’s rail now has a To-do button.');
 }
@@ -1084,7 +1095,9 @@ function renderScreen() {
   const area = $('#screens-view');
   if (editorView === 'keys') return;
   const choice = panelChoice();
-  const head = (title, note) => [text('h2', title), text('p', note, 'hint')];
+  const away = !screensShown().includes(editorView);
+  const head = (title, note) => [text('h2', title), text('p', note, 'hint'), away ? element('div', {class: 'screen-card rail-away'},
+    text('small', 'This screen is hidden from the sidebar.'), button('Show it', () => showOnSidebar(editorView, true), 'outline')) : null];
   let body;
   if (editorView === 't3') {
     body = t3Screen(head);
@@ -1179,12 +1192,19 @@ function drawRail() {
     ...d.shortcuts.map(s => slot(shortcutIcon(s.icon), s.type === 'actions' ? (s.label || 'Steps') : s.page, 'shortcut')),
     ...Array.from({length: Math.max(0, 7 - total)}, () => slot(element('span'), 'Free', 'free')));
   // screens
-  $('#rail-screens').replaceChildren(...d.order.map((id, index) => {
+  // Shown first, in their order, then what is hidden, each with one button that says what it does.
+  const shown = d.order.filter(id => d.on.has(id)), hidden = d.order.filter(id => !d.on.has(id));
+  d.order = [...shown, ...hidden];
+  const screenRow = (id, index) => {
     const on = d.on.has(id), [name, note] = SCREEN_INFO[id];
-    const move = (delta, label) => element('button', {class: 'rail-move', type: 'button', title: label, 'aria-label': `${label}: ${name}`, disabled: index + delta < 0 || index + delta >= d.order.length, onclick: () => { [d.order[index], d.order[index + delta]] = [d.order[index + delta], d.order[index]]; drawRail(); }}, delta < 0 ? '▲' : '▼');
-    const toggle = element('button', {class: 'rail-switch' + (on ? ' on' : ''), type: 'button', role: 'switch', 'aria-checked': String(on), 'aria-label': `Show ${name} on the rail`, disabled: id === 'keys', onclick: () => { on ? d.on.delete(id) : d.on.add(id); drawRail(); }});
-    return element('div', {class: 'rail-row' + (on ? '' : ' off')}, railIcon(RAIL.find(r => r[0] === id)[2]), element('div', {class: 'rail-text'}, text('strong', name), text('small', id === 'keys' ? note + ' · always on' : note)), move(-1, 'Move up'), move(1, 'Move down'), toggle);
-  }));
+    const move = (delta, label) => element('button', {class: 'rail-move', type: 'button', title: label, 'aria-label': `${label}: ${name}`, disabled: index + delta < 0 || index + delta >= shown.length, onclick: () => { [d.order[index], d.order[index + delta]] = [d.order[index + delta], d.order[index]]; drawRail(); }}, delta < 0 ? '▲' : '▼');
+    const toggle = id === 'keys' ? text('small', 'Always shown', 'rail-always')
+      : button(on ? 'Hide' : 'Show', () => { on ? d.on.delete(id) : d.on.add(id); drawRail(); $(`#rail-screens [data-screen="${id}"] .rail-toggle`)?.focus(); }, 'rail-toggle ' + (on ? 'outline' : 'primary'));
+    if (id !== 'keys') { toggle.setAttribute('aria-label', `${on ? 'Hide' : 'Show'} ${name}`); if (!on && total >= 7) { toggle.disabled = true; toggle.title = 'The sidebar has room for seven: hide something first'; } }
+    return element('div', {class: 'rail-row' + (on ? '' : ' off'), 'data-screen': id}, railIcon(RAIL.find(r => r[0] === id)[2]), element('div', {class: 'rail-text'}, text('strong', name), text('small', note)), ...(on ? [move(-1, 'Move up'), move(1, 'Move down')] : []), toggle);
+  };
+  $('#rail-screens').replaceChildren(...shown.map(screenRow), text('h4', 'Hidden'),
+    ...(hidden.length ? hidden.map((id, index) => screenRow(id, shown.length + index)) : [text('p', 'Nothing is hidden.', 'hint')]));
   // shortcuts: open a page, or run steps like a key; any icon from the library
   const targets = Object.entries(config.profiles).map(([profileName, item]) => element('optgroup', {label: profileName}, ...Object.keys(item.pages).map(pageName => element('option', {value: profileName + '\u0001' + pageName}, `${profileName} › ${pageName}`))));
   const sources = Object.entries(config.profiles).flatMap(([profileName, item]) => Object.entries(item.pages).flatMap(([pageName, keys]) =>
@@ -1221,7 +1241,7 @@ function drawRail() {
     const [firstProfile] = Object.keys(config.profiles), firstPage = Object.keys(config.profiles[firstProfile].pages)[0];
     d.shortcuts.push({profile: firstProfile, page: firstPage, icon: SHORTCUT_ICONS[d.shortcuts.length % SHORTCUT_ICONS.length].code}); drawRail();
   }}, '+ Add a shortcut')] : []));
-  $('#rail-count').textContent = over ? `${total} buttons: the panel fits 7. Turn something off.` : `${total} of 7 places used`;
+  $('#rail-count').textContent = over ? `${total} buttons: the panel fits 7. Hide something.` : `${total} of 7 places used`;
   $('#rail-count').classList.toggle('over', over);
   $('#rail-apply').disabled = over;
 }
@@ -1237,7 +1257,7 @@ $('#rail-apply').onclick = () => {
     : {profile: s.profile, page: s.page, icon: s.icon})});
   renderRail();
   $('#rail-dialog').close();
-  toast('The rail was updated.');
+  toast('The sidebar was updated.');
 };
 
 /* Automatic actions: config.triggers, which the host runs by itself in every profile. As for a rail shortcut, the

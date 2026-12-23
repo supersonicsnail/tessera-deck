@@ -260,6 +260,34 @@ try {
   await signIn.waitFor();
   check(commands.at(-1) === 'todo-sign-out', 'To-do sign-out restores sign-in');
 
+  // The sidebar: hide a screen on its button, undo, show one again from its page and from the dialog.
+  const spot = name => page.locator(`.rail-item[aria-label="${name}"]`);
+  await page.evaluate(() => savePanel({screens: ['keys', 't3', 'mixer', 'status', 'todo'], shortcuts: []})); await page.evaluate(() => renderRail());
+  await spot('Mixer').hover();
+  if (process.env.SMOKE_SHOTS) await page.screenshot({path: join(process.env.SMOKE_SHOTS, 'sidebar-hover.png')});
+  await page.getByRole('button', {name: 'Hide Mixer from the sidebar'}).click();
+  check(await spot('Mixer').count() === 0, 'Sidebar: a screen can be hidden on its own button');
+  await page.click('#toast .toast-undo');
+  await spot('Mixer').waitFor({timeout: 5000});
+  check(true, 'Sidebar: hiding can be undone');
+  check(await page.getByRole('button', {name: 'Hide Keys from the sidebar'}).count() === 0, 'Sidebar: Keys cannot be hidden');
+  await page.evaluate(() => setEditorView('discord'));
+  await page.getByText('This screen is hidden from the sidebar.').waitFor();
+  await page.getByRole('button', {name: 'Show it'}).click();
+  check(await spot('Discord').count() === 1, 'Sidebar: a hidden screen can be shown from its page');
+  await page.getByRole('button', {name: 'Customize the sidebar'}).click();
+  await page.getByRole('button', {name: 'Hide Discord', exact: true}).click();
+  await page.getByRole('button', {name: 'Hide To-do', exact: true}).click();
+  await page.getByRole('button', {name: 'Show Discord', exact: true}).waitFor();
+  const railAxe = await new AxeBuilder({page}).include('#rail-dialog').analyze();
+  check(railAxe.violations.length === 0, 'Sidebar dialog: axe rules ' + railAxe.violations.map(v => v.id).join(', '));
+  if (process.env.SMOKE_SHOTS) await page.locator('#rail-dialog').screenshot({path: join(process.env.SMOKE_SHOTS, 'sidebar-dialog.png')});
+  await page.getByRole('button', {name: 'Show Discord', exact: true}).click();
+  await page.click('#rail-apply');
+  check(JSON.stringify(await page.evaluate(() => config.panel.screens)) === JSON.stringify(['keys', 't3', 'mixer', 'status', 'discord']),
+        'Sidebar dialog: saves what is shown, in order');
+  await page.evaluate(() => setEditorView('todo'));
+
   // Fill the seven places with four screens and three shortcuts before signing in again.
   const fullRail = await page.evaluate(() => {
     const shortcut = {profile, page};
@@ -269,7 +297,7 @@ try {
   await signIn.click();
   await reopen.waitFor();
   todo.pending = false; todo.signed_in = true;
-  await page.locator('#toast').filter({hasText: 'rail is full'}).waitFor();
+  await page.locator('#toast').filter({hasText: 'sidebar is full'}).waitFor();
   check(JSON.stringify(await page.evaluate(() => config.panel)) === JSON.stringify(fullRail),
         'To-do warns and preserves a full rail');
 } finally {
