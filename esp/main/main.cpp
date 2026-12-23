@@ -699,6 +699,8 @@ static bool parse_percent(const char *text, long low, long high, int *out)
 /* Binary pieces (AD_IMG_BIN, AD_OTA_BIN): the most bytes one may carry, and how long the rest of one may take. */
 #define BIN_PIECE_MAX 16384
 #define BIN_STALL_US (2LL * 1000000)
+/* How long half a line may keep the other links waiting. Pulling the USB cable or a restarting PC leaves a stray byte. */
+#define LINE_STALL_US (1LL * 1000000)
 
 /* USB console: line protocol with the Windows host. The panel has no network
  * stack; the host link (UART0 through the board's CH343 bridge) is the only transport. */
@@ -723,6 +725,7 @@ static void usb_console_task(void *)
     unsigned long bin_offset = 0;
     char bin_kind = 0;        /* 'I' image, 'O' firmware, 'D' refused (the bytes are read and dropped) */
     int64_t bin_heard = 0;
+    int64_t line_heard = 0;   /* the last bytes from the source of the line being read */
     const uint32_t boot_id = esp_random();
     const char *const reset_reason = reset_reason_name();
     uint32_t wake_seen = deck_model_wake_sequence();
@@ -820,8 +823,14 @@ static void usb_console_task(void *)
                 link_printf("%s\n", bin_kind == 'O' ? "AD_OTA_DATA FAIL stalled" : "AD_IMG_DATA INVALID");
                 host_link_flush();
             }
+            if ((used || overflow) && !bin_left && rx_size <= 0 && esp_timer_get_time() - line_heard > LINE_STALL_US &&
+                host_link_others_waiting()) {
+                used = 0;  /* the rest never came: drop that half, so the next read takes the others */
+                overflow = false;
+            }
             if (rx_size <= 0) continue;
-            if (bin_left) bin_heard = esp_timer_get_time();
+            line_heard = esp_timer_get_time();
+            if (bin_left) bin_heard = line_heard;
         }
         if (bin_left) {
             const size_t take = std::min(bin_left, static_cast<size_t>(rx_size - rx_at));

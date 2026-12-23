@@ -33,6 +33,8 @@ void host_link_init(host_link_usb_read_t usb_read, host_link_usb_write_t usb_wri
  * Returns the count (0 when nothing came within ~5 ms), or HOST_LINK_GONE. */
 int host_link_read(uint8_t *buffer, size_t size, bool line_start);
 int host_link_source(void);            /* the source of the line being read */
+/* Another device's bytes wait behind the line being read. A half line that stops there would hold them up for good. */
+bool host_link_others_waiting(void);
 bool host_link_source_is_pc(void);     /* USB or a pc device: what may change layouts, Wi-Fi, pairing, firmware */
 /* Whether the current source may send this line; otherwise the console answers "<COMMAND> DENIED". */
 bool host_link_allowed(const char *line);
