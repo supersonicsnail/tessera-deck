@@ -31,6 +31,7 @@
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "esp_ota_ops.h"
+#include "driver/gpio.h"
 #include "esp_littlefs.h"
 #include "esp_task_wdt.h"
 #include "psa/crypto.h"
@@ -1383,6 +1384,10 @@ static void usb_console_task(void *)
             host_link_flush();
         }
 #ifdef TESSERA_DARK_BENCH
+        if (!overflow && !strncmp(line, "AD_TEST_C5 ", 11)) { /* bench only: 0 holds the Wi-Fi chip in reset, 1 lets go */
+            gpio_set_level(static_cast<gpio_num_t>(54), line[11] == '1');
+            link_printf("AD_TEST_C5 OK\n"); host_link_flush();
+        }
         if (!overflow && strcmp(line, "AD_TEST_LIGHT") == 0) {
             test_light_until = esp_timer_get_time() + 60LL * 1000000;
             const esp_err_t result = set_backlight(s_brightness);
