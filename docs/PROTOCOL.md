@@ -43,7 +43,8 @@ The host and the panel talk over UART0 of the ESP32-P4 at 921600 baud, through t
 | `AD_STATS {"stats":[…]}` | `AD_STATS OK` or `INVALID` | The status screen, up to `statsMax` readings, 8 when the panel does not send it (protocol 4). |
 | `AD_RAIL {"rail":[…]}` | `AD_RAIL OK` or `INVALID` | The rail's buttons, at most 7 (protocol 4). |
 | `AD_TODO {"i":N,"n":N,"ack":N,"items":[…]}` | `AD_TODO OK` or `INVALID` | Piece `i` of `n` of the to-do list, up to `todoMax` (40) tasks. Sent only to a panel with `todoMax`. See [To-do screen](#to-do-screen). |
-| `AD_VIEW keys`, `t3`, `mixer`, `status` or `todo` | `AD_VIEW OK` or `INVALID` | Brings one screen forward (protocol 4; `todo` with `todoMax`). |
+| `AD_DISCORD {"title":…,"users":[…]}` | `AD_DISCORD OK` or `INVALID` | The Discord voice screen, up to `discordMax` (6) users per page. Sent only to a panel with `discordMax`. |
+| `AD_VIEW keys`, `t3`, `mixer`, `status`, `todo` or `discord` | `AD_VIEW OK` or `INVALID` | Brings one screen forward (protocol 4; `todo` with `todoMax`, `discord` with `discordMax`). |
 | `AD_WIFI_SCAN`, `AD_WIFI_NETWORKS` | `AD_WIFI_SCAN OK`/`FAILED`, `{"type":"wifi_networks",…}` | Needs `"wifiScan":1`. Looks for Wi-Fi networks, and reads what was found (docs/WIFI.md). Not for a server device. |
 | `AD_OTA_BEGIN <bytes> <sha256>`, `AD_OTA_DATA <offset> <hex>`, `AD_OTA_END`, `AD_OTA_ABORT` | see [Firmware update](#firmware-update) | Updates the firmware over USB, or over Wi-Fi from a paired computer. |
 | `AD_PRESS <id>` | `AD_PRESS OK` or `UNKNOWN` | A synthetic key press. Only `tests/hardware_smoke.py` uses it. |
@@ -87,7 +88,8 @@ Each list is a JSON object with one array. Text fields are shortened to fit; ids
 | `AD_T3` | `id` (a short handle of the thread), `n` (title), `p` (project), `s` (`w` waiting for you, `r` working, `d` done, `f` failed, `s` stopped, `i` idle), `x` (its latest line of work), `at` (`HH:MM`). Beside the array, `e` is a problem to show instead (for example *Sign in to T3 Code*) and `auth` is `1` when signing in in the editor fixes it. When `history` is `true`, the list is a page of settled threads rather than active lanes, with optional `prev` and `more` booleans for paging. |
 | `AD_MIXER` | `id` (the host's audio target: `speaker`, `mic`, `app:NAME` or, for a device paired with KDE Connect, `remote:` and ten characters of the hash of its id), `name`, `level` (0-100), `muted`, `mic`, `color`. |
 | `AD_STATS` | `name`, `value`, `unit`, `p` (0-100), `color`, `warn`. A missing `p` is 0 and a missing `warn` is false, so the host sends `warn` only when it is true. |
-| `AD_RAIL` | `k` is `keys`, `t3`, `mixer`, `status`, `todo` (with `todoMax`), `page` or `act` (an older host's `agents` means `t3`). A `page` entry also needs `p` (profile) and `g` (page) and may carry `i` (icon). An `act` entry (firmware 0.6.3) carries only `i`. |
+| `AD_RAIL` | `k` is `keys`, `t3`, `mixer`, `status`, `todo` (with `todoMax`), `discord` (with `discordMax`), `page` or `act` (an older host's `agents` means `t3`). A `page` entry also needs `p` (profile) and `g` (page) and may carry `i` (icon). An `act` entry (firmware 0.6.3) carries only `i`. |
+| `AD_DISCORD` | `users` entries have `id` (Discord user snowflake, 1–20 digits), `name`, `level` (integer 0–200) and `speaking` (bool). Top-level fields: `title`, `ready`, `mute`, `deaf`, `selfSpeaking`, `page`, `pages` (≥ 1) and `channels` (up to 3 quick-join channel names). |
 
 A color is a hex string. A wrong color, an unknown `k` or a missing name makes the whole message `INVALID`.
 
@@ -100,11 +102,12 @@ A color is a hex string. A wrong color, an unknown `k` or a missing name makes t
 | `{"type":"wake"}` | A touch woke the dimmed panel. | Resets the idle timer. No key is pressed. |
 | `{"type":"brightness","level":N}` | The brightness slider was released. | Stores the level (1 to 100). |
 | `{"type":"screen","name":"deck","by":"touch"}` | A touch left the ambient screen (protocol 3). | Stops showing the ambient clock. |
-| `{"type":"view","v":N}` | The rail opened a screen: 0 keys, 1 T3, 2 mixer, 3 status, 4 to-do. | Counts the tap as activity and reads the sound devices when the mixer opens. |
+| `{"type":"view","v":N}` | The rail opened a screen: 0 keys, 1 T3, 2 mixer, 3 status, 4 to-do, 5 Discord. | Counts the tap as activity, reads the sound devices when the mixer opens, and pushes voice state when Discord opens. |
 | `{"type":"rail","i":N}` | Rail button N was touched. | Switches to the page shortcut or runs the steps of an `act` shortcut. |
 | `{"type":"nav","do":"page"\|"profile"\|"back","step":1\|-1}` | A sideways swipe on the keys (two fingers for `profile`), or the header's Back button (`back`). | Moves one page or profile that way, never past the ends; `back` leaves the folder, or returns to where a rail shortcut came from. |
 | `{"type":"t3","do":"open\|close\|answer\|reply\|stop\|settle\|snooze\|settled\|newer\|older\|restore","id":"…"}` | `open` may carry `w` (the panel's message pane width in pixels, so the host can render rich tiles). `answer` carries `a` (one option per question, a list for multi-select). `reply` carries `r: 0` for the displayed suggestion. `snooze` carries `for` (`1h`, `3h` or `morning`). `settled`, `newer` and `older` browse settled-thread history (`id` empty); `restore` unsettles a thread from the shown history page. | Opens or closes a thread, answers a question, sends the full suggestion, stops, settles, snoozes, browses settled history, or restores a settled thread. |
 | `{"type":"todo","do":"done\|undo\|clear","id":"…","n":N}` | A task was ticked or unticked, or *Clear done* touched (no `id`). `n` numbers the panel's changes; the panel sends each again until a list acknowledges it. | Ticks the task in Google Tasks, or clears the done ones, in order, then acknowledges up to `n`. |
+| `{"type":"discord","do":"mute\|deaf\|leave\|next\|join\|volume",…}` | A Discord voice control was touched. `join` carries `level` (channel index 0–2); `volume` carries `id` (user snowflake) and `level` (0–200). | Counts as activity and forwards the voice action to Discord desktop over local IPC. |
 | `{"type":"fader","id":"…","level":0-100}` | A fader was dragged. | Sets that audio target's volume. |
 | `{"type":"mute","id":"…"}` | A mute button was touched. | Toggles mute. |
 | `{"type":"image","id":"im:…"}` | The panel needs an image it no longer has. | Sends the image again. |
@@ -133,6 +136,7 @@ A color is a hex string. A wrong color, an unknown `k` or a missing name makes t
 | `imgSize`, `railMax`, `fadersMax` | The key image size in pixels (160 for 6×3, 112 for 7×4, 104 for 8×4, 72 on older panels), and how many rail buttons (7) and faders (5) the panel shows. Missing on older firmware, which has those values. |
 | `t3Max` | How many threads the T3 screen shows (6). Only a panel that sends it gets `AD_T3`. |
 | `todoMax` | How many tasks the to-do screen keeps (40). Only a panel that sends it gets `AD_TODO` and a `todo` rail button. |
+| `discordMax` | How many users per page the Discord voice screen shows (6). Only a panel that sends it gets `AD_DISCORD` and a `discord` rail button. |
 | `wifi`, `link`, `devices`, `linkPort` | Protocol 6 only: `{"state","ssid","ip","rssi"}` (`off`, `connecting`, `connected` or `failed`; never the password), which link asked (`usb` or `wifi`), how many devices are paired, and the TCP port of the link (5747). See [Wi-Fi link](WIFI.md). |
 | `draws`, `drawMaxMs` | Screen updates since the previous `get_info`, and how long the slowest took to draw and send to the panel, in ms. Reading them starts a new count. Missing on older firmware. |
 | `screen` | `0` when no screen answered at start (ribbon out or loose): the panel runs without one, so the link, flash and updates still work, but the backlight commands answer `FAILED`. Missing when the screen is there, and on older firmware. |

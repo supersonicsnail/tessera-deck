@@ -435,6 +435,33 @@ static void test_t3_history_and_tiles(){
     assert(!visible("Loading the latest message\xE2\x80\xA6"));
     t3_back();while(!taken().empty()){}
 }
+static void test_discord(){
+    assert(deck_model_rail_from_json(R"({"rail":[{"k":"keys"},{"k":"discord"}]})"));
+    const uint32_t v0=deck_model_discord_version();
+    assert(deck_model_discord_from_json(R"({"title":"Lobby","ready":true,"page":0,"pages":0,"channels":["Gaming"],"users":[{"id":"123","name":"Alex","level":180,"speaking":true}]})"));
+    assert(deck_model_discord_version()!=v0);
+    const uint32_t v1=deck_model_discord_version();
+    assert(deck_model_discord_from_json(R"({"title":"Lobby","ready":true,"page":1,"pages":1,"channels":["Gaming"],"users":[{"id":"123","name":"Alex","level":180,"speaking":true}]})"));
+    assert(deck_model_discord_version()==v1);  /* identical state does not bump version */
+    assert(!deck_model_discord_from_json(R"({"users":[{"id":"bad","level":5}]})"));
+    assert(!deck_model_discord_from_json(R"({"users":[{"id":"123","level":201}]})"));
+    assert(!deck_model_discord_from_json(R"({"users":[{"id":"123","level":50.5}]})"));
+    assert(!deck_model_discord_from_json(R"({"channels":"bad","users":[]})"));
+    updates();ui_show_view(5);updates();
+    assert(visible("Alex")&&visible("180 %")&&visible("Lobby"));
+    while(!taken().empty()){}
+    press("Mute");
+    const std::string mute_line=taken();
+    assert(mute_line.find("\"do\":\"mute\"")!=std::string::npos&&mute_line.find("\"level\"")==std::string::npos);
+    press("Gaming");assert(taken().find("\"do\":\"join\",\"level\":0")!=std::string::npos);
+    tap(rail_w+pad+(content_w-5*gap)/12,height/2);
+    assert(taken().find("\"do\":\"volume\",\"id\":\"123\"")!=std::string::npos);
+    while(!taken().empty()){}
+    assert(deck_model_discord_from_json(R"({"title":"Offline","users":[]})"));
+    updates();assert(visible("Offline")&&!visible("Alex")&&!visible("Gaming"));
+    assert(deck_model_rail_from_json(R"({"rail":[{"k":"keys"},{"k":"t3"},{"k":"mixer"},{"k":"status"}]})"));
+    ui_show_view(0);updates();
+}
 static void test_mixer(){
     /* Mixer: dragging a fader and tapping mute both tell the host which sound and what to do. */
     assert(deck_model_faders_from_json(R"({"faders":[
@@ -1007,7 +1034,7 @@ int main(int argc,char** argv){
      {"confirm key",test_confirm_key},{"swipe goes back",test_swipe_goes_back},{"feedback queue",test_feedback_queue},
      {"feedback after a page change",test_feedback_after_page_change},
      {"host disconnect and reconnect",test_host_disconnect_reconnect},{"T3 lanes",test_t3_lanes},{"T3 words change in place",test_t3_words_change_in_place},{"T3 settle and snooze",test_t3_settle_and_snooze},
-     {"T3 open, answer and close",test_t3_open_answer_close},{"T3 history and tiles",test_t3_history_and_tiles},{"mixer",test_mixer},{"rail shortcuts",test_rail_shortcuts},
+     {"T3 open, answer and close",test_t3_open_answer_close},{"T3 history and tiles",test_t3_history_and_tiles},{"discord",test_discord},{"mixer",test_mixer},{"rail shortcuts",test_rail_shortcuts},
      {"rail back after a shortcut",test_rail_back_after_shortcut},{"panel lock",test_panel_lock},{"lock covers T3 and mixer",test_lock_covers_t3_and_mixer},{"about sheet",test_about_sheet},
      {"status screen",test_status_screen},{"image cache",test_image_cache},{"image upload with acknowledgements",test_image_upload_ack},{"key styling",test_key_styling},
      {"tap after a layout swap",test_tap_after_layout_swap},{"image fills its key",test_image_fills_its_key},

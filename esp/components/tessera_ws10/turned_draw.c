@@ -18,6 +18,7 @@
  * lv_display_rotate_area():  rotation 90: (w-1-lx) * h + ly     rotation 270: lx * h + (h-1-ly)
  */
 #include "turned_draw.h"
+#include "bsp/label_run.h"
 
 #include <stdatomic.h>
 #include <string.h>
@@ -159,7 +160,10 @@ static inline bool pie_begin_fill(uint16_t color)
     }
     const uint32_t two = (uint32_t)color | ((uint32_t)color << 16);
     const uint32_t vec[4] __attribute__((aligned(16))) = {two, two, two, two};
-    __asm__ volatile("esp.vld.128.ip q0, %0, 0" :: "r"(vec), "m"(vec));
+    /* Post-increment requires a writable address register, even at offset zero. With
+     * the vector at the bottom of the stack an input-only operand can select sp. */
+    const uint32_t *address = vec;
+    __asm__ volatile("esp.vld.128.ip q0, %0, 0" : "+r"(address) : "m"(vec));
     return true;
 }
 
@@ -850,10 +854,109 @@ static IRAM_ATTR void turned_rrect_fill(const stripe_t *s, const lv_area_t *bg, 
     }
 }
 
+/* A long title crosses several tiles. Keep LVGL's own kerning, glyph selection and offsets, but only
+ * walk the UTF-8 and look up the glyphs once, when the line changes. Never retain scratch bitmaps. */
+static void remember_glyph(lv_draw_task_t *task, lv_draw_glyph_dsc_t *glyph,
+                           lv_draw_fill_dsc_t *fill, const lv_area_t *area)
+{
+    (void)fill;
+    (void)area;
+    bsp_label_run_t *run = ((lv_draw_label_dsc_t *)task->draw_dsc)->base.user_data;
+    if (run->count < 0 || run->count >= (int)(sizeof(run->glyphs) / sizeof(run->glyphs[0])) ||
+        !glyph || !glyph->g || glyph->format != LV_FONT_GLYPH_FORMAT_A8 ||
+        !glyph->g->resolved_font || !glyph->g->resolved_font->static_bitmap) {
+        run->count = -1;
+        return;
+    }
+    const uint8_t *mask = lv_font_get_glyph_static_bitmap(glyph->g);
+    if (!mask) {
+        run->count = -1;
+        return;
+    }
+    const lv_area_t *a = glyph->letter_coords;
+    run->glyphs[run->count++] = (bsp_run_glyph_t){
+        .mask = mask, .x = a->x1, .y = a->y1, .w = glyph->g->box_w, .h = glyph->g->box_h,
+        .stride = glyph->g->stride ? glyph->g->stride : glyph->g->box_w,
+    };
+}
+
+void bsp_prepare_label_run(bsp_label_run_t *run, const lv_draw_label_dsc_t *label, int32_t w, int32_t h)
+{
+    run->count = 0;
+    run->color = label->color;
+    lv_draw_label_dsc_t dsc = *label;
+    dsc.base.user_data = run;
+    lv_draw_task_t task = {.clip_area = {0, 0, w - 1, h - 1}, .draw_dsc = &dsc};
+    lv_draw_label_iterate_characters(&task, &dsc, &task.clip_area, remember_glyph);
+}
+
+enum { TEXT_ROW_ID = 0x54335257 };
+
+/* One task per visible row in a tile, including its gutters. Only submit it when all the
+ * resources needed by the worker are ready. The corner cache never evicts an entry. */
+bool bsp_draw_text_row(lv_layer_t *layer, bsp_text_row_t *row, lv_color_t background)
+{
+    if (!is_turned(layer) || layer->opa != LV_OPA_COVER ||
+        !rrect_corner_get(row->radius) || !rrect_corner_get(row->dot_radius)) return false;
+    lv_draw_fill_dsc_t fill;
+    lv_draw_fill_dsc_init(&fill);
+    fill.color = background;
+    fill.base.id1 = TEXT_ROW_ID;
+    fill.base.user_data = row;
+    lv_draw_fill(layer, &fill, &layer->_clip_area);
+    return true;
+}
+
+static void draw_run(const stripe_t *stripe, const lv_area_t *clip, const bsp_label_run_t *run)
+{
+    if (!lv_area_is_on(clip, &run->box)) return;
+    for (int i = 0; i < run->count; ++i) {
+        const bsp_run_glyph_t *g = &run->glyphs[i];
+        const int32_t x = run->box.x1 + g->x, y = run->box.y1 + g->y;
+        const lv_area_t box = {x, y, x + g->w - 1, y + g->h - 1};
+        lv_area_t part;
+        if (!lv_area_intersect(&part, clip, &box)) continue;
+        const uint8_t *mask = g->mask + (part.y1 - y) * g->stride + part.x1 - x;
+        turned_fill_blend(stripe, &part, run->color, LV_OPA_COVER, mask, g->stride);
+    }
+}
+
+static void draw_text_row(lv_draw_task_t *task, const bsp_text_row_t *row, lv_color_t background)
+{
+    const lv_layer_t *layer = task->target_layer;
+    const stripe_t stripe = {
+        .base = (uint16_t *)layer->draw_buf->data, .x0 = layer->buf_area.x1, .y0 = layer->buf_area.y1,
+        .w = lv_area_get_width(&layer->buf_area), .h = lv_area_get_height(&layer->buf_area),
+    };
+    const lv_area_t *clip = &task->clip_area, *card = &row->card;
+    /* Only the corners need a background under the card's antialiasing. */
+    const int32_t left = card->x1 + row->radius, right = card->x2 - row->radius;
+    const lv_area_t gutters[] = {
+        {clip->x1, clip->y1, left - 1, clip->y2}, {right + 1, clip->y1, clip->x2, clip->y2},
+        {left, clip->y1, right, card->y1 - 1}, {left, card->y2 + 1, right, clip->y2},
+    };
+    lv_area_t part;
+    for (int i = 0; i < 4; ++i) {
+        if (lv_area_intersect(&part, clip, &gutters[i])) turned_fill(&stripe, &part, lv_color_to_u16(background));
+    }
+    if (!lv_area_intersect(&part, clip, card)) return;
+    turned_rrect_fill(&stripe, card, &part, rrect_corner_get(row->radius), row->card_color);
+    for (unsigned i = 0; i < sizeof(row->labels) / sizeof(row->labels[0]); ++i) {
+        draw_run(&stripe, &part, &row->labels[i]);
+    }
+    if (lv_area_intersect(&part, clip, &row->dot)) {
+        turned_rrect_fill(&stripe, &row->dot, &part, rrect_corner_get(row->dot_radius), row->dot_color);
+    }
+}
+
 extern void __real_lv_draw_sw_fill(lv_draw_task_t *t, lv_draw_fill_dsc_t *dsc, const lv_area_t *coords);
 
 void __wrap_lv_draw_sw_fill(lv_draw_task_t *t, lv_draw_fill_dsc_t *dsc, const lv_area_t *coords)
 {
+    if (dsc->base.id1 == TEXT_ROW_ID && dsc->base.user_data) {
+        draw_text_row(t, dsc->base.user_data, dsc->color);
+        return;
+    }
     if (s_turned.on && dsc->radius > 0 && dsc->grad.dir == LV_GRAD_DIR_NONE && dsc->opa >= LV_OPA_MAX &&
         t->opa >= LV_OPA_MAX && t->target_layer && is_turned(t->target_layer)) {
         const int32_t w = lv_area_get_width(coords), h = lv_area_get_height(coords);

@@ -797,22 +797,36 @@ void sim_hw_init() {}
 // sim_instructions) and the time on this PC. A steady number to compare drawing changes with.
 std::string sim_redraw_bench(int count) {
     if (!lvgl_mutex.try_lock_for(std::chrono::milliseconds(2000))) return "null";
-    std::vector<int64_t> instr, wall;
+    std::vector<int64_t> instr, wall, work;
+    // Dry runs bypass the DMA stats. Count the actual areas LVGL submitted.
+    struct Counts { int64_t pixels = 0, flushes = 0; } counts;
+    auto count_flush = [](lv_event_t *event) {
+        auto *out = static_cast<Counts *>(lv_event_get_user_data(event));
+        out->pixels += lv_area_get_size(static_cast<const lv_area_t *>(lv_event_get_param(event)));
+        ++out->flushes;
+    };
+    auto *display = lv_display_get_default();
+    lv_display_add_event_cb(display, count_flush, LV_EVENT_FLUSH_START, &counts);
     bsp_display_set_dry_run(true);  // drawing only (as FQ_BENCH "draw"): no waiting for a scan, which a frozen clock never ends
     for (int i = 0; i < count; ++i) {
         lv_obj_invalidate(lv_screen_active());
-        const int64_t start_instr = sim_instructions(), start_wall = steady_us();
+        const int64_t start_instr = sim_instructions(), start_wall = steady_us(), start_work = process_cpu_us();
         lv_refr_now(nullptr);
+        work.push_back(process_cpu_us() - start_work);
         instr.push_back(sim_instructions() - start_instr);
         wall.push_back(steady_us() - start_wall);
     }
     bsp_display_set_dry_run(false);
+    lv_display_remove_event_cb_with_user_data(display, count_flush, &counts);
     lvgl_mutex.unlock();
-    char text[256];
-    snprintf(text, sizeof(text), "{\"instr\":{\"min\":%lld,\"p50\":%lld,\"max\":%lld},\"wall_us\":{\"min\":%lld,\"p50\":%lld}}",
+    char text[384];
+    snprintf(text, sizeof(text), "{\"instr\":{\"min\":%lld,\"p50\":%lld,\"max\":%lld},\"wall_us\":{\"min\":%lld,\"p50\":%lld},"
+             "\"work_us\":{\"min\":%lld,\"p50\":%lld},\"total_px\":%lld,\"total_flushes\":%lld}",
              static_cast<long long>(percentile(instr, 0.0)), static_cast<long long>(percentile(instr, 0.5)),
              static_cast<long long>(percentile(instr, 1.0)), static_cast<long long>(percentile(wall, 0.0)),
-             static_cast<long long>(percentile(wall, 0.5)));
+             static_cast<long long>(percentile(wall, 0.5)), static_cast<long long>(percentile(work, 0.0)),
+             static_cast<long long>(percentile(work, 0.5)), static_cast<long long>(counts.pixels),
+             static_cast<long long>(counts.flushes));
     return text;
 }
 

@@ -108,6 +108,21 @@ def scenes(panel, link):
     send(link, 'AD_STATS ' + cockpit.stats_payload(shown, raw, limit=12))
     send(link, 'AD_VIEW status', wait='AD_VIEW')
     yield 'status', 'twelve PC readings, two over their warning level'
+    discord_payload = json.dumps({
+        'title': 'Squad Voice', 'ready': True, 'mute': False, 'deaf': False, 'selfSpeaking': True,
+        'page': 1, 'pages': 2, 'channels': ['Lobby', 'Raid Team', 'AFK'],
+        'users': [
+            {'id': '101', 'name': 'Alex', 'level': 180, 'speaking': True},
+            {'id': '102', 'name': 'BriannaWithALongName', 'level': 100, 'speaking': False},
+            {'id': '103', 'name': 'Charlie', 'level': 65, 'speaking': True},
+            {'id': '104', 'name': 'Dana', 'level': 130, 'speaking': False},
+            {'id': '105', 'name': 'Evan', 'level': 40, 'speaking': False},
+            {'id': '106', 'name': 'Frank', 'level': 200, 'speaking': False},
+        ],
+    }, separators=(',', ':'))
+    send(link, 'AD_DISCORD ' + discord_payload, wait='AD_DISCORD')
+    send(link, 'AD_VIEW discord', wait='AD_VIEW')
+    yield 'discord', 'Discord voice with six participants, two speaking, paging and quick-join channels'
     send(link, 'AD_VIEW keys')
     send(link, 'AD_SCREEN ambient')
     yield 'ambient', 'the ambient clock'
@@ -162,6 +177,16 @@ Things to check on the board:
 Which way should I build it?""" + ''.join(f"\n\nNote {n}: more detail so the message is longer than the card, to show the scroll bar and the cut at the bottom." for n in range(1, 9))
 
 
+def six_long_rows(link):
+    """Same six titles, activity lines and states as the board's t3_rows.py redraw test."""
+    rows = [{'id': f'{i+1:08d}', 'n': f'Thread number {i+1} with a fairly long title here',
+             'p': 'tessera-deck', 's': state, 'x': 'Running the host tests on Windows', 'at': f'11:0{i}'}
+            for i, state in enumerate('wrrdfd')]
+    answer = send(link, 'AD_T3 ' + json.dumps({'t3': rows}, separators=(',', ':')), wait='AD_T3')
+    if answer != 'AD_T3 OK':
+        raise RuntimeError(f'six T3 rows refused: {answer!r}')
+
+
 def t3_scenes(panel, link, heartbeat):
     """The T3 Code screen: the list of threads, an opened question, scrolling, a sent answer and T3's suggestion."""
     def lanes(threads, **extra):
@@ -182,6 +207,8 @@ def t3_scenes(panel, link, heartbeat):
     yield 't3-empty', 'the T3 screen with no active threads'
     lanes([], e='HTTP 401 from T3 Code', auth=1)
     yield 't3-sign-in', 'T3 Code refused the token: sign in again'
+    six_long_rows(link)
+    yield 't3-six-long', 'six long thread titles and activity lines, including Settle and Snooze'
     lanes(T3_THREADS)
     yield 't3-lanes', 'five threads: waiting first, two working, one done, one failed'
     send(link, 'AD_VIEW keys', wait='AD_VIEW')

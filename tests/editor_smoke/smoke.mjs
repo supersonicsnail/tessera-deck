@@ -121,6 +121,11 @@ try {
 
   // The T3 Code page against a stand-in T3 Code: the address, the approval in a browser tab, the pasted address, the
   // sign-in and sign-out. The threads need the host, which is not running here.
+  await page.click('#more-toggle'); await page.click('#discord-open');
+  check(await page.getByLabel('Application ID', {exact: true}).isVisible(), 'Discord setup opens from Connect');
+  check(await page.getByLabel('Client secret', {exact: true}).getAttribute('type') === 'password', 'Discord secret is masked');
+  await page.getByLabel('Channel name and ID').fill('Lobby 123456789');
+  await page.click('.rail-item[aria-label="Keys"]');
   const t3 = spawn(process.env.PYTHON || 'python', ['tests/fake_t3_server.py'], {cwd: root});
   try {
     const t3Url = await new Promise((done, fail) => {
