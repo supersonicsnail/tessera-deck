@@ -24,11 +24,11 @@ the first time. A second paired device, the Zima server, runs the T3 bridge so t
   so a broken C5 can't stop the panel.
 - Power save: none while a device is connected (modem sleep adds up to ~100 ms to a key press), maximum modem sleep
   while nobody is connected.
-- Band: 5 GHz first. The C5 looks at every channel of both bands and takes the strongest access point with the stored
-  name, where a 5 GHz one wins unless it is more than 15 dB weaker (`threshold.rssi_5g_adjustment`, which ESP-Hosted
-  passes on to the C5). A router with 2.4 GHz only still works. `AD_WIFI_STATUS` reports the channel, and the editor
-  shows the band. Whether the C5's factory firmware (2.12.9) honours the setting is checked on the board. An older one
-  would ignore it and go by signal alone.
+- Band: 5 GHz first. Before joining, the panel looks at every channel of both bands for the stored name and picks the
+  access point itself: the strongest one, where a 5 GHz one wins unless it is more than 15 dB weaker. Left to itself the
+  C5's factory firmware (2.12.9) took the 2.4 GHz one in 2 of 5 restarts, although 5 GHz was 6 dB stronger; now it is
+  5 GHz in 8 of 8 (measured on the board, 23 December 2026). When a look finds nothing, for example a hidden name, the C5 looks
+  for itself. A router with 2.4 GHz only still works. `AD_WIFI_STATUS` reports the channel, and the editor shows the band.
 - Cores: LVGL's task runs on core 0 with one drawing thread per core. The USB console sits above LVGL on core 0
   (key presses go out at once). The Wi-Fi link task and lwIP's TCP/IP task run on **core 1**, at the console's
   priority, so network work never waits behind a frame, and a long upload can't stall the UI task. The board's speed
