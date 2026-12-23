@@ -97,6 +97,16 @@ int host_link_read(uint8_t *buffer, size_t size, bool line_start)
 
 int host_link_source(void) { return s_current; }
 
+bool host_link_others_waiting(void)
+{
+    bool waiting = false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    for (int slot = 1; slot < HOST_LINK_SOURCES; ++slot)
+        waiting |= slot != s_current && s_sessions[slot].open && s_sessions[slot].count > 0;
+    xSemaphoreGive(s_lock);
+    return waiting;
+}
+
 bool host_link_source_is_pc(void)
 {
     return s_current == HOST_LINK_USB || s_sessions[s_current].role == LINK_ROLE_PC;
