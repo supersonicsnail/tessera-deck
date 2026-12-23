@@ -45,6 +45,7 @@ import html
 import t3_link
 from t3_service import T3Service
 from todo_service import TodoService
+import discord_rpc
 import google_tasks
 from import_review import adapt_to_this_system, export_left_out, redact_secrets, review, strip_executable
 
@@ -56,7 +57,7 @@ def editor_build_id():
     digest = hashlib.sha256()
     files = [Path(__file__), ROOT / 'host/deck_control.py', ROOT / 'host/deck_assets.py',
              ROOT / 'host/tesserad.py', ROOT / 'host/config_check.py', ROOT / 'host/panel_serial.py',
-             ROOT / 'host/input_common.py', ROOT / 'host/desktop.py', ROOT / 'host/t3_link.py', ROOT / 'host/t3_service.py', ROOT / 'host/todo_service.py', ROOT / 'host/google_tasks.py', ROOT / 'host/default_profile.py', ROOT / 'host/action_packs.json',
+             ROOT / 'host/input_common.py', ROOT / 'host/desktop.py', ROOT / 'host/t3_link.py', ROOT / 'host/t3_service.py', ROOT / 'host/todo_service.py', ROOT / 'host/google_tasks.py', ROOT / 'host/discord_rpc.py', ROOT / 'host/default_profile.py', ROOT / 'host/action_packs.json',
              *sorted((ROOT / 'host/platform_windows').glob('*.py')), *sorted((ROOT / 'host/platform_linux').glob('*.py')),
              WEB / 'index.html', WEB / 'style.css', WEB / 'streamdeck.css', WEB / 'cockpit.css', WEB / 'core.js', WEB / 'app.js', WEB / 'dialogs.js']
     for path in files:
@@ -327,7 +328,8 @@ class Editor:
         t3 = {'connected': False, 'problem': '', 'waiting': 0, 'working': 0, 'lanes': [], **(result.get('t3') or {}),
               **self.t3_state()}
         todo = {'items': [], 'problem': '', 'synced': '', **(result.get('todo') or {}), **self.todo_state()}
-        return dict(result, t3=t3, todo=todo, autostart=autostart_enabled(), host_version=self.version())
+        discord = {**(result.get('discord') or {}), **discord_rpc.setup(self.path.parent)}
+        return dict(result, discord=discord, t3=t3, todo=todo, autostart=autostart_enabled(), host_version=self.version())
 
     def wifi_command(self, command, data):
         """The Wi-Fi window: the running host owns the panel, so these go to its control API (docs/WIFI.md)."""
@@ -904,6 +906,8 @@ class Editor:
             return self.export_diagnostics()
         if command in ('t3', 't3-address', 't3-sign-in', 't3-finish', 't3-cancel', 't3-sign-out'):
             return self.t3_command(command, data)
+        if command == 'discord-setup':
+            return discord_rpc.setup(self.path.parent, data)
         if command in ('todo', 'todo-client', 'todo-sign-in', 'todo-cancel', 'todo-sign-out'):
             return self.todo_command(command, data)
         if command == 'plugins':

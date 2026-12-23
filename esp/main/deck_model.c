@@ -1167,6 +1167,83 @@ int deck_model_t3_text(const char *id, char *out, size_t size, uint32_t *version
     return length;
 }
 
+EXT_RAM_BSS_ATTR static deck_discord_t s_discord;
+EXT_RAM_BSS_ATTR static deck_discord_t s_discord_scratch;  /* parsed off the console task's stack, under the lock */
+static uint32_t s_discord_version = 1;
+
+void deck_model_discord(deck_discord_t *out)
+{
+    if (!out) return;
+    model_lock();
+    *out = s_discord;
+    model_unlock();
+}
+
+uint32_t deck_model_discord_version(void) { return s_discord_version; }
+
+bool deck_model_discord_from_json(const char *json_text)
+{
+    const cJSON *list = NULL;
+    cJSON *json = list_from_json(json_text, "users", DECK_DISCORD_MAX, &list);
+    if (!json) return false;
+    const cJSON *page = cJSON_GetObjectItemCaseSensitive(json, "page");
+    const cJSON *pages = cJSON_GetObjectItemCaseSensitive(json, "pages");
+    const cJSON *channels = cJSON_GetObjectItemCaseSensitive(json, "channels");
+    if ((page && !cJSON_IsNumber(page)) || (pages && !cJSON_IsNumber(pages))
+        || (channels && !cJSON_IsArray(channels))) {
+        cJSON_Delete(json);
+        return false;
+    }
+    int page_v = page ? page->valueint : 1;
+    int pages_v = pages ? pages->valueint : 1;
+    if (pages_v < 1) pages_v = 1;
+    if (page_v < 1) page_v = 1;
+    if (page_v > pages_v) page_v = pages_v;
+
+    for (const cJSON *item = list->child; item; item = item->next) {
+        if (!cJSON_IsObject(item)) { cJSON_Delete(json); return false; }
+        const char *id = text_of(item, "id");
+        const cJSON *level = cJSON_GetObjectItemCaseSensitive(item, "level");
+        size_t id_len = strlen(id);
+        if (!id_len || id_len > 20 || strspn(id, "0123456789") != id_len
+            || !cJSON_IsNumber(level) || level->valuedouble < 0.0 || level->valuedouble > 200.0
+            || (double)level->valueint != level->valuedouble) {
+            cJSON_Delete(json);
+            return false;
+        }
+    }
+
+    model_lock();
+    memset(&s_discord_scratch, 0, sizeof(s_discord_scratch));
+    copy_text(s_discord_scratch.title, sizeof(s_discord_scratch.title), text_of(json, "title"));
+    s_discord_scratch.ready = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(json, "ready"));
+    s_discord_scratch.mute = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(json, "mute"));
+    s_discord_scratch.deaf = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(json, "deaf"));
+    s_discord_scratch.self_speaking = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(json, "selfSpeaking"));
+    s_discord_scratch.page = page_v;
+    s_discord_scratch.pages = pages_v;
+    if (channels) {
+        for (int i = 0; i < 3; ++i) {
+            const cJSON *name = cJSON_GetArrayItem(channels, i);
+            if (cJSON_IsString(name)) copy_text(s_discord_scratch.channels[i], sizeof(s_discord_scratch.channels[i]), name->valuestring);
+        }
+    }
+    for (const cJSON *item = list->child; item; item = item->next) {
+        int i = s_discord_scratch.count++;
+        copy_text(s_discord_scratch.users[i].id, sizeof(s_discord_scratch.users[i].id), text_of(item, "id"));
+        copy_text(s_discord_scratch.users[i].name, sizeof(s_discord_scratch.users[i].name), text_of(item, "name"));
+        s_discord_scratch.users[i].level = cJSON_GetObjectItemCaseSensitive(item, "level")->valueint;
+        s_discord_scratch.users[i].speaking = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "speaking"));
+    }
+    if (memcmp(&s_discord_scratch, &s_discord, sizeof(s_discord)) != 0) {
+        s_discord = s_discord_scratch;
+        ++s_discord_version;
+    }
+    model_unlock();
+    cJSON_Delete(json);
+    return true;
+}
+
 bool deck_model_faders_from_json(const char *json_text)
 {
     const cJSON *list = NULL;
@@ -1380,13 +1457,13 @@ bool deck_model_rail_from_json(const char *json_text)
     if (!json) return false;
     deck_rail_item_t parsed[DECK_RAIL_MAX];
     memset(parsed, 0, sizeof(parsed));
-    static const char *const kinds[] = {"keys", "t3", "mixer", "status", "page", "act", "todo", "agents"};
+    static const char *const kinds[] = {"keys", "t3", "mixer", "status", "page", "act", "todo", "agents", "discord"};
     int count = 0;
     bool valid = true;
     for (const cJSON *item = list->child; item; item = item->next) {
         const char *kind = text_of(item, "k");
         int found = -1;
-        for (int i = 0; i < 8; ++i) if (!strcmp(kind, kinds[i])) found = i;
+        for (int i = 0; i < 9; ++i) if (!strcmp(kind, kinds[i])) found = i;
         if (found == 7) found = 1;  /* "agents": an older host's name for the screen the T3 screen replaced */
         if (found < 0) { valid = false; break; }
         parsed[count].kind = (uint8_t)found;

@@ -801,6 +801,7 @@ const RAIL = [
   ['t3', 'T3 Code', '<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/>'],
   ['mixer', 'Mixer', '<line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/>'],
   ['status', 'Status', '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>'],
+  ['discord', 'Discord', '<path d="M3 17v-5a9 9 0 0 1 18 0v5M3 13h4v7H3zM17 13h4v7h-4z"/>'],
   ['todo', 'To-do', '<rect x="3" y="5" width="6" height="6" rx="1"/><path d="m3 17 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/>']
 ];
 /* A rail nobody chose shows the first four screens; the to-do list joins when it is set up (cockpit.DEFAULT_SCREENS). */
@@ -827,6 +828,7 @@ async function t3Do(command, data = {}, done = () => {}, focus = '') {
   }
 }
 $('#t3-open').onclick = () => { document.querySelectorAll('.more-menu').forEach(menu => { menu.hidden = true; }); setEditorView('t3'); };
+$('#discord-open').onclick = () => { document.querySelectorAll('.more-menu').forEach(menu => { menu.hidden = true; }); setEditorView('discord'); };
 $('#todo-open').onclick = () => { document.querySelectorAll('.more-menu').forEach(menu => { menu.hidden = true; }); setEditorView('todo'); };
 const OLD_SCREENS = {agents: 't3'};  // the agents screen became the T3 screen (2026-12); cockpit.OLD_SCREENS on the host
 function panelChoice() {
@@ -875,6 +877,7 @@ function renderRail() {
     })());
 }
 function setEditorView(id) {
+  if (id === 'discord' && editorView !== 'discord') discordDraft = null;
   editorView = id;
   $('#deck-view').hidden = id !== 'keys';
   $('#screens-view').hidden = id === 'keys';
@@ -928,7 +931,45 @@ function t3Screen(head) {
     : [];
   return [...head('T3 Code', 'The panel’s T3 screen shows your T3 Code threads: who works, who waits for you, and their questions.'), address, sign, ...steps, ...threads];
 }
+/* The Discord voice page: OAuth application, quick-join channels, and connection state. */
+let discordDraft;
+function discordScreen(head) {
+  const state = dashboard.discord || {};
+  discordDraft ??= {client_id: state.client_id || '', secret: '', channels: state.channels || ''};
+  const field = (key, title, type = 'text') => element(type === 'textarea' ? 'textarea' : 'input', {
+    type, ...(type === 'textarea' ? {text: discordDraft[key]} : {value: discordDraft[key]}), placeholder: title, 'aria-label': title, autocomplete: 'off',
+    oninput: e => { discordDraft[key] = e.target.value; }
+  });
+  async function save(extra) {
+    try {
+      const saved = await api('command/discord-setup', {...discordDraft, ...extra});
+      dashboard.discord = extra.disconnect
+        ? {...(dashboard.discord || {}), client_id: '', channels: '', ...saved}
+        : {...(dashboard.discord || {}), ...saved};
+      discordDraft = null;
+      const choice = panelChoice(), screens = choice.screens || DEFAULT_SCREENS;
+      if (!extra.disconnect && !screens.includes('discord')) {
+        if (screens.length + (choice.shortcuts || []).length < 7) savePanel({screens: [...screens, 'discord']});
+        else toast('Make room for Discord under Customize the rail.');
+      }
+      renderScreen();
+    } catch (error) { showError(error); }
+  }
+  const card = (title, detail, ...controls) => element('div', {class: 'screen-card t3-card'},
+    element('div', {}, text('strong', title), text('small', detail)), element('div', {class: 't3-row'}, ...controls));
+  return [...head('Discord voice', 'Start the host and Discord desktop. Approve access in Discord when prompted.'),
+    card('Discord Developer Portal', 'Create an application. Add http://localhost as an OAuth2 redirect. For an unapproved app, add your account as an RPC tester.',
+      field('client_id', 'Application ID'), field('secret', state.client_id ? 'Saved secret' : 'Client secret', 'password')),
+    card('Voice shortcuts', 'Enable Developer Mode in Discord and copy voice channel IDs. Enter up to three lines like Lobby 123456789012345678.',
+      field('channels', 'Channel name and ID', 'textarea')),
+    card('Connection', dashboard.running === false ? 'Start the host to connect.' : state.status || 'Save to connect.',
+      button('Save', () => save({}), 'primary'), ...(state.client_id ? [
+        button('Reauthorize', () => save({authorize: true}), 'outline'),
+        button('Disconnect', () => save({disconnect: true}), 'outline')] : []))];
+}
+
 /* The To-do page: the user's own Google client, the sign-in in the browser, and the list as the panel shows it. */
+
 const todoDraft = {id: null, secret: '', busy: false, address: '', addScreen: false};
 async function todoDo(command, data = {}, done = () => {}) {
   if (todoDraft.busy) return;
@@ -997,6 +1038,8 @@ function renderScreen() {
   let body;
   if (editorView === 't3') {
     body = t3Screen(head);
+  } else if (editorView === 'discord') {
+    body = discordScreen(head);
   } else if (editorView === 'todo') {
     body = todoScreen(head);
   } else if (editorView === 'mixer') {
@@ -1058,7 +1101,7 @@ $('#rail-open').onclick = railSettings;
 renderRail();
 
 /* The rail dialog: a live preview of the rail beside the screens (on/off, order) and the shortcuts (page and icon). */
-const SCREEN_INFO = {keys: ['Keys', 'Your pages and keys'], t3: ['T3 Code', 'Your T3 Code threads, and answering their questions'], mixer: ['Mixer', 'Sound per program and the microphone'], status: ['Status', 'CPU, GPU, RAM, disk and network'], todo: ['To-do', 'Your Google Tasks, ticked off on the panel']};
+const SCREEN_INFO = {discord: ['Discord', 'Voice controls and individual volumes'], keys: ['Keys', 'Your pages and keys'], t3: ['T3 Code', 'Your T3 Code threads, and answering their questions'], mixer: ['Mixer', 'Sound per program and the microphone'], status: ['Status', 'CPU, GPU, RAM, disk and network'], todo: ['To-do', 'Your Google Tasks, ticked off on the panel']};
 let railDraft = null;
 const railIcon = path => { const node = element('span', {class: 'rail-ic', 'aria-hidden': 'true'}); node.innerHTML = `<svg viewBox="0 0 24 24">${path}</svg>`; return node; };
 /* A shortcut's icon: one of the quick icons, or any icon from the library. */

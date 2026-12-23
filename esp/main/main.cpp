@@ -910,6 +910,7 @@ static void usb_console_task(void *)
                 cJSON_AddNumberToObject(reply,"imgBpp",3);
                 cJSON_AddNumberToObject(reply,"railMax",DECK_RAIL_MAX);cJSON_AddNumberToObject(reply,"fadersMax",DECK_FADERS_MAX);
                 cJSON_AddNumberToObject(reply,"t3Max",DECK_T3_MAX);
+                cJSON_AddNumberToObject(reply,"discordMax",DECK_DISCORD_MAX);
                 cJSON_AddNumberToObject(reply,"todoMax",DECK_TODO_MAX);  /* the to-do screen: AD_TODO, and "todo" on the rail */
                 cJSON_AddNumberToObject(reply,"ahead",1);  /* takes the pages either side ahead (AD_CFG_BEGIN -1/+1): swipes follow the finger */
                 link_add_info(reply);  /* protocol 6: wifi, link, devices, linkPort (docs/WIFI.md) */  /* the T3 screen; the host sends AD_T3 only to a panel that has it */
@@ -950,12 +951,16 @@ static void usb_console_task(void *)
             host_link_flush();
         }
         if (!overflow && strncmp(line, "AD_VIEW ", 8) == 0) {
-            static const char *const names[] = {"keys", "t3", "mixer", "status", "todo"};
+            static const char *const names[] = {"keys", "t3", "mixer", "status", "todo", "discord"};
             int view = -1;
-            for (int i = 0; i < 5; ++i) if (!strcmp(line + 8, names[i])) view = i;
+            for (int i = 0; i < 6; ++i) if (!strcmp(line + 8, names[i])) view = i;
             if (!strcmp(line + 8, "agents")) view = 1;  /* an older host's name for the T3 screen */
             if (view >= 0) deck_model_request_view(view);
             link_printf("AD_VIEW %s\n", view >= 0 ? "OK" : "INVALID");
+            host_link_flush();
+        }
+        if (!overflow && strncmp(line, "AD_DISCORD ", 11) == 0) {
+            link_printf("AD_DISCORD %s\n", deck_model_discord_from_json(line + 11) ? "OK" : "INVALID");
             host_link_flush();
         }
         if (!overflow && strncmp(line, "AD_MIXER ", 9) == 0) {

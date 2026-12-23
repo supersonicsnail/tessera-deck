@@ -282,6 +282,17 @@ typedef struct {
     uint32_t color;
     bool warn;
 } deck_stat_t;
+#define DECK_DISCORD_MAX 6
+typedef struct {
+    char title[64], channels[3][36];
+    bool ready, mute, deaf, self_speaking;
+    int page, pages, count;
+    struct { char id[21], name[48]; int level; bool speaking; } users[DECK_DISCORD_MAX];
+} deck_discord_t;
+bool deck_model_discord_from_json(const char *json_text);
+void deck_model_discord(deck_discord_t *out);
+uint32_t deck_model_discord_version(void);
+
 bool deck_model_faders_from_json(const char *json_text);  /* {"faders":[{id,name,level,muted,mic,color}]} */
 bool deck_model_stats_from_json(const char *json_text);   /* {"stats":[{name,value,unit,p,color,warn}]} */
 int deck_model_faders(deck_fader_t *out, int max_out);
@@ -291,7 +302,7 @@ uint32_t deck_model_stats_version(void);
 /* The rail (protocol 4): which screens have a button, and the shortcuts to a page of a profile. */
 #define DECK_RAIL_MAX 7
 typedef struct {
-    uint8_t kind;                      /* 0 keys, 1 T3, 2 mixer, 3 status, 4 page shortcut, 5 action shortcut, 6 to-do */
+    uint8_t kind;                      /* 0 keys, 1 T3, 2 mixer, 3 status, 4 page shortcut, 5 action shortcut, 6 to-do, 8 discord */
     char icon[DECK_ICON_NAME_MAX + 1]; /* shortcut icon, a Lucide name like lc:e0e8 */
     char profile[DECK_CONTEXT_TEXT_MAX + 1];
     char page[DECK_CONTEXT_TEXT_MAX + 1];
@@ -299,7 +310,7 @@ typedef struct {
 bool deck_model_rail_from_json(const char *json_text);  /* {"rail":[{"k":"keys"},{"k":"page","i":"lc:e0e8","p":"Chrome","g":"main"}]} */
 int deck_model_rail(deck_rail_item_t *out, int max_out);
 uint32_t deck_model_rail_version(void);
-/* The host can bring one of the screens to the front (AD_VIEW): 0 keys, 1 T3, 2 mixer, 3 status, 4 to-do. */
+/* The host can bring one of the screens to the front (AD_VIEW): 0 keys, 1 T3, 2 mixer, 3 status, 4 to-do, 5 discord. */
 typedef struct {
     uint16_t scroll;
     uint8_t view, todo_page;

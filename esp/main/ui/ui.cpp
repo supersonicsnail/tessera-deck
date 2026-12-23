@@ -91,12 +91,12 @@ constexpr int64_t HostTimeoutMs=3500;
  * actions confirm late, so the highlight only gives up after this long. */
 constexpr uint32_t PendingMs=10000;
 
-enum View {ViewKeys=0,ViewT3,ViewMixer,ViewStatus,ViewTodo,ViewCount};
-const char *const ViewIcons[ViewCount]={"lc:e0ff","lc:e1bb","lc:e162","lc:e038","lc:e4c3"};
-const char *const ViewNames[ViewCount]={"keys","t3","mixer","status","todo"};
-const char *const ViewCaptions[ViewCount]={"Keys","T3","Mixer","PC","To-do"};
+enum View {ViewKeys=0,ViewT3,ViewMixer,ViewStatus,ViewTodo,ViewDiscord,ViewCount};
+const char *const ViewIcons[ViewCount]={"lc:e0ff","lc:e1bb","lc:e162","lc:e038","lc:e4c3","lc:e118"};
+const char *const ViewNames[ViewCount]={"keys","t3","mixer","status","todo","discord"};
+const char *const ViewCaptions[ViewCount]={"Keys","T3","Mixer","PC","To-do","Discord"};
 /* The screen a rail entry shows: kinds 0-3 are the first four screens, 6 the to-do list; -1 for a shortcut. */
-int view_of(uint8_t kind) {return kind<4?kind:kind==6?ViewTodo:-1;}
+int view_of(uint8_t kind) {return kind<4?kind:kind==6?ViewTodo:kind==8?ViewDiscord:-1;}
 lv_obj_t *screen=nullptr,*views[ViewCount]{},*rail_items=nullptr,*rail_btn[DECK_RAIL_MAX]{},*rail_gl[DECK_RAIL_MAX]{};
 deck_rail_item_t rail_list[DECK_RAIL_MAX]{};
 int rail_count=0,rail_t3=-1;uint32_t rail_version=0;
@@ -2094,6 +2094,168 @@ lv_obj_t *head(lv_obj_t *parent,const char *title,lv_obj_t **summary) {
     lv_obj_set_style_text_align(*summary,LV_TEXT_ALIGN_RIGHT,0);
     return name;
 }
+/* Discord voice. Keep faders alive across speaker changes, pin user ID during drags, and store state in PSRAM. */
+EXT_RAM_BSS_ATTR deck_discord_t voice{};
+EXT_RAM_BSS_ATTR deck_discord_t voice_next{};
+lv_obj_t *voice_area=nullptr,*voice_cards=nullptr,*voice_title=nullptr,*voice_action[7]{},*voice_caption[7]{};
+lv_obj_t *voice_card[DECK_DISCORD_MAX]{},*voice_name[DECK_DISCORD_MAX]{},*voice_level[DECK_DISCORD_MAX]{};
+lv_obj_t *voice_zone[DECK_DISCORD_MAX]{},*voice_fill[DECK_DISCORD_MAX]{},*voice_knob[DECK_DISCORD_MAX]{};
+int voice_track_h=0;
+uint32_t voice_sent[DECK_DISCORD_MAX]{},voice_hold[DECK_DISCORD_MAX]{},voice_readout_at[DECK_DISCORD_MAX]{},discord_version=0;
+bool voice_dragging[DECK_DISCORD_MAX]{},voice_synced=false;
+char voice_drag_id[DECK_DISCORD_MAX][21]{};
+
+void draw_voice_slot(int i,bool dragging=false) {
+    const auto &user=voice.users[i];
+    const int fill=voice_track_h*user.level/200,knob_h=sc(40);
+    lv_obj_set_y(voice_fill[i],voice_track_h-fill);lv_obj_set_height(voice_fill[i],fill);
+    lv_obj_set_hidden(voice_fill[i],fill<4);
+    set_color(voice_fill[i],LV_STYLE_BG_COLOR,user.speaking?Accent:Cyan);
+    lv_obj_set_y(voice_knob[i],LV_CLAMP(0,voice_track_h-fill-knob_h/2,voice_track_h-knob_h));
+    if(dragging&&millis()-voice_readout_at[i]<125)return;
+    voice_readout_at[i]=millis();
+    char text[12];
+    snprintf(text,sizeof(text),"%d %%",user.level);
+    if(strcmp(lv_label_get_text(voice_level[i]),text))lv_label_set_text(voice_level[i],text);
+    set_color(voice_level[i],LV_STYLE_TEXT_COLOR,user.speaking?Accent:Text);
+}
+void voice_pressed(lv_event_t *event) {
+    const int i=slot_of(event);
+    if(i<0||i>=7||deck_model_locked()||!deck_model_host_linked(HostTimeoutMs)||!voice.ready)return;
+    const char *actions[]={"mute","deaf","leave","next","join","join","join"};
+    char line[96];
+    if(i>=4)snprintf(line,sizeof(line),"{\"type\":\"discord\",\"do\":\"join\",\"level\":%d}",i-4);
+    else snprintf(line,sizeof(line),"{\"type\":\"discord\",\"do\":\"%s\"}",actions[i]);
+    deck_model_queue_line(line);
+}
+void voice_touch(lv_event_t *event) {
+    const int i=slot_of(event);
+    const auto code=lv_event_get_code(event);
+    if(code==LV_EVENT_PRESS_LOST){
+        if(i>=0&&i<DECK_DISCORD_MAX){voice_dragging[i]=false;voice_drag_id[i][0]='\0';}
+        return;
+    }
+    auto *indev=lv_indev_active();
+    if(i<0||i>=voice.count||!indev||deck_model_locked()||!deck_model_host_linked(HostTimeoutMs)||!voice.ready)return;
+    const bool released=code==LV_EVENT_RELEASED;
+    if(code==LV_EVENT_PRESSED){
+        voice_dragging[i]=true;
+        memcpy(voice_drag_id[i],voice.users[i].id,sizeof(voice_drag_id[i]));
+    } else if(released) {
+        voice_dragging[i]=false;
+    }
+    lv_point_t point;lv_area_t area;
+    lv_indev_get_point(indev,&point);lv_obj_get_coords(voice_zone[i],&area);
+    const int span=area.y2-area.y1;
+    if(span<=0)return;
+    int level=(area.y2-point.y)*200/span;
+    level=level<0?0:level>200?200:level;
+    voice_hold[i]=millis()+1500;
+    const char *uid=voice_drag_id[i][0]?voice_drag_id[i]:voice.users[i].id;
+    if(released)voice_drag_id[i][0]='\0';
+    if(level==voice.users[i].level&&!released){
+        if(millis()-voice_readout_at[i]>=125)draw_voice_slot(i);
+        return;
+    }
+    voice.users[i].level=level;draw_voice_slot(i,!released);
+    if(!released&&millis()-voice_sent[i]<60)return;
+    voice_sent[i]=millis();
+    char line[100];
+    snprintf(line,sizeof(line),"{\"type\":\"discord\",\"do\":\"volume\",\"id\":\"%s\",\"level\":%d}",uid,level);
+    deck_model_queue_line(line);
+}
+void build_discord(lv_obj_t *parent) {
+    head(parent,"Discord",&voice_title);
+    const int gap=sc(12),row=sc(58),area_h=H-Top-HeadH;
+    voice_area=clear_box(parent,Pad,Top+HeadH,ContentW,area_h);
+    const lv_font_t *btn_font=fit(&fq_font_dejavu_20);
+    for(int i=0;i<7;++i){
+        const int n=i<4?4:3,w=(ContentW-(n-1)*gap)/n;
+        auto *b=voice_action[i]=lv_button_create(voice_area);flat(b,i==2?AlertBg:Card);
+        lv_obj_set_pos(b,(i%4)*(w+gap),i<4?0:area_h-Top-row);
+        lv_obj_set_size(b,w,row);lv_obj_set_style_radius(b,sc(14),0);
+        lv_obj_set_style_bg_color(b,lv_color_hex(RailOn),LV_STATE_PRESSED);
+        auto *caption=voice_caption[i]=label(b,"",0,0,w-sc(12),btn_font,Text);
+        lv_obj_set_style_text_align(caption,LV_TEXT_ALIGN_CENTER,0);
+        lv_label_set_long_mode(caption,LV_LABEL_LONG_DOT);lv_obj_set_height(caption,lv_font_get_line_height(btn_font));
+        lv_obj_center(caption);
+        lv_obj_add_event_cb(b,voice_pressed,LV_EVENT_CLICKED,slot_data(i));
+        lv_obj_set_hidden(b,true);
+    }
+    const int card_w=(ContentW-5*gap)/6,cards_y=row+gap,card_h=area_h-Top-row-gap-cards_y;
+    const int zone_w=LV_MIN(sc(110),card_w-sc(12)),zone_y=sc(56),bar=sc(22),knob_w=LV_MIN(sc(76),zone_w-sc(8)),knob_h=sc(40);
+    voice_track_h=card_h-sc(114);
+    voice_cards=clear_box(voice_area,0,cards_y,ContentW,card_h);
+    const lv_font_t *name_font=fit(&fq_font_dejavu_20);
+    for(int i=0;i<DECK_DISCORD_MAX;++i){
+        auto *card=voice_card[i]=box(voice_cards,i*(card_w+gap),0,card_w,card_h,sc(16),Card);
+        voice_level[i]=label(card,"",0,sc(14),card_w,fit(&fq_font_dejavu_bold_24),Text);
+        lv_obj_set_style_text_align(voice_level[i],LV_TEXT_ALIGN_CENTER,0);
+        auto *zone=voice_zone[i]=clear_box(card,(card_w-zone_w)/2,zone_y,zone_w,voice_track_h);
+        lv_obj_set_clickable(zone,true);
+        box(zone,(zone_w-bar)/2,0,bar,voice_track_h,bar/2,Bg);
+        voice_fill[i]=box(zone,(zone_w-bar)/2,0,bar,voice_track_h,bar/2,Cyan);
+        voice_knob[i]=box(zone,(zone_w-knob_w)/2,0,knob_w,knob_h,sc(12),Text);
+        for(auto code:{LV_EVENT_PRESSED,LV_EVENT_PRESSING,LV_EVENT_RELEASED,LV_EVENT_PRESS_LOST})
+            lv_obj_add_event_cb(zone,voice_touch,code,slot_data(i));
+        voice_name[i]=label(card,"",sc(6),card_h-sc(44),card_w-sc(12),name_font,Soft);
+        lv_obj_set_style_text_align(voice_name[i],LV_TEXT_ALIGN_CENTER,0);
+        lv_label_set_long_mode(voice_name[i],LV_LABEL_LONG_DOT);
+        lv_obj_set_height(voice_name[i],lv_font_get_line_height(name_font));
+        lv_obj_set_hidden(card,true);
+    }
+}
+void sync_discord() {
+    deck_model_discord(&voice_next);
+    const uint32_t now=millis();
+    const bool first=!voice_synced;
+    const char *title=voice_next.title[0]?voice_next.title:"Waiting for the host";
+    if(first||strcmp(lv_label_get_text(voice_title),title))lv_label_set_text(voice_title,title);
+
+    char page[40];snprintf(page,sizeof(page),"Next  %d/%d",voice_next.page,voice_next.pages);
+    const char *captions[]={voice_next.mute?"Unmute":"Mute",voice_next.deaf?"Undeafen":"Deafen","Leave",page,
+                            voice_next.channels[0],voice_next.channels[1],voice_next.channels[2]};
+    for(int i=0;i<7;++i){
+        const bool hide=!voice_next.ready||!captions[i][0]||(i==3&&voice_next.pages<2);
+        if(first||lv_obj_is_hidden(voice_action[i])!=hide)lv_obj_set_hidden(voice_action[i],hide);
+        if(!hide&&strcmp(lv_label_get_text(voice_caption[i]),captions[i]))lv_label_set_text(voice_caption[i],captions[i]);
+    }
+    if(first||voice.mute!=voice_next.mute)set_color(voice_action[0],LV_STYLE_BG_COLOR,voice_next.mute?AlertBg:Card);
+    if(first||voice.deaf!=voice_next.deaf)set_color(voice_action[1],LV_STYLE_BG_COLOR,voice_next.deaf?AlertBg:Card);
+    if(first||voice.self_speaking!=voice_next.self_speaking)set_color(voice_caption[0],LV_STYLE_TEXT_COLOR,voice_next.self_speaking?Accent:Text);
+
+    for(int i=0;i<DECK_DISCORD_MAX;++i){
+        const bool hide=i>=voice_next.count;
+        const bool was_hidden=lv_obj_is_hidden(voice_card[i]);
+        if(first||was_hidden!=hide)lv_obj_set_hidden(voice_card[i],hide);
+        if(hide){
+            voice_hold[i]=0;voice_dragging[i]=false;voice_drag_id[i][0]='\0';
+            continue;
+        }
+        const auto &user=voice_next.users[i];
+        const bool same_user=!first&&i<voice.count&&!strcmp(voice.users[i].id,user.id);
+        if(!same_user){voice_hold[i]=0;voice_dragging[i]=false;}
+        if(voice_hold[i]&&static_cast<int32_t>(now-voice_hold[i])>=0)voice_hold[i]=0;
+        const bool held=voice_dragging[i]||voice_hold[i]!=0;
+        if(first||was_hidden||!same_user||strcmp(lv_label_get_text(voice_name[i]),user.name))
+            lv_label_set_text(voice_name[i],user.name);
+        if(first||was_hidden||!same_user||voice.users[i].speaking!=user.speaking)
+            set_color(voice_name[i],LV_STYLE_TEXT_COLOR,user.speaking?Accent:Soft);
+        const int keep_level=held?voice.users[i].level:user.level;
+        const bool need_draw=first||was_hidden||!same_user||voice.users[i].speaking!=user.speaking||voice.users[i].level!=keep_level;
+        voice.users[i]=user;
+        voice.users[i].level=keep_level;
+        if(need_draw)draw_voice_slot(i,voice_dragging[i]);
+    }
+    memcpy(voice.title,voice_next.title,sizeof(voice.title));
+    memcpy(voice.channels,voice_next.channels,sizeof(voice.channels));
+    voice.ready=voice_next.ready;voice.mute=voice_next.mute;voice.deaf=voice_next.deaf;
+    voice.self_speaking=voice_next.self_speaking;voice.page=voice_next.page;voice.pages=voice_next.pages;
+    voice.count=voice_next.count;
+    voice_synced=true;
+    discord_version=deck_model_discord_version();
+}
+
 uint32_t mix(uint32_t from,uint32_t to,float t) {
     auto channel=[&](int shift){return static_cast<uint32_t>(((from>>shift)&0xFF)+(static_cast<int>((to>>shift)&0xFF)-static_cast<int>((from>>shift)&0xFF))*t+.5f)&0xFF;};
     return channel(16)<<16|channel(8)<<8|channel(0);
@@ -2336,7 +2498,7 @@ void update_tile_cuts() {
         else if(view==ViewT3&&!t3_open_id[0]&&t3_area&&!lv_obj_is_hidden(t3_list)&&lv_obj_get_child_count(t3_area)>0){
             cards=t3_area;t3_lanes_mode=true;
         } else {
-            cards=view==ViewKeys?(drag.on?nullptr:K->area):view==ViewMixer?mixer_area:view==ViewStatus?stats_area:nullptr;
+            cards=view==ViewKeys?(drag.on?nullptr:K->area):view==ViewMixer?mixer_area:view==ViewStatus?stats_area:view==ViewDiscord?voice_cards:nullptr;
         }
         add(xs,nx,Rail);
     }
@@ -2389,6 +2551,9 @@ void update(lv_timer_t*) {
     const int wanted=deck_model_take_view_request();
     if(wanted>=0){if(!t3_open_id[0])cancel_resume();set_view(wanted);}
     for(auto& hold:fader_hold)if(hold&&static_cast<int32_t>(millis()-hold)>=0)hold=0;
+    bool voice_hold_due=false;
+    for(auto& hold:voice_hold)if(hold&&static_cast<int32_t>(millis()-hold)>=0){hold=0;voice_hold_due=true;}
+    if(view==ViewDiscord&&(!voice_synced||voice_hold_due||discord_version!=deck_model_discord_version()))sync_discord();
     if(faders_version!=deck_model_faders_version())sync_faders();
     if(stats_version!=deck_model_stats_version())sync_stats();
     sample_stats();
@@ -2526,6 +2691,7 @@ extern "C" void ui_init(void) {
     lv_obj_set_flex_flow(stats_area,LV_FLEX_FLOW_ROW_WRAP);lv_obj_set_style_pad_column(stats_area,StatGap,0);lv_obj_set_style_pad_row(stats_area,StatGap,0);
     /* To-do: the list lives on the panel too, so it works and takes ticks with the PC away (no offline card). */
     build_todo(views[ViewTodo]);
+    build_discord(views[ViewDiscord]);
     /* Rail */
     auto *rail=box(screen,0,0,Rail,H,0,RailBg);
     logo=clear_box(rail,0,sc(8),Rail,sc(68));make_logo(logo,(Rail-sc(46))/2,sc(12));lv_obj_set_clickable(logo,true);
@@ -2552,9 +2718,9 @@ extern "C" void ui_init(void) {
     todo_page=resume.todo_page;
     build_keys();build_rail();update_context();build_t3();sync_faders();sync_stats();sync_todo();
     set_view(resume.view<ViewCount?static_cast<int>(resume.view):ViewKeys);
-    for(auto *area:{t3_area,t3_side,mixer_area,stats_area})add_offline_card(area);
+    for(auto *area:{t3_area,t3_side,mixer_area,stats_area,voice_area})add_offline_card(area);
     /* The widgets with many children side by side: each tile of a full redraw skips the ones it cannot touch. */
-    for(auto *parent:{screen,rail,rail_items,keys_area,t3_list,t3_area,mixer_area,stats_area,todo_area})bsp_display_cull_children(parent);
+    for(auto *parent:{screen,rail,rail_items,keys_area,t3_list,t3_area,mixer_area,stats_area,todo_area,voice_area,voice_cards})bsp_display_cull_children(parent);
     for(auto *view:views)bsp_display_cull_children(view);
     for(auto &page:key_pages)bsp_display_cull_children(page.area);
     {
