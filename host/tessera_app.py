@@ -1,6 +1,6 @@
 """Local graphical editor for the standalone Tessera."""
 from default_profile import seed_path
-from process_flags import NEW_CONSOLE, NO_WINDOW
+from process_flags import DETACHED, NEW_CONSOLE, NO_WINDOW
 from desktop import open_path
 from platform_support import IS_LINUX, IS_WINDOWS, load
 from venv_paths import venv_python
@@ -21,6 +21,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 import urllib.parse
 import webbrowser
@@ -39,6 +40,7 @@ import firmware_update
 import iconify
 import plugins
 import updates
+import host_runtime
 from host_runtime import ESPRESSIF_VID, InstanceLock, device_name
 from action_preview import preview
 import html
@@ -121,6 +123,7 @@ def brand_taskbar_identity():
 
 WINDOW_FILE = ROOT / 'host/window.local.json'
 MIN_WINDOW = (1050, 640)
+ICON_LISTS = {'favorites': 512, 'recent': 24}  # the most icons each list holds
 
 
 def window_geometry(screen, saved_file=WINDOW_FILE):
@@ -158,6 +161,10 @@ def open_window(launch_url):
     return False
 
 
+def write_json(path, value):
+    config_store.write_atomic(path, json.dumps(value).encode('utf-8'))
+
+
 class Conflict(ValueError):
     pass
 
@@ -185,296 +192,21 @@ def shortcut_target(path):
     return load('shell').shortcut_target(path)
 
 
-SPOTIFY_REDIRECT = 'http://127.0.0.1:8000/spotify-callback'  # the user registers this; the sign-in uses the editor's own port
+# The user registers this. The sign-in uses the editor's own port: Spotify takes any port of 127.0.0.1 as long as the rest matches.
+SPOTIFY_REDIRECT = 'http://127.0.0.1:8000/spotify-callback'
 
 
-class Editor:
-    def __init__(self, profiles=None, controller=None, dashboard=None):
-        self.path = Path(profiles or ROOT / 'host/profiles.json')
-        if not self.path.exists():  # first run: the window may open before the host has created the file
-            Daemon.load_profiles(self.path)
-        self.controller = controller or Controller()
-        self.dashboard = dashboard
-        self.lock = threading.RLock()
-        self.assets = Assets(self.path)
-        self.firmware_job = {'state': 'idle'}
-        self.last_release = None  # what the last update check found; downloads never trust client-sent URLs
-        self.found_boards = []  # what the last look at a panel that does not answer found (detect_panel)
-        self.restart_agreed = None  # the port the user agreed to restart in the last look (detect_panel)
-        self.firmware_lock = threading.Lock()
-        self.served = {}  # revision -> the configuration read then, so a save can follow a tray brightness change
-        self.port = 0  # the editor's own port, for the address T3 Code sends the browser back to (make_server sets it)
-        self.open_url = webbrowser.open
-        # The T3 Code sign-in runs here, so it answers at once and works while the host is stopped. It is never
-        # started: the host's own T3Service sees the changed t3.local.json and signs in with it.
-        self.t3 = T3Service(self.path.parent, log=lambda text: None)
-        # The Google Tasks sign-in for the to-do screen, the same way: the host's TodoService reads todo.local.json.
-        self.todo = TodoService(self.path.parent, log=lambda text: None)
-        self.spotify = SpotifyService(self.path.parent, log=lambda text: None)  # and Spotify's
+def serial_ports():
+    try:
+        from serial.tools import list_ports
+        return list(list_ports.comports())
+    except Exception:  # the same as host_runtime.port_baud: a driver that cannot be listed
+        return []
 
-    def _raw(self):
-        # The file as it is on disk; empty when it is missing or locked, so a restore can still replace it.
-        try:
-            return self.path.read_bytes()
-        except OSError:
-            return b''
 
-    def read(self):
-        raw = self.path.read_bytes()
-        config = validate_config(config_store.migrate(json.loads(raw)))
-        revision = hashlib.sha256(raw).hexdigest()
-        with self.lock:  # GET handlers run on several server threads
-            self.served[revision] = copy.deepcopy(config)
-            while len(self.served) > 16:
-                del self.served[next(iter(self.served))]
-        return {'config': self.assets.heal(config), 'revision': revision}
+class PanelFirmware:
+    """The editor's part that finds the panel, on USB or Wi-Fi, and installs its firmware. Editor holds the state."""
 
-    def rebase(self, data, raw):
-        """`data` on top of a file changed only in what the tray menu writes (display.brightness and
-        notifications) since the editor read it: the editor keeps its edits, and the tray's value stays
-        for each one the editor did not change itself. Anything else conflicts."""
-        base = self.served.get(data.get('revision'))
-        try:
-            disk = config_store.migrate(json.loads(raw))
-        except (ValueError, TypeError, KeyError, AttributeError):
-            disk = None
-        def without_tray(config):
-            config, taken = copy.deepcopy(config), {}
-            if not isinstance(config, dict):
-                return config, taken
-            display = config.get('display')
-            if isinstance(display, dict) and 'brightness' in display:
-                taken['brightness'] = display.pop('brightness')
-                if display == {}:
-                    del config['display']
-            if 'notifications' in config:
-                taken['notifications'] = config.pop('notifications')
-            return config, taken
-        if base is None or disk is None or without_tray(base)[0] != without_tray(disk)[0]:
-            raise Conflict('The configuration was changed in another window. Reload before saving.')
-        config = copy.deepcopy(data['config'])
-        if isinstance(config, dict):
-            mine, before, tray = without_tray(config)[1], without_tray(base)[1], without_tray(disk)[1]
-            for key in ('brightness', 'notifications'):
-                if mine.get(key, Conflict) != before.get(key, Conflict):
-                    continue  # changed in the editor: the editor's value wins
-                target = config.setdefault('display', {}) if key == 'brightness' else config
-                if not isinstance(target, dict):
-                    continue
-                if key in tray:
-                    target[key] = tray[key]
-                else:
-                    target.pop(key, None)
-        return dict(data, config=config, revision=hashlib.sha256(raw).hexdigest())
-
-    def read_for_editor(self):
-        """read(), or the bundled defaults with an `error` when profiles.json is broken or from a newer Tessera.
-
-        The editor needs some configuration to open at all, and opening is how the user reaches Restore backup.
-        The revision is the broken file's, and save() refuses to overwrite it except by a restore.
-        """
-        # the grid of the last panel the host saw: what the editor shows and makes new pages for until the host reports one
-        grid = key_grid.stamp(key_grid.load_last_grid(self.path.with_name(key_grid.LAST_GRID_FILE)))
-        try:
-            return dict(self.read(), grid=grid)
-        except (ValueError, TypeError, KeyError, AttributeError) as exc:
-            raw = self._raw()
-            defaults = validate_config(config_store.migrate(json.loads(seed_path(ROOT / 'host').read_bytes())))
-            return {'config': defaults, 'revision': hashlib.sha256(raw).hexdigest(), 'grid': grid,
-                    'error': f'profiles.json could not be read ({str(exc)[:200]}). Restore a backup or fix the file.'}
-
-    def save(self, data, force_backup=False):
-        with self.lock:
-            raw = self._raw()
-            if data.get('revision') != hashlib.sha256(raw).hexdigest():
-                data = self.rebase(data, raw)
-            try:
-                previous = self.read()
-            except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
-                # A broken (or newer) file may only be replaced by a restore, which keeps its bytes below.
-                if not force_backup:
-                    raise ValueError('profiles.json could not be read, so it is not overwritten. Restore a backup or fix the file.') from exc
-                previous = None
-            config = config_store.migrate(data['config'])
-            validate_config(config)
-            # Bound editor-only fields before they reach the shared action engine.
-            for name, profile in config['profiles'].items():
-                if not name.strip() or len(name) > 100:
-                    raise ValueError('Use a profile name of 1-100 characters')
-                if any(not isinstance(item, str) for item in profile.get('match', [])):
-                    raise ValueError('Program rules must be text')
-                for page, buttons in profile['pages'].items():
-                    if not page.strip() or len(page) > 100:
-                        raise ValueError('Use a page name of 1-100 characters')
-                    for button in buttons:
-                        icon = button.get('icon', 'ok')
-                        if not isinstance(icon, str):
-                            raise ValueError('The icon must be a name')
-                        if icon.startswith('lc:') and icon not in icon_ids():
-                            raise ValueError('The icon is not in the installed icon pack')
-                        for action in button.get('actions', []):
-                            if action['type'] == 'delay' and type(action.get('ms', 100)) is not int:
-                                raise ValueError('The delay must be a whole number of milliseconds')
-            config_store.backup(self.path, force=force_backup)
-            backup = self.path.with_name(self.path.stem + '-previous.local.json')
-            if previous is not None:
-                save_profiles(previous['config'], backup)
-            elif raw:
-                backup.write_bytes(raw)  # the unreadable file, kept byte for byte
-            if self._raw() not in (raw, b''):
-                # The tray, the host or the terminal saved during the checks above (the lock only holds this
-                # program back), so this save starts over against their file and keeps or refuses their change.
-                return self.save(data, force_backup)
-            save_profiles(config, self.path)
-            return self.read()
-
-    def status(self):
-        result = self.dashboard() if self.dashboard else self.controller.status()
-        # The sign-in comes from the file, so it shows at once and while the host is stopped; lanes come from the host.
-        t3 = {'connected': False, 'problem': '', 'waiting': 0, 'working': 0, 'lanes': [], **(result.get('t3') or {}),
-              **self.t3_state()}
-        todo = {'items': [], 'problem': '', 'synced': '', **(result.get('todo') or {}), **self.todo_state()}
-        discord = {**(result.get('discord') or {}), **discord_rpc.setup(self.path.parent)}
-        spotify = {'problem': '', **(result.get('spotify') or {}), **self.spotify_state()}
-        return dict(result, discord=discord, t3=t3, todo=todo, spotify=spotify, autostart=autostart_enabled(), host_version=self.version())
-
-    def wifi_command(self, command, data):
-        """The Wi-Fi window: the running host owns the panel, so these go to its control API (docs/WIFI.md)."""
-        # A status asks the panel twice; a change asks up to four times (5 s each) and may wait for a status first.
-        return self.host_call(command, {key: data[key] for key in WIFI_COMMANDS[command] if key in data},
-                              15.0 if command == 'wifi' else 45.0,
-                              'The panel is slow to answer. Close this window and open it again to see whether it took the change.')
-
-    def host_call(self, command, sent, timeout, slow):
-        """A command only the running host can do; `slow` is the message when it does not answer in time."""
-        import deckctl
-        try:
-            info = deckctl.load_info()
-        except deckctl.DeckctlError:
-            raise ValueError('The Tessera background service is not running. Start it from the tray icon.') from None
-        try:
-            return deckctl.call(info, 'POST', '/v1/' + command, sent, timeout=timeout)
-        except deckctl.DeckctlError as exc:
-            cause = exc.__cause__
-            if isinstance(cause, TimeoutError) or isinstance(getattr(cause, 'reason', None), TimeoutError):
-                raise ValueError(slow) from None
-            raise ValueError(str(exc).removeprefix('The host rejected the request: ')) from None
-
-    def t3_state(self):
-        return {'url': self.t3.url(), 'signed_in': self.t3.signed_in(), 'pending': self.t3.login_waiting()}
-
-    def t3_command(self, command, data):
-        """The T3 Code page: its address, the one-time approval in the browser, and signing out."""
-        if command == 't3-address':
-            self.t3.set_url(str(data.get('url', '')))
-        elif command == 't3-sign-in':
-            if not self.port:
-                raise ValueError('Open the editor from Tessera to sign in')
-            address = self.t3.begin_login(f'http://127.0.0.1:{self.port}/t3-callback')
-            # The default browser, not this window: it has the T3 Code session cookie and the user approves there.
-            try:
-                self.open_url(address)
-            except Exception:  # noqa: BLE001 - no browser: the page shows the address to open by hand
-                pass
-            return dict(self.t3_state(), address=address)
-        elif command == 't3-finish':
-            self.t3.finish_login(str(data.get('address', '')))
-        elif command == 't3-cancel':
-            self.t3.cancel_login()
-        elif command == 't3-sign-out':
-            self.t3.sign_out()
-        return self.t3_state()
-
-    def todo_state(self):
-        return {'client_id': self.todo.client_id(), 'signed_in': self.todo.signed_in(), 'pending': self.todo.login_waiting()}
-
-    def spotify_state(self):
-        return {'client_id': self.spotify.client_id(), 'signed_in': self.spotify.signed_in(), 'pending': self.spotify.login_waiting(),
-                'redirect': SPOTIFY_REDIRECT}
-
-    def spotify_command(self, command, data):
-        """The Spotify page: the user's Client ID, the sign-in in the browser, and signing out."""
-        if command == 'spotify-client':
-            self.spotify.set_client(str(data.get('client_id', '')))
-        elif command == 'spotify-sign-in':
-            if not self.port:
-                raise ValueError('Open the editor from Tessera to sign in')
-            # Spotify takes any port of 127.0.0.1 as long as the rest is the registered address.
-            address = self.spotify.begin_login(f'http://127.0.0.1:{self.port}/spotify-callback')
-            try:
-                self.open_url(address)
-            except Exception:  # noqa: BLE001 - no browser: the page shows the address to open by hand
-                pass
-            return dict(self.spotify_state(), address=address)
-        elif command == 'spotify-cancel':
-            self.spotify.cancel_login()
-        elif command == 'spotify-sign-out':
-            self.spotify.sign_out()
-        return self.spotify_state()
-
-    def todo_command(self, command, data):
-        """The To-do page: the user's Google client, the sign-in in the browser, and signing out."""
-        if command == 'todo-client':
-            self.todo.set_client(str(data.get('client_id', '')), str(data.get('client_secret', '')))
-        elif command == 'todo-sign-in':
-            if not self.port:
-                raise ValueError('Open the editor from Tessera to sign in')
-            address = self.todo.begin_login(f'http://127.0.0.1:{self.port}/todo-callback')
-            try:
-                self.open_url(address)  # the default browser, where the user is signed in to Google
-            except Exception:  # noqa: BLE001 - no browser: the page shows the address to open by hand
-                pass
-            return dict(self.todo_state(), address=address)
-        elif command == 'todo-cancel':
-            self.todo.cancel_login()
-        elif command == 'todo-sign-out':
-            self.todo.sign_out()
-        return self.todo_state()
-
-    def programs(self):
-        return {'programs': installed_programs()}
-
-    def program_details(self, target, allowed_only=True):
-        if not isinstance(target, str) or not target.strip() or len(target) > 2048:
-            raise ValueError('Choose a valid program')
-        programs = installed_programs()
-        allowed = {item['target'] for item in programs}
-        if allowed_only and target not in allowed:
-            raise ValueError('The program is not in the local program list')
-        info = load('programs').describe(target)
-        matched = next((item for item in programs if item['target'] == target), None)
-        try:
-            icon = self.assets.import_program_icon(target)['id']
-        except (ValueError, OSError):
-            icon = 'folder'
-        return {'name': matched['name'] if matched else info['name'], 'target': target, 'process': info['process'],
-                'icon': icon, 'reuse': bool(info['process'])}
-
-    def icon_preferences(self, data=None):
-        path = self.path.with_name('icon-library.local.json')
-        if data is None:
-            try:
-                data = json.loads(path.read_text(encoding='utf-8'))
-            except (OSError, ValueError):
-                data = {}
-            if not isinstance(data, dict):
-                data = {}
-            return {key: [value for value in (data.get(key, []) if isinstance(data.get(key, []), list) else [])
-                          if isinstance(value, str) and value in icon_ids()][:limit]
-                    for key, limit in (('favorites', 512), ('recent', 24))}
-        result = {}
-        for key, limit in (('favorites', 512), ('recent', 24)):
-            values = data.get(key, [])
-            if not isinstance(values, list) or len(values) > limit or any(not isinstance(v, str) or v not in icon_ids() for v in values):
-                raise ValueError('Invalid icon list')
-            result[key] = list(dict.fromkeys(values))
-        with self.lock:
-            temporary = path.with_suffix('.tmp')
-            temporary.write_text(json.dumps(result), encoding='utf-8')
-            temporary.replace(path)
-        return result
-
-    # --- firmware installation -----------------------------------------------------------
     def firmware_folders(self):
         return [ROOT / 'dist', ROOT / 'firmware', ROOT / 'host/firmware']
 
@@ -528,7 +260,6 @@ class Editor:
     def ask_panel(self, port):
         """identify_panel for the port an install uses. A pinned port that does not open is named as the pinned one:
         the panel is not looked for elsewhere, so a panel that now has another port name is the likeliest cause."""
-        import host_runtime
         try:
             return self.identify_panel(port)
         except firmware_update.InstallError as exc:
@@ -543,7 +274,6 @@ class Editor:
         # answers as a panel wins. Without an answer (a blank panel) only a lone Espressif port is used, so an install
         # on a panel that does not answer never writes to another device or a second ESP32.
         # A port the user pinned is the only one used, whatever answers there: install() still checks what it is.
-        import host_runtime
         pinned = host_runtime.pinned_port(self.path.parent)
         if pinned:
             return pinned
@@ -579,14 +309,7 @@ class Editor:
     def wifi_port(self):
         """'wifi:<address>' when this computer is paired and the panel answers on the network. None when it is not
         paired, or a USB port is pinned (then only that port counts, as for the host)."""
-        import host_runtime
-        if host_runtime.pinned_port(self.path.parent):
-            return None
-        try:
-            import panel_link
-        except ImportError:  # no cryptography package: USB only
-            return None
-        if not panel_link.LinkSettings(self.path.parent).paired():
+        if host_runtime.pinned_port(self.path.parent) or self.wifi_unpaired():
             return None
         try:
             with contextlib.closing(self.open_wifi_panel()) as panel:
@@ -620,7 +343,7 @@ class Editor:
     def wifi_unpaired(self):
         try:
             import panel_link
-        except ImportError:
+        except ImportError:  # no cryptography package: USB only
             return True
         return not panel_link.LinkSettings(self.path.parent).paired()
 
@@ -632,13 +355,7 @@ class Editor:
 
     def usb_ports(self):
         """What Program settings shows for the USB port: the pinned port and the serial ports that are there. Opens none of them."""
-        import host_runtime
-        try:
-            from serial.tools import list_ports
-            listed = sorted(list_ports.comports(), key=lambda item: item.device)
-        except Exception:  # the same as host_runtime.port_baud: a driver that cannot be listed
-            listed = []
-        listed = [item for item in listed if item.vid is not None]  # USB devices: not the PC's 32 ttyS names, not COM1
+        listed = sorted((item for item in serial_ports() if item.vid is not None), key=lambda item: item.device)  # USB devices: not the PC's 32 ttyS names, not COM1
         ports = [{'port': item.device, 'name': item.description or item.device,
                   'panel': item.vid in host_runtime.PANEL_VIDS} for item in listed]
         if IS_LINUX:
@@ -655,7 +372,6 @@ class Editor:
                 'example': host_runtime.PORT_EXAMPLE, 'ports': ports}
 
     def pin_usb_port(self, data):
-        import host_runtime
         port = data.get('port')
         if not isinstance(port, str):
             raise ValueError('Choose a USB port')
@@ -679,12 +395,8 @@ class Editor:
     @staticmethod
     def usb_device(port):
         # The pyserial listing entry of `port` (vid, description), or None when it cannot be listed.
-        try:
-            from serial.tools import list_ports
-            device = device_name(port)
-            return next((item for item in list_ports.comports() if item.device == device), None)
-        except Exception:  # the same as host_runtime.port_baud: a driver that cannot be listed
-            return None
+        device = device_name(port)
+        return next((item for item in serial_ports() if item.device == device), None)
 
     def detect_panel(self, restart=False):
         """What is on the USB port when the host has no panel: the board and firmware if it answers, otherwise the
@@ -697,10 +409,7 @@ class Editor:
         was_running = False
         try:
             was_running = bool(self.controller.processes())
-            with contextlib.suppress(OSError):
-                FIRMWARE_FLAG_PATH.write_text(json.dumps({'pid': os.getpid()}), encoding='utf-8')
-            if was_running:
-                self.controller.stop()
+            self.pause_host(was_running)
             port = self.install_target('app')
             self.restart_agreed = port if restart else None
             info = self.identify_wifi() if port.startswith('wifi:') else self.ask_panel(port)
@@ -716,11 +425,22 @@ class Editor:
             return found
         finally:
             try:
-                FIRMWARE_FLAG_PATH.unlink(missing_ok=True)  # before the restart, which the flag would refuse
-                if was_running:
-                    self.controller.start()
+                self.resume_host(was_running)
             finally:
                 self.firmware_lock.release()
+
+    def pause_host(self, running):
+        # the tray greys out Start host and holds its "host is not running" notice while this file exists; the editor
+        # still refuses Start without it, so a file that cannot be written does not stop the work
+        with contextlib.suppress(OSError):
+            FIRMWARE_FLAG_PATH.write_text(json.dumps({'pid': os.getpid()}), encoding='utf-8')
+        if running:
+            self.controller.stop()  # the host is the only owner of the link to the panel
+
+    def resume_host(self, was_running):
+        FIRMWARE_FLAG_PATH.unlink(missing_ok=True)  # before the restart, which the flag would refuse
+        if was_running:
+            self.controller.start()
 
     def identify_wifi(self):
         try:
@@ -749,13 +469,7 @@ class Editor:
         outcome = {'state': 'failed', 'error': 'The install was interrupted'}
         try:
             was_running = bool(self.controller.processes())
-            # the tray greys out Start host and holds its "host is not running" notice while this file exists
-            try:
-                FIRMWARE_FLAG_PATH.write_text(json.dumps({'pid': os.getpid()}), encoding='utf-8')
-            except OSError:
-                pass  # the editor still refuses Start; a missing flag must not block the install
-            if was_running:
-                self.controller.stop()  # the host is the only owner of the link to the panel
+            self.pause_host(was_running)
 
             def progress(stage, percent):
                 self.firmware_job = dict(self.firmware_job, stage=stage, percent=round(percent))
@@ -772,14 +486,270 @@ class Editor:
         finally:
             # the outcome is published after the restart, so the dialog never says the host is back before it is
             try:
-                FIRMWARE_FLAG_PATH.unlink(missing_ok=True)  # before the restart, which the flag would refuse
+                self.resume_host(was_running)
                 if was_running:
-                    self.controller.start()
                     outcome['restarted'] = True
             except Exception as exc:
                 outcome['restart_error'] = str(exc) or type(exc).__name__
             self.firmware_job = dict(self.firmware_job, **outcome)
             self.firmware_lock.release()
+
+
+def check_editor_fields(config):
+    """Bound editor-only fields before they reach the shared action engine."""
+    for name, profile in config['profiles'].items():
+        if not name.strip() or len(name) > 100:
+            raise ValueError('Use a profile name of 1-100 characters')
+        if any(not isinstance(item, str) for item in profile.get('match', [])):
+            raise ValueError('Program rules must be text')
+        for page, buttons in profile['pages'].items():
+            if not page.strip() or len(page) > 100:
+                raise ValueError('Use a page name of 1-100 characters')
+            for button in buttons:
+                icon = button.get('icon', 'ok')
+                if not isinstance(icon, str):
+                    raise ValueError('The icon must be a name')
+                if icon.startswith('lc:') and icon not in icon_ids():
+                    raise ValueError('The icon is not in the installed icon pack')
+                for action in button.get('actions', []):
+                    if action['type'] == 'delay' and type(action.get('ms', 100)) is not int:
+                        raise ValueError('The delay must be a whole number of milliseconds')
+
+
+def without_tray_settings(config):
+    """A copy without what the tray menu writes (display.brightness and notifications), and those values."""
+    config, taken = copy.deepcopy(config), {}
+    if not isinstance(config, dict):
+        return config, taken
+    display = config.get('display')
+    if isinstance(display, dict) and 'brightness' in display:
+        taken['brightness'] = display.pop('brightness')
+        if display == {}:
+            del config['display']
+    if 'notifications' in config:
+        taken['notifications'] = config.pop('notifications')
+    return config, taken
+
+
+class Editor(PanelFirmware):
+    def __init__(self, profiles=None, controller=None, dashboard=None):
+        self.path = Path(profiles or ROOT / 'host/profiles.json')
+        if not self.path.exists():  # first run: the window may open before the host has created the file
+            Daemon.load_profiles(self.path)
+        self.controller = controller or Controller()
+        self.dashboard = dashboard
+        self.lock = threading.RLock()
+        self.assets = Assets(self.path)
+        self.firmware_job = {'state': 'idle'}
+        self.last_release = None  # what the last update check found; downloads never trust client-sent URLs
+        self.found_boards = []  # what the last look at a panel that does not answer found (detect_panel)
+        self.restart_agreed = None  # the port the user agreed to restart in the last look (detect_panel)
+        self.firmware_lock = threading.Lock()
+        self.served = {}  # revision -> the configuration read then, so a save can follow a tray brightness change
+        self.port = 0  # the editor's own port, for the address T3 Code sends the browser back to (make_server sets it)
+        self.open_url = webbrowser.open
+        # The T3 Code sign-in runs here, so it answers at once and works while the host is stopped. It is never
+        # started: the host's own T3Service sees the changed t3.local.json and signs in with it.
+        self.t3 = T3Service(self.path.parent, log=lambda text: None)
+        # The Google Tasks sign-in for the to-do screen, the same way: the host's TodoService reads todo.local.json.
+        self.todo = TodoService(self.path.parent, log=lambda text: None)
+        self.spotify = SpotifyService(self.path.parent, log=lambda text: None)  # and Spotify's
+
+    def _raw(self):
+        # The file as it is on disk; empty when it is missing or locked, so a restore can still replace it.
+        try:
+            return self.path.read_bytes()
+        except OSError:
+            return b''
+
+    def read(self):
+        raw = self.path.read_bytes()
+        config = validate_config(config_store.migrate(json.loads(raw)))
+        revision = hashlib.sha256(raw).hexdigest()
+        with self.lock:  # GET handlers run on several server threads
+            self.served[revision] = copy.deepcopy(config)
+            while len(self.served) > 16:
+                del self.served[next(iter(self.served))]
+        return {'config': self.assets.heal(config), 'revision': revision}
+
+    def rebase(self, data, raw):
+        """`data` on top of a file changed only in what the tray menu writes (display.brightness and
+        notifications) since the editor read it: the editor keeps its edits, and the tray's value stays
+        for each one the editor did not change itself. Anything else conflicts."""
+        base = self.served.get(data.get('revision'))
+        try:
+            disk = config_store.migrate(json.loads(raw))
+        except (ValueError, TypeError, KeyError, AttributeError):
+            disk = None
+        if base is None or disk is None or without_tray_settings(base)[0] != without_tray_settings(disk)[0]:
+            raise Conflict('The configuration was changed in another window. Reload before saving.')
+        config = copy.deepcopy(data['config'])
+        if isinstance(config, dict):
+            mine, before, tray = without_tray_settings(config)[1], without_tray_settings(base)[1], without_tray_settings(disk)[1]
+            for key in ('brightness', 'notifications'):
+                if mine.get(key, Conflict) != before.get(key, Conflict):
+                    continue  # changed in the editor: the editor's value wins
+                target = config.setdefault('display', {}) if key == 'brightness' else config
+                if not isinstance(target, dict):
+                    continue
+                if key in tray:
+                    target[key] = tray[key]
+                else:
+                    target.pop(key, None)
+        return dict(data, config=config, revision=hashlib.sha256(raw).hexdigest())
+
+    def read_for_editor(self):
+        """read(), or the bundled defaults with an `error` when profiles.json is broken or from a newer Tessera.
+
+        The editor needs some configuration to open at all, and opening is how the user reaches Restore backup.
+        The revision is the broken file's, and save() refuses to overwrite it except by a restore.
+        """
+        # the grid of the last panel the host saw: what the editor shows and makes new pages for until the host reports one
+        grid = key_grid.stamp(key_grid.load_last_grid(self.path.with_name(key_grid.LAST_GRID_FILE)))
+        try:
+            return dict(self.read(), grid=grid)
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            raw = self._raw()
+            defaults = validate_config(config_store.migrate(json.loads(seed_path(ROOT / 'host').read_bytes())))
+            return {'config': defaults, 'revision': hashlib.sha256(raw).hexdigest(), 'grid': grid,
+                    'error': f'profiles.json could not be read ({str(exc)[:200]}). Restore a backup or fix the file.'}
+
+    def save(self, data, force_backup=False):
+        with self.lock:
+            raw = self._raw()
+            if data.get('revision') != hashlib.sha256(raw).hexdigest():
+                data = self.rebase(data, raw)
+            try:
+                previous = self.read()
+            except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+                # A broken (or newer) file may only be replaced by a restore, which keeps its bytes below.
+                if not force_backup:
+                    raise ValueError('profiles.json could not be read, so it is not overwritten. Restore a backup or fix the file.') from exc
+                previous = None
+            config = config_store.migrate(data['config'])
+            validate_config(config)
+            check_editor_fields(config)
+            config_store.backup(self.path, force=force_backup)
+            backup = self.path.with_name(self.path.stem + '-previous.local.json')
+            if previous is not None:
+                save_profiles(previous['config'], backup)
+            elif raw:
+                backup.write_bytes(raw)  # the unreadable file, kept byte for byte
+            if self._raw() not in (raw, b''):
+                # The tray, the host or the terminal saved during the checks above (the lock only holds this
+                # program back), so this save starts over against their file and keeps or refuses their change.
+                return self.save(data, force_backup)
+            save_profiles(config, self.path)
+            return self.read()
+
+    def status(self):
+        result = self.dashboard() if self.dashboard else self.controller.status()
+        # The sign-in comes from the file, so it shows at once and while the host is stopped; lanes come from the host.
+        t3 = {'connected': False, 'problem': '', 'waiting': 0, 'working': 0, 'lanes': [], **(result.get('t3') or {}),
+              **self.account_state('t3')}
+        todo = {'items': [], 'problem': '', 'synced': '', **(result.get('todo') or {}), **self.account_state('todo')}
+        discord = {**(result.get('discord') or {}), **discord_rpc.setup(self.path.parent)}
+        spotify = {'problem': '', **(result.get('spotify') or {}), **self.account_state('spotify')}
+        return dict(result, discord=discord, t3=t3, todo=todo, spotify=spotify, autostart=autostart_enabled(), host_version=self.version())
+
+    def wifi_command(self, command, data):
+        """The Wi-Fi window: the running host owns the panel, so these go to its control API (docs/WIFI.md)."""
+        # A status asks the panel twice; a change asks up to four times (5 s each) and may wait for a status first.
+        return self.host_call(command, {key: data[key] for key in WIFI_COMMANDS[command] if key in data},
+                              15.0 if command == 'wifi' else 45.0,
+                              'The panel is slow to answer. Close this window and open it again to see whether it took the change.')
+
+    def host_call(self, command, sent, timeout, slow):
+        """A command only the running host can do; `slow` is the message when it does not answer in time."""
+        import deckctl
+        try:
+            info = deckctl.load_info()
+        except deckctl.DeckctlError:
+            raise ValueError('The Tessera background service is not running. Start it from the tray icon.') from None
+        try:
+            return deckctl.call(info, 'POST', '/v1/' + command, sent, timeout=timeout)
+        except deckctl.DeckctlError as exc:
+            cause = exc.__cause__
+            if isinstance(cause, TimeoutError) or isinstance(getattr(cause, 'reason', None), TimeoutError):
+                raise ValueError(slow) from None
+            raise ValueError(str(exc).removeprefix('The host rejected the request: ')) from None
+
+    def account_state(self, name):
+        service = getattr(self, name)
+        state = {'url': service.url()} if name == 't3' else {'client_id': service.client_id()}
+        state.update(signed_in=service.signed_in(), pending=service.login_waiting())
+        if name == 'spotify':
+            state['redirect'] = SPOTIFY_REDIRECT
+        return state
+
+    def account_command(self, command, data):
+        """The T3 Code, To-do and Spotify pages: the address or client of the account, the sign-in in the browser, and
+        signing out. T3 Code's sign-in is finished here with the address the user copies, the others' by their callback."""
+        name, _, action = command.partition('-')
+        service = getattr(self, name)
+
+        def text(key):
+            return str(data.get(key, ''))
+        if action == 'sign-in':
+            if not self.port:
+                raise ValueError('Open the editor from Tessera to sign in')
+            address = service.begin_login(f'http://127.0.0.1:{self.port}/{name}-callback')
+            # The default browser, not this window: the user is signed in to the account there and approves there.
+            with contextlib.suppress(Exception):  # no browser: the page shows the address to open by hand
+                self.open_url(address)
+            return dict(self.account_state(name), address=address)
+        if action == 'address':
+            service.set_url(text('url'))
+        elif action == 'finish':
+            service.finish_login(text('address'))
+        elif command == 'todo-client':
+            service.set_client(text('client_id'), text('client_secret'))
+        elif command == 'spotify-client':
+            service.set_client(text('client_id'))
+        elif action == 'cancel':
+            service.cancel_login()
+        elif action == 'sign-out':
+            service.sign_out()
+        return self.account_state(name)
+
+    def programs(self):
+        return {'programs': installed_programs()}
+
+    def program_details(self, target, allowed_only=True):
+        if not isinstance(target, str) or not target.strip() or len(target) > 2048:
+            raise ValueError('Choose a valid program')
+        programs = installed_programs()
+        allowed = {item['target'] for item in programs}
+        if allowed_only and target not in allowed:
+            raise ValueError('The program is not in the local program list')
+        info = load('programs').describe(target)
+        matched = next((item for item in programs if item['target'] == target), None)
+        try:
+            icon = self.assets.import_program_icon(target)['id']
+        except (ValueError, OSError):
+            icon = 'folder'
+        return {'name': matched['name'] if matched else info['name'], 'target': target, 'process': info['process'],
+                'icon': icon, 'reuse': bool(info['process'])}
+
+    def icon_preferences(self, data=None):
+        path = self.path.with_name('icon-library.local.json')
+        if data is None:
+            try:
+                data = json.loads(path.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                data = {}
+            stored = {key: data.get(key) if isinstance(data, dict) else None for key in ICON_LISTS}
+            return {key: [value for value in (stored[key] if isinstance(stored[key], list) else [])
+                          if isinstance(value, str) and value in icon_ids()][:limit] for key, limit in ICON_LISTS.items()}
+        result = {}
+        for key, limit in ICON_LISTS.items():
+            values = data.get(key, [])
+            if not isinstance(values, list) or len(values) > limit or any(not isinstance(v, str) or v not in icon_ids() for v in values):
+                raise ValueError('Invalid icon list')
+            result[key] = list(dict.fromkeys(values))
+        with self.lock:
+            write_json(path, result)
+        return result
 
     def dry_run(self, data):
         # What pressing a button would do, explained without doing any of it.
@@ -858,7 +828,6 @@ class Editor:
     @staticmethod
     def restart_soon():
         """Start Tessera again from the files that were just unpacked: its own process, so it outlives this one."""
-        from process_flags import DETACHED, NO_WINDOW
         subprocess.Popen([sys.executable, str(ROOT / 'host/setup_tool.py'), 'restart'], cwd=str(ROOT),
                          creationflags=NO_WINDOW | DETACHED, start_new_session=not IS_WINDOWS,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -918,434 +887,453 @@ class Editor:
                     if type(value) is not self.SETUP_KEYS.get(key):
                         raise ValueError('Unknown setup setting')
                 state.update(changes)
-                temporary = path.with_suffix('.tmp')
-                temporary.write_text(json.dumps(state), encoding='utf-8')
-                temporary.replace(path)
+                write_json(path, state)
             return state
 
+    def send_to_host(self, command):
+        with self.lock:
+            write_json(ROOT / 'host/deck-command.local.json', command)
+
+    def host_log(self, data):
+        lines = data.get('lines')
+        return {'log': diagnostics.log_tail(ROOT / 'host/deck.local.log', lines if isinstance(lines, int) else 200)}
+
+    def choose_grid(self, data):
+        """The editor's grid choice: the host sends it to the panel, which keeps it."""
+        grid = key_grid.parse_grid(data.get('grid'))
+        if grid not in [key_grid.parse_grid(item) for item in self.status().get('device', {}).get('grids') or []]:
+            raise ValueError('Connect a panel that offers this grid, and start the host first.')
+        self.send_to_host({'grid': str(grid)})
+        return {'message': f'The panel switches to {grid.cols} × {grid.rows} keys.'}
+
+    def chosen_page(self, data):
+        profiles = self.read()['config']['profiles']
+        profile, page = data.get('profile'), data.get('page')
+        if profile not in profiles or page not in profiles[profile]['pages']:
+            raise ValueError('Choose a valid profile and page')
+        return {'profile': profile, 'page': page}
+
+    def show_page(self, data):
+        self.send_to_host(self.chosen_page(data))
+        return {'message': 'The page was sent to the host. The panel updates when USB is connected.'}
+
+    def run_key(self, data):
+        """Run now in the editor: the host shows the page and presses the key, as the panel would."""
+        sent = self.chosen_page(data)
+        button = data.get('button')
+        grid = key_grid.load_last_grid(self.path.with_name(key_grid.LAST_GRID_FILE))  # a slot of the panel grid
+        if type(button) is not int or not 1 <= button <= grid.keys:
+            raise ValueError(f'Choose a key from 1 to {grid.keys}')
+        if not self.status().get('device', {}).get('connected'):
+            raise ValueError('Connect the panel and start the host first. The host runs the key.')
+        self.send_to_host(dict(sent, press=button, at=time.time()))
+        return {'message': f'Key {button} was sent to the host. The panel shows this page and runs it.'}
+
+    def switch_host(self, command):
+        if self.firmware_job.get('state') == 'running':
+            # a host started between the panel check and esptool takes the COM port and breaks the flash
+            raise ValueError('The panel firmware is being installed. The host starts again when it is done.')
+        with self.lock:
+            getattr(self.controller, command)()
+        return {'message': 'The host has started.' if command == 'start' else 'The host has stopped.'}
+
+    def open_terminal(self):
+        subprocess.Popen([sys.executable, str(ROOT / 'host/tessera_terminal.py')], cwd=ROOT, creationflags=NEW_CONSOLE)
+        return {'message': 'The deck terminal has been opened.'}
+
+    def choose_autostart(self, data):
+        enabled = data.get('enabled')
+        if type(enabled) is not bool:
+            raise ValueError('Choose whether automatic startup is on or off')
+        set_autostart(enabled)
+        return {'message': ('The USB host starts automatically at sign-in.' if enabled
+                            else 'Automatic startup is turned off.')}
+
+    def pick_file(self, data):
+        kind = data.get('kind', 'file')
+        if kind not in ('file', 'program', 'script'):
+            raise ValueError('Unknown file picker')
+        result = subprocess.run([sys.executable, str(ROOT / 'host/editor_file_picker.py'), kind],
+                                capture_output=True, text=True, encoding='utf-8', timeout=180,
+                                env=dict(os.environ, PYTHONUTF8='1'), creationflags=NO_WINDOW)
+        if result.returncode:
+            raise ValueError('The file picker could not be opened. You can paste the path into the field.')
+        path = result.stdout.strip()
+        if kind == 'program' and path:
+            return self.program_details(path, allowed_only=False)
+        return {'path': path}
+
+    def edit_script(self, data):
+        from action_runner import edit_script
+        edit_script(str(data.get('path', '')))
+        return {'message': 'The script was opened in your editor.'}
+
+    def review_import(self, data):
+        config, adjusted = adapt_to_this_system(data.get('config') or {})
+        return {'findings': review(validate_config(config)), 'config': config, 'adjusted': adjusted}
+
     def command(self, command, data):
-        if command == 'setup-state':
-            return self.setup_state()
-        if command == 'setup-done':
-            return self.setup_state(data)
-        if command == 'host-log':
-            lines = data.get('lines')
-            return {'log': diagnostics.log_tail(ROOT / 'host/deck.local.log', lines if isinstance(lines, int) else 200)}
-        if command == 'update-check':
-            return self.check_updates()
-        if command == 'update-download-firmware':
-            return self.download_firmware()
-        if command == 'update-install-host':
-            return self.install_host_update()
-        if command == 'diagnostics':
-            return self.export_diagnostics()
-        if command in ('t3', 't3-address', 't3-sign-in', 't3-finish', 't3-cancel', 't3-sign-out'):
-            return self.t3_command(command, data)
-        if command == 'discord-setup':
-            return discord_rpc.setup(self.path.parent, data)
-        if command == 'discord-browse':
-            return self.host_call(command, {key: data[key] for key in ('server',) if data.get(key)}, 15.0, 'Discord did not answer. Try again.')
-        if command in ('todo', 'todo-client', 'todo-sign-in', 'todo-cancel', 'todo-sign-out'):
-            return self.todo_command(command, data)
-        if command in ('spotify-client', 'spotify-sign-in', 'spotify-cancel', 'spotify-sign-out'):
-            return self.spotify_command(command, data)
-        if command == 'plugins':
-            return self.plugin_list()
-        if command == 'backups':
-            return {'backups': config_store.list_backups(self.path)}
-        if command == 'restore-backup':
-            return self.restore_backup(data.get('name'))
-        if command == 'keep-backup':
-            return {'name': config_store.keep_backup(self.path, data.get('name'), data.get('keep') is True)}
-        if command == 'dryrun':
-            return self.dry_run(data)
-        if command in ('iconify-search', 'iconify-svg'):
-            try:
-                if command == 'iconify-search':
-                    return {'icons': iconify.search(str(data.get('query', '')))}
-                return {'svg': iconify.svg(str(data.get('id', '')), str(data.get('color', '#FFFFFF')))}
-            except OSError as exc:
-                raise ValueError('The icon service could not be reached. Check your internet connection.') from exc
-        if command == 'weather-search':
-            try:
-                return {'places': ambient.search_places(str(data.get('query', '')))}
-            except OSError as exc:
-                raise ValueError('The city search could not be reached. Check your internet connection.') from exc
-        if command == 'usb-ports':
-            return self.usb_ports()
-        if command == 'usb-port-pin':
-            return self.pin_usb_port(data)
-        if command == 'firmware-list':
-            return self.firmware_list()
-        if command == 'firmware-detect':
-            return self.detect_panel(data.get('restart') is True)
-        if command == 'firmware-install':
-            return self.install_firmware(data)
-        if command == 'firmware-progress':
-            return {'job': dict(self.firmware_job)}
-        if command == 'review':
-            config, adjusted = adapt_to_this_system(data.get('config') or {})
-            return {'findings': review(validate_config(config)), 'config': config, 'adjusted': adjusted}
-        if command == 'sanitize':
-            return {'config': strip_executable(validate_config(adapt_to_this_system(data.get('config') or {})[0]))}
-        if command in WIFI_COMMANDS:
-            return self.wifi_command(command, data)
-        if command == 'grid':  # the editor's grid choice: the host sends it to the panel, which keeps it
-            grid = key_grid.parse_grid(data.get('grid'))
-            if grid not in [key_grid.parse_grid(item) for item in self.status().get('device', {}).get('grids') or []]:
-                raise ValueError('Connect a panel that offers this grid, and start the host first.')
-            path = ROOT / 'host/deck-command.local.json'
-            temporary = path.with_suffix('.tmp')
-            with self.lock:
-                temporary.write_text(json.dumps({'grid': str(grid)}), encoding='utf-8')
-                temporary.replace(path)
-            return {'message': f'The panel switches to {grid.cols} × {grid.rows} keys.'}
-        if command in ('activate', 'run-key'):
-            config = self.read()['config']
-            profile, page = data.get('profile'), data.get('page')
-            if profile not in config['profiles'] or page not in config['profiles'][profile]['pages']:
-                raise ValueError('Choose a valid profile and page')
-            sent = {'profile': profile, 'page': page}
-            if command == 'run-key':  # Run now in the editor: the host shows the page and presses the key, as the panel would
-                button = data.get('button')
-                grid = key_grid.load_last_grid(self.path.with_name(key_grid.LAST_GRID_FILE))  # a slot of the panel grid
-                if type(button) is not int or not 1 <= button <= grid.keys:
-                    raise ValueError(f'Choose a key from 1 to {grid.keys}')
-                if not self.status().get('device', {}).get('connected'):
-                    raise ValueError('Connect the panel and start the host first. The host runs the key.')
-                sent.update(press=button, at=time.time())
-            path = ROOT / 'host/deck-command.local.json'
-            temporary = path.with_suffix('.tmp')
-            with self.lock:
-                temporary.write_text(json.dumps(sent), encoding='utf-8')
-                temporary.replace(path)
-            if command == 'run-key':
-                return {'message': f'Key {button} was sent to the host. The panel shows this page and runs it.'}
-            return {'message': 'The page was sent to the host. The panel updates when USB is connected.'}
-        if command in ('start', 'stop'):
-            if self.firmware_job.get('state') == 'running':
-                # a host started between the panel check and esptool takes the COM port and breaks the flash
-                raise ValueError('The panel firmware is being installed. The host starts again when it is done.')
-            output = []
-            with self.lock:
-                getattr(self.controller, command)(emit=output.append)
-            return {'message': 'The host has started.' if command == 'start' else 'The host has stopped.'}
-        if command == 'terminal':
-            subprocess.Popen([sys.executable, str(ROOT / 'host/tessera_terminal.py')], cwd=ROOT,
-                             creationflags=NEW_CONSOLE)
-            return {'message': 'The deck terminal has been opened.'}
-        if command == 'autostart':
-            enabled = data.get('enabled')
-            if type(enabled) is not bool:
-                raise ValueError('Choose whether automatic startup is on or off')
-            set_autostart(enabled)
-            return {'message': ('The USB host starts automatically at sign-in.' if enabled
-                                else 'Automatic startup is turned off.')}
-        if command == 'pick':
-            kind = data.get('kind', 'file')
-            if kind not in ('file', 'program', 'script'):
-                raise ValueError('Unknown file picker')
-            result = subprocess.run([sys.executable, str(ROOT / 'host/editor_file_picker.py'), kind],
-                                    capture_output=True, text=True, encoding='utf-8', timeout=180,
-                                    env=dict(os.environ, PYTHONUTF8='1'),
-                                    creationflags=NO_WINDOW)
-            if result.returncode:
-                raise ValueError('The file picker could not be opened. You can paste the path into the field.')
-            path = result.stdout.strip()
-            if kind == 'program' and path:
-                return self.program_details(path, allowed_only=False)
-            return {'path': path}
-        if command == 'edit-script':
-            from action_runner import edit_script
-            edit_script(str(data.get('path', '')))
-            return {'message': 'The script was opened in your editor.'}
-        if command == 'program':
-            return self.program_details(data.get('target', ''))
-        raise ValueError('Unknown command')
+        run = COMMANDS.get(command)
+        if run is None:
+            raise ValueError('Unknown command')
+        try:
+            return run(self, command, data)
+        except OSError as exc:
+            if command in UNREACHABLE:
+                raise ValueError(UNREACHABLE[command]) from exc
+            raise
+
+
+# The editor's Wi-Fi commands and the fields each passes on to the host.
+WIFI_COMMANDS = {'wifi': (), 'wifi-pair': ('ssid', 'password', 'name'), 'wifi-forget': ('id',), 'wifi-clear': (),
+                 'wifi-address': ('address',), 'wifi-server': ('name',), 'wifi-scan': ()}
+# Each POST /api/command/<name>: (editor, name, data) -> the answer
+COMMANDS = {
+    'setup-state': lambda editor, name, data: editor.setup_state(),
+    'setup-done': lambda editor, name, data: editor.setup_state(data),
+    'host-log': lambda editor, name, data: editor.host_log(data),
+    'update-check': lambda editor, name, data: editor.check_updates(),
+    'update-download-firmware': lambda editor, name, data: editor.download_firmware(),
+    'update-install-host': lambda editor, name, data: editor.install_host_update(),
+    'diagnostics': lambda editor, name, data: editor.export_diagnostics(),
+    **dict.fromkeys(('t3', 't3-address', 't3-sign-in', 't3-finish', 't3-cancel', 't3-sign-out',
+                     'todo', 'todo-client', 'todo-sign-in', 'todo-cancel', 'todo-sign-out',
+                     'spotify-client', 'spotify-sign-in', 'spotify-cancel', 'spotify-sign-out'), Editor.account_command),
+    'discord-setup': lambda editor, name, data: discord_rpc.setup(editor.path.parent, data),
+    'discord-browse': lambda editor, name, data: editor.host_call(
+        name, {'server': data['server']} if data.get('server') else {}, 15.0, 'Discord did not answer. Try again.'),
+    'plugins': lambda editor, name, data: editor.plugin_list(),
+    'backups': lambda editor, name, data: {'backups': config_store.list_backups(editor.path)},
+    'restore-backup': lambda editor, name, data: editor.restore_backup(data.get('name')),
+    'keep-backup': lambda editor, name, data: {
+        'name': config_store.keep_backup(editor.path, data.get('name'), data.get('keep') is True)},
+    'dryrun': lambda editor, name, data: editor.dry_run(data),
+    'iconify-search': lambda editor, name, data: {'icons': iconify.search(str(data.get('query', '')))},
+    'iconify-svg': lambda editor, name, data: {'svg': iconify.svg(str(data.get('id', '')), str(data.get('color', '#FFFFFF')))},
+    'weather-search': lambda editor, name, data: {'places': ambient.search_places(str(data.get('query', '')))},
+    'usb-ports': lambda editor, name, data: editor.usb_ports(),
+    'usb-port-pin': lambda editor, name, data: editor.pin_usb_port(data),
+    'firmware-list': lambda editor, name, data: editor.firmware_list(),
+    'firmware-detect': lambda editor, name, data: editor.detect_panel(data.get('restart') is True),
+    'firmware-install': lambda editor, name, data: editor.install_firmware(data),
+    'firmware-progress': lambda editor, name, data: {'job': dict(editor.firmware_job)},
+    'review': lambda editor, name, data: editor.review_import(data),
+    'sanitize': lambda editor, name, data: {
+        'config': strip_executable(validate_config(adapt_to_this_system(data.get('config') or {})[0]))},
+    **dict.fromkeys(WIFI_COMMANDS, Editor.wifi_command),
+    'grid': lambda editor, name, data: editor.choose_grid(data),
+    'activate': lambda editor, name, data: editor.show_page(data),
+    'run-key': lambda editor, name, data: editor.run_key(data),
+    **dict.fromkeys(('start', 'stop'), lambda editor, name, data: editor.switch_host(name)),
+    'terminal': lambda editor, name, data: editor.open_terminal(),
+    'autostart': lambda editor, name, data: editor.choose_autostart(data),
+    'pick': lambda editor, name, data: editor.pick_file(data),
+    'edit-script': lambda editor, name, data: editor.edit_script(data),
+    'program': lambda editor, name, data: editor.program_details(data.get('target', '')),
+}
+UNREACHABLE = {
+    **dict.fromkeys(('iconify-search', 'iconify-svg'), 'The icon service could not be reached. Check your internet connection.'),
+    'weather-search': 'The city search could not be reached. Check your internet connection.'}
 
 
 LAUNCH_CODE_SECONDS = 600  # an address nobody opened stops working; --no-browser prints one for you or a test
+MAX_LAUNCH_CODES = 16
+MAX_REQUEST = 1024 * 1024
+MAX_IMAGE_REQUEST = 12 * MAX_REQUEST
 
 
-def make_server(editor, port=0, token=None):
-    # Three kinds of key, so none is a long-lived bearer secret that a browser hands out:
-    # - token: the launcher's key. It stays in the private record file and travels only in the X-Deck-Token header.
-    # - launch codes: one-time codes in the address the window opens (#code). A copy left in the browser's history
-    #   or on its command line is worthless once the page has used it.
-    # - sessions: what a page gets for its code. It keeps it in sessionStorage, which is per port, and sends it as
-    #   the X-Deck-Session header. Cookies are shared by every port on 127.0.0.1, so a page another account serves
-    #   on a free port would receive them; the cookie therefore only opens the icon previews, which an <img> needs.
-    token = token or secrets.token_urlsafe(32)
-    launches = {}  # code -> time it was issued
-    sessions = set()
-    previews = set()
-    keys_lock = threading.Lock()
+class Keys:
+    """Three kinds of key, so none is a long-lived bearer secret that a browser hands out:
 
-    def launch_code():
+    - token: the launcher's key. It stays in the private record file and travels only in the X-Deck-Token header.
+    - launch codes: one-time codes in the address the window opens (#code). A copy left in the browser's history
+      or on its command line is worthless once the page has used it.
+    - sessions: what a page gets for its code. It keeps it in sessionStorage, which is per port, and sends it as
+      the X-Deck-Session header. Cookies are shared by every port on 127.0.0.1, so a page another account serves
+      on a free port would receive them; the cookie therefore only opens the icon previews, which an <img> needs.
+    """
+
+    def __init__(self, token):
+        self.token = token
+        self.launches = {}  # code -> time it was issued
+        self.sessions = set()
+        self.previews = set()
+        self.lock = threading.Lock()
+
+    def launch_code(self):
         now = time.monotonic()
-        with keys_lock:
-            for code, issued in list(launches.items()):
+        with self.lock:
+            for code, issued in list(self.launches.items()):
                 if now - issued > LAUNCH_CODE_SECONDS:
-                    del launches[code]
-            while len(launches) >= 16:
-                del launches[next(iter(launches))]
+                    del self.launches[code]
+            while len(self.launches) >= MAX_LAUNCH_CODES:
+                del self.launches[next(iter(self.launches))]
             code = secrets.token_urlsafe(32)
-            launches[code] = now
+            self.launches[code] = now
             return code
 
-    def redeem(code):
+    def redeem(self, code):
+        """(session, preview cookie) for a launch code, or None."""
         code = code.encode('utf-8', 'replace')
-        with keys_lock:
+        with self.lock:
             issued = None
-            for known_code in list(launches):  # constant-time compares; a code works once
+            for known_code in list(self.launches):  # constant-time compares; a code works once
                 if secrets.compare_digest(known_code.encode(), code):
-                    issued = launches.pop(known_code)
+                    issued = self.launches.pop(known_code)
             if issued is None or time.monotonic() - issued > LAUNCH_CODE_SECONDS:
                 return None
             session, preview = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-            sessions.add(session)
-            previews.add(preview)
+            self.sessions.add(session)
+            self.previews.add(preview)
             return session, preview
 
-    def known(keys, supplied):
+    def known(self, keys, supplied):
         supplied = supplied.encode('utf-8', 'replace')  # str raises on non-ASCII
-        with keys_lock:
+        with self.lock:
             return bool(supplied) and any(secrets.compare_digest(key.encode(), supplied) for key in keys)
 
-    class Handler(BaseHTTPRequestHandler):
-        timeout = REQUEST_TIMEOUT  # a client that stalls before or during its request must not hold a thread forever
+    def is_token(self, supplied):
+        return secrets.compare_digest(supplied.encode('utf-8', 'replace'), self.token.encode('utf-8'))
 
-        def log_message(self, *_):
-            pass  # Never log user actions, paths or session tokens.
 
-        def headers_common(self, cache=False):
-            # An image's name is the hash of its bytes, so it never changes; everything else is live.
-            self.send_header('Cache-Control', 'private, max-age=86400, immutable' if cache else 'no-store')
-            self.send_header('X-Content-Type-Options', 'nosniff')
-            self.send_header('Referrer-Policy', 'no-referrer')
-            self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
+def export_bundle(editor):
+    config = editor.read()['config']
+    shared, secrets_used = redact_secrets(config)
+    return dict(shared, assets=editor.assets.export(config), redacted=secrets_used, left_out=export_left_out(config))
 
-        def json(self, value, code=200, cookie=None):
-            raw = json.dumps(value, ensure_ascii=False, allow_nan=False).encode('utf-8')
-            self.send_response(code)
-            self.headers_common()
-            self.send_header('Content-Type', 'application/json; charset=utf-8')
-            self.send_header('Content-Length', str(len(raw)))
-            if cookie:
-                self.send_header('Set-Cookie', f'deck_preview_{self.server.server_port}={cookie}; HttpOnly; SameSite=Strict; Path=/api/image/')
-            self.end_headers()
-            self.wfile.write(raw)
 
-        def allowed(self):
-            host = f'127.0.0.1:{self.server.server_port}'
-            if self.headers.get('Host') != host:
-                self.json({'error': 'Invalid local address'}, 403)
-                return False
-            origin = self.headers.get('Origin')
-            if origin and origin != 'http://' + host:
-                self.json({'error': 'Invalid origin'}, 403)
-                return False
-            return True
+def process_names(editor):
+    import psutil
+    return {'names': sorted({process.info['name'].lower() for process in psutil.process_iter(['name'])
+                             if process.info.get('name')})}
 
-        def authenticated(self):
-            return known(sessions, self.headers.get('X-Deck-Session', ''))
 
-        def may_preview(self):
-            cookie = SimpleCookie()
-            try:
-                cookie.load(self.headers.get('Cookie', ''))
-                name = f'deck_preview_{self.server.server_port}'
-                supplied = cookie[name].value if name in cookie else ''
-            except Exception:
-                supplied = ''
-            return known(previews, supplied)
+# What a page with a session can read
+API_READS = {
+    '/api/config': lambda editor: editor.read_for_editor(),
+    '/api/status': lambda editor: editor.status(),
+    '/api/icons': lambda editor: dict(icon_catalog(), preferences=editor.icon_preferences()),
+    '/api/action-packs': lambda editor: action_pack_catalog(),
+    '/api/export': export_bundle,
+    '/api/processes': process_names,
+    '/api/programs': lambda editor: editor.programs(),
+}
+CONTENT_TYPES = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml'}
+# The accounts whose sign-in ends in the browser: the name on the page, what the panel then shows, the account's own error
+ACCOUNTS = {'todo': ('Google Tasks', 'tasks', google_tasks.GoogleError),
+            'spotify': ('Spotify', 'music', spotify_api.SpotifyError)}
 
-        def do_GET(self):
-            if not self.allowed():
-                return
-            if self.path == '/t3-callback' or self.path.startswith('/t3-callback?'):
-                return self.t3_callback()
-            if self.path == '/todo-callback' or self.path.startswith('/todo-callback?'):
-                return self.todo_callback()
-            if self.path.startswith('/spotify-callback?'):
-                return self.spotify_callback()
-            if self.path.startswith('/api/image/'):
-                if not self.may_preview():
-                    return self.json({'error': 'Invalid session'}, 401)
-                try:
-                    raw = editor.assets.preview(self.path.removeprefix('/api/image/'))
-                except (ValueError, OSError):
-                    return self.json({'error': 'The image does not exist'}, 404)
-                self.send_response(200)
-                self.headers_common(cache=True)
-                self.send_header('Content-Type', 'image/png')
-                self.send_header('Content-Length', str(len(raw)))
-                self.end_headers()
-                return self.wfile.write(raw)
-            if self.path in ('/api/config', '/api/status', '/api/icons', '/api/action-packs', '/api/export', '/api/processes', '/api/programs'):
-                if not self.authenticated():
-                    return self.json({'error': 'Open the editor from Tessera.cmd'}, 401)
-                try:
-                    if self.path == '/api/export':
-                        config = editor.read()['config']
-                        shared, secrets_used = redact_secrets(config)
-                        return self.json(dict(shared, assets=editor.assets.export(config), redacted=secrets_used,
-                                              left_out=export_left_out(config)))
-                    if self.path == '/api/processes':
-                        import psutil
-                        names = set()
-                        for process in psutil.process_iter(['name']):
-                            name = process.info.get('name')
-                            if name:
-                                names.add(name.lower())
-                        return self.json({'names': sorted(names)})
-                    if self.path == '/api/programs':
-                        return self.json(editor.programs())
-                    if self.path == '/api/action-packs':
-                        return self.json(action_pack_catalog())
-                    return self.json(editor.read_for_editor() if self.path == '/api/config' else dict(icon_catalog(), preferences=editor.icon_preferences()) if self.path == '/api/icons' else editor.status())
-                except ValueError as exc:
-                    return self.json({'error': str(exc) or 'Could not read the local configuration'}, 400)
-                except (OSError, TypeError):
-                    return self.json({'error': 'Could not read the local configuration'}, 400)
-            files = {'/': 'index.html', '/core.js': 'core.js', '/app.js': 'app.js', '/dialogs.js': 'dialogs.js',
-                     '/style.css': 'style.css',
-                     '/streamdeck.css': 'streamdeck.css', '/cockpit.css': 'cockpit.css', '/logo-mark.svg': 'logo-mark.svg'}
-            if self.path not in files:
-                return self.json({'error': 'Not found'}, 404)
-            file = WEB / files[self.path]
-            raw = file.read_bytes()
-            self.send_response(200)
-            self.headers_common()
-            self.send_header('Content-Type', {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css',
-                                              '.svg': 'image/svg+xml'}[file.suffix] + '; charset=utf-8')
-            self.send_header('Content-Length', str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
 
-        def t3_callback(self):
-            """Where T3 Code sends the browser after the approval. It changes nothing: the user copies the address
-            into the editor's T3 Code page, which checks it against the sign-in it started."""
-            address = html.escape(f'http://127.0.0.1:{self.server.server_port}{self.path}'[:t3_link.MAX_REDIRECT])
-            denied = 'error=' in self.path and 'code=' not in self.path
-            body = ('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
-                    '<title>Tessera · T3 Code</title><body style="font:16px system-ui,sans-serif;max-width:40em;margin:3em auto;'
-                    'padding:0 16px;background:#101418;color:#e8eef2">'
-                    + ('<h1>T3 Code did not approve Tessera</h1><p>Go back to Tessera and start the sign-in again.</p>' if denied else
-                       '<h1>Approved</h1><p>Copy the whole address below (or from the address bar) and paste it into '
-                       'Tessera’s T3 Code page, then press <b>Finish</b>. You can close this tab afterwards.</p>')
-                    + f'<p><textarea readonly rows="4" style="width:100%;font:13px monospace;background:#1b2228;color:#e8eef2;'
-                      f'border:1px solid #3a4950;border-radius:6px;padding:8px">{address}</textarea></p></body>')
-            raw = body.encode('utf-8')
-            self.send_response(200)
-            self.headers_common()
-            self.send_header('Content-Type', 'text/html; charset=utf-8')
-            self.send_header('Content-Length', str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
+def refuse_number(_):
+    raise ValueError('Invalid number')
 
-        def todo_callback(self):
-            """Where Google sends the browser after the sign-in. The answer carries the state of the sign-in the editor
-            started (unguessable, checked by google_tasks.finish_login), so it is finished here, no copying needed."""
-            try:
-                editor.todo.finish_login(self.path.partition('?')[2])
-                title, message = 'Signed in to Google Tasks', 'Tessera can now show your tasks on the panel. You can close this tab.'
-            except (google_tasks.GoogleError, ValueError, OSError) as error:
-                title, message = 'The sign-in did not finish', f'{error}. Go back to Tessera and start it again.'
-            self.sign_in_page('Google Tasks', title, message)
 
-        def spotify_callback(self):
-            """Where Spotify sends the browser after the sign-in; checked by its state, as todo_callback."""
-            try:
-                editor.spotify.finish_login(self.path.partition('?')[2])
-                title, message = 'Signed in to Spotify', 'Tessera can now show your music on the panel. You can close this tab.'
-            except (spotify_api.SpotifyError, ValueError, OSError) as error:
-                title, message = 'The sign-in did not finish', f'{error}. Go back to Tessera and start it again.'
-            self.sign_in_page('Spotify', title, message)
+class Handler(BaseHTTPRequestHandler):
+    timeout = REQUEST_TIMEOUT  # a client that stalls before or during its request must not hold a thread forever
 
-        def sign_in_page(self, service, title, message):
-            body = ('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
-                    f'<title>Tessera · {service}</title>'
-                    '<body style="font:16px system-ui,sans-serif;max-width:40em;margin:3em auto;'
-                    f'padding:0 16px;background:#101418;color:#e8eef2"><h1>{html.escape(title)}</h1><p>{html.escape(message)}</p></body>')
-            raw = body.encode('utf-8')
-            self.send_response(200)
-            self.headers_common()
-            self.send_header('Content-Type', 'text/html; charset=utf-8')
-            self.send_header('Content-Length', str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
+    def log_message(self, *_):
+        pass  # Never log user actions, paths or session tokens.
 
-        def do_POST(self):
-            if not self.allowed():
-                return
-            session = self.path == '/api/session'
+    def reply(self, raw, content_type, code=200, cache=False, cookie=None):
+        self.send_response(code)
+        # An image's name is the hash of its bytes, so it never changes; everything else is live.
+        self.send_header('Cache-Control', 'private, max-age=86400, immutable' if cache else 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
+        self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(len(raw)))
+        if cookie:
+            self.send_header('Set-Cookie', f'{self.preview_cookie()}={cookie}; HttpOnly; SameSite=Strict; Path=/api/image/')
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def json(self, value, code=200, cookie=None):
+        raw = json.dumps(value, ensure_ascii=False, allow_nan=False).encode('utf-8')
+        self.reply(raw, 'application/json; charset=utf-8', code, cookie=cookie)
+
+    def page(self, service, content):
+        """A page of its own for the browser tab a sign-in ends in; `content` is HTML."""
+        self.reply(('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
+                    f'<title>Tessera · {service}</title><body style="font:16px system-ui,sans-serif;max-width:40em;margin:3em auto;'
+                    f'padding:0 16px;background:#101418;color:#e8eef2">{content}</body>').encode('utf-8'), 'text/html; charset=utf-8')
+
+    def allowed(self):
+        host = f'127.0.0.1:{self.server.server_port}'
+        if self.headers.get('Host') != host:
+            self.json({'error': 'Invalid local address'}, 403)
+            return False
+        origin = self.headers.get('Origin')
+        if origin and origin != 'http://' + host:
+            self.json({'error': 'Invalid origin'}, 403)
+            return False
+        return True
+
+    def authenticated(self):
+        keys = self.server.keys
+        return keys.known(keys.sessions, self.headers.get('X-Deck-Session', ''))
+
+    def preview_cookie(self):
+        return f'deck_preview_{self.server.server_port}'
+
+    def may_preview(self):
+        cookie = SimpleCookie()
+        try:
+            cookie.load(self.headers.get('Cookie', ''))
+            supplied = cookie[self.preview_cookie()].value
+        except Exception:  # none, or one that cannot be read
+            supplied = ''
+        return self.server.keys.known(self.server.keys.previews, supplied)
+
+    def do_GET(self):
+        if not self.allowed():
+            return
+        path, question, query = self.path.partition('?')
+        if path == '/t3-callback':
+            return self.t3_callback()
+        if path == '/todo-callback':
+            return self.account_callback('todo', query)
+        if path == '/spotify-callback' and question:
+            return self.account_callback('spotify', query)
+        if self.path.startswith('/api/image/'):
+            return self.image()
+        if self.path in API_READS:
+            return self.api_read()
+        files = {'/': 'index.html', '/core.js': 'core.js', '/app.js': 'app.js', '/dialogs.js': 'dialogs.js',
+                 '/style.css': 'style.css',
+                 '/streamdeck.css': 'streamdeck.css', '/cockpit.css': 'cockpit.css', '/logo-mark.svg': 'logo-mark.svg'}
+        if self.path not in files:
+            return self.json({'error': 'Not found'}, 404)
+        file = WEB / files[self.path]
+        self.reply(file.read_bytes(), CONTENT_TYPES[file.suffix] + '; charset=utf-8')
+
+    def image(self):
+        if not self.may_preview():
+            return self.json({'error': 'Invalid session'}, 401)
+        try:
+            raw = self.server.editor.assets.preview(self.path.removeprefix('/api/image/'))
+        except (ValueError, OSError):
+            return self.json({'error': 'The image does not exist'}, 404)
+        self.reply(raw, 'image/png', cache=True)
+
+    def api_read(self):
+        if not self.authenticated():
+            return self.json({'error': 'Open the editor from Tessera.cmd'}, 401)
+        try:
+            self.json(API_READS[self.path](self.server.editor))
+        except (ValueError, OSError, TypeError) as exc:
+            message = str(exc) if isinstance(exc, ValueError) else ''
+            self.json({'error': message or 'Could not read the local configuration'}, 400)
+
+    def t3_callback(self):
+        """Where T3 Code sends the browser after the approval. It changes nothing: the user copies the address
+        into the editor's T3 Code page, which checks it against the sign-in it started."""
+        address = html.escape(f'http://127.0.0.1:{self.server.server_port}{self.path}'[:t3_link.MAX_REDIRECT])
+        denied = 'error=' in self.path and 'code=' not in self.path
+        self.page('T3 Code', (
+            '<h1>T3 Code did not approve Tessera</h1><p>Go back to Tessera and start the sign-in again.</p>' if denied else
+            '<h1>Approved</h1><p>Copy the whole address below (or from the address bar) and paste it into '
+            'Tessera’s T3 Code page, then press <b>Finish</b>. You can close this tab afterwards.</p>')
+            + f'<p><textarea readonly rows="4" style="width:100%;font:13px monospace;background:#1b2228;color:#e8eef2;'
+              f'border:1px solid #3a4950;border-radius:6px;padding:8px">{address}</textarea></p>')
+
+    def account_callback(self, name, query):
+        """Where Google or Spotify sends the browser after the sign-in. The answer carries the state of the sign-in the
+        editor started (unguessable, checked by the account's finish_login), so it is finished here, no copying needed."""
+        service, shown, account_error = ACCOUNTS[name]
+        try:
+            getattr(self.server.editor, name).finish_login(query)
+            title, message = f'Signed in to {service}', f'Tessera can now show your {shown} on the panel. You can close this tab.'
+        except (account_error, ValueError, OSError) as error:
+            title, message = 'The sign-in did not finish', f'{error}. Go back to Tessera and start it again.'
+        self.page(service, f'<h1>{html.escape(title)}</h1><p>{html.escape(message)}</p>')
+
+    def open_session(self, issued, data):
+        if issued:
+            session, preview = issued
+            return self.json({'ok': True, 'session': session}, cookie=preview)
+        # the launcher asks for a code when it opens a window on this editor
+        self.json({'ok': True, 'launch': self.server.keys.launch_code()} if data.get('launch') is True else {'ok': True})
+
+    def do_POST(self):
+        if not self.allowed():
+            return
+        session, issued = self.path == '/api/session', None
+        if session:
             launch = self.headers.get('X-Deck-Launch')
+            if launch is not None:  # the page trades its one-time code for a session
+                issued = self.server.keys.redeem(launch)
+                accepted = issued is not None
+            else:
+                accepted = self.server.keys.is_token(self.headers.get('X-Deck-Token', ''))
+        else:
+            accepted = self.authenticated() and self.headers.get('X-Deck-Request') == '1'
+        if not accepted:
+            return self.json({'error': 'Invalid session'}, 403)
+        try:
+            length = int(self.headers.get('Content-Length', 0))
+            if not 0 <= length <= (MAX_IMAGE_REQUEST if self.path == '/api/image' else MAX_REQUEST):
+                return self.json({'error': 'The configuration is too large'}, 413)
+            if self.headers.get_content_type() != 'application/json':
+                return self.json({'error': 'Expected JSON'}, 415)
+            data = json.loads(self.rfile.read(length), parse_constant=refuse_number)
+            if not isinstance(data, dict):
+                raise ValueError('Invalid configuration')
             if session:
-                if launch is not None:  # the page trades its one-time code for a session
-                    keys = redeem(launch)
-                    if not keys:
-                        return self.json({'error': 'Invalid session'}, 403)
-                elif not secrets.compare_digest(self.headers.get('X-Deck-Token', '').encode('utf-8', 'replace'), token.encode('utf-8')):
-                    return self.json({'error': 'Invalid session'}, 403)
-            elif not self.authenticated() or self.headers.get('X-Deck-Request') != '1':
-                return self.json({'error': 'Invalid session'}, 403)
-            try:
-                length = int(self.headers.get('Content-Length', 0))
-                if not 0 <= length <= (12 * 1024 * 1024 if self.path == '/api/image' else 1024 * 1024):
-                    return self.json({'error': 'The configuration is too large'}, 413)
-                if self.headers.get_content_type() != 'application/json':
-                    return self.json({'error': 'Expected JSON'}, 415)
-                data = json.loads(self.rfile.read(length), parse_constant=lambda _: (_ for _ in ()).throw(ValueError('Invalid number')))
-                if not isinstance(data, dict):
-                    raise ValueError('Invalid configuration')
-                if session:
-                    if launch is not None:
-                        return self.json({'ok': True, 'session': keys[0]}, cookie=keys[1])
-                    # the launcher asks for a code when it opens a window on this editor
-                    return self.json(dict(ok=True, launch=launch_code()) if data.get('launch') is True else {'ok': True})
-                if self.path == '/api/config':
-                    return self.json(editor.save(data))
-                if self.path == '/api/icon-preferences':
-                    return self.json(editor.icon_preferences(data))
-                if self.path == '/api/image':
-                    return self.json(editor.assets.import_image(data['data']))
-                if self.path.startswith('/api/command/'):
-                    return self.json(editor.command(self.path.removeprefix('/api/command/'), data))
-                return self.json({'error': 'Not found'}, 404)
-            except Conflict as exc:
-                self.json({'error': str(exc)}, 409)
-            except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
-                self.json({'error': str(exc) if isinstance(exc, ValueError) else 'Invalid configuration'}, 400)
-            except RuntimeError as exc:  # for example the host could not start; RecursionError is caught above
-                self.json({'error': str(exc)}, 400)
-            except (OSError, subprocess.SubprocessError) as exc:
-                self.json({'error': f'The operation could not be completed: {exc}'}, 400)
+                return self.open_session(issued, data)
+            editor = self.server.editor
+            if self.path == '/api/config':
+                return self.json(editor.save(data))
+            if self.path == '/api/icon-preferences':
+                return self.json(editor.icon_preferences(data))
+            if self.path == '/api/image':
+                return self.json(editor.assets.import_image(data['data']))
+            if self.path.startswith('/api/command/'):
+                return self.json(editor.command(self.path.removeprefix('/api/command/'), data))
+            return self.json({'error': 'Not found'}, 404)
+        except Conflict as exc:
+            self.json({'error': str(exc)}, 409)
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
+            self.json({'error': str(exc) if isinstance(exc, ValueError) else 'Invalid configuration'}, 400)
+        except RuntimeError as exc:  # for example the host could not start; RecursionError is caught above
+            self.json({'error': str(exc)}, 400)
+        except (OSError, subprocess.SubprocessError) as exc:
+            self.json({'error': f'The operation could not be completed: {exc}'}, 400)
 
+
+def make_server(editor, port=0, token=None):
     server = ExclusiveServer(('127.0.0.1', port), Handler)
     server.daemon_threads = True
-    server.token = token
-    server.launch_url = lambda: f'http://127.0.0.1:{server.server_port}/#{launch_code()}'
+    server.token = token or secrets.token_urlsafe(32)
+    server.keys = Keys(server.token)
+    server.launch_url = lambda: f'http://127.0.0.1:{server.server_port}/#{server.keys.launch_code()}'
     server.editor = editor
     editor.port = server.server_port
     return server
 
 
 # This PC's own editor is never behind a proxy, whatever HTTP_PROXY or the Windows settings say.
-# The editor's Wi-Fi commands and the fields each passes on to the host.
-WIFI_COMMANDS = {'wifi': (), 'wifi-pair': ('ssid', 'password', 'name'), 'wifi-forget': ('id',), 'wifi-clear': (),
-                 'wifi-address': ('address',), 'wifi-server': ('name',), 'wifi-scan': ()}
 LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def show_running_editor(record, build, open_if_hidden=False):
     """Bring the running editor to the front. False when there is none yet; an editor of another build is stopped.
 
-    The editor's server answers a moment before its window is on screen. Opening a window of our own then (the
-    old behaviour) is how a double click made two; the caller waits and asks again instead. None says that case:
+    The editor's server answers a moment before its window is on screen, so the caller waits and asks again instead of
+    opening a window of its own, which is how a double click made two. None says that case:
     the editor answered, but its window could not be raised (yet, or ever on a Wayland desktop without focus).
     """
     import psutil
+
+    def ask(body):
+        request = urllib.request.Request(previous['url'] + 'api/session', data=body,
+                                         headers={'Content-Type': 'application/json', 'X-Deck-Token': previous['token']})
+        return LOCAL.open(request, timeout=2)
+
+    def launch_url():  # a one-time code: the record's token never goes into an address
+        with ask(b'{"launch": true}') as response:
+            return previous['url'] + '#' + json.loads(response.read())['launch']
+
     try:
         previous = json.loads(record.read_text())
         process = psutil.Process(previous['pid'])
@@ -1355,17 +1343,10 @@ def show_running_editor(record, build, open_if_hidden=False):
         local_address = address.scheme == 'http' and address.hostname == '127.0.0.1' and address.port and address.path == '/'
         if not (own_process and local_address and abs(process.create_time() - previous['created']) < .01):
             return False
-        request = urllib.request.Request(previous['url'] + 'api/session', data=b'{}',
-                                         headers={'Content-Type': 'application/json', 'X-Deck-Token': previous['token']})
-        with LOCAL.open(request, timeout=2) as response:
+        with ask(b'{}') as response:
             if response.status != 200:
                 return False
         if previous.get('build') == build:
-            def launch_url():  # a one-time code: the record's token never goes into an address
-                request = urllib.request.Request(previous['url'] + 'api/session', data=b'{"launch": true}',
-                                                 headers={'Content-Type': 'application/json', 'X-Deck-Token': previous['token']})
-                with LOCAL.open(request, timeout=2) as response:
-                    return previous['url'] + '#' + json.loads(response.read())['launch']
             if previous.get('browser'):  # the editor runs in a browser tab, which has no window of its own to raise
                 webbrowser.open(launch_url())
                 return True
@@ -1378,9 +1359,60 @@ def show_running_editor(record, build, open_if_hidden=False):
         # A launcher reopening an updated editor must not reuse a stale API server. The independent USB host stays up.
         process.terminate()
         process.wait(timeout=3)
-    except (OSError, ValueError, KeyError, TypeError, psutil.Error):
-        pass
+    except (FileNotFoundError, psutil.NoSuchProcess, urllib.error.URLError, ConnectionError, TimeoutError):
+        pass  # no editor runs, or it does not answer yet
+    except (OSError, ValueError, KeyError, TypeError, psutil.Error) as exc:
+        print(f'The running editor could not be shown: {type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
     return False
+
+
+def another_editor_is_open(lock, record, build):
+    """One editor window: a second start (a double click on the tray icon, a click while the first is still starting)
+    waits for the first one and brings its window to the front. False when this one, now holding `lock`, may open."""
+    deadline = time.monotonic() + 20
+    while not lock.acquire():
+        shown = show_running_editor(record, build)
+        if shown:
+            return True
+        if time.monotonic() > deadline:
+            if shown is None:
+                message = ('The Tessera editor is already open, but Tessera could not show its window. If you '
+                           'cannot find it, quit Tessera and start it again.')
+            else:
+                message = ('The editor could not open: the Tessera editor that is already running did not answer '
+                           'within 20 seconds. Close it and start Tessera again.')
+            print(message, file=sys.stderr, flush=True)
+            # pythonw and the tray throw stderr away, so a message box (a notification on Linux) says it too.
+            # Not the host log: on Windows the running host writes over lines other programs add to it.
+            load('dialogs').tell(message)
+            return True
+        time.sleep(.3)
+    if show_running_editor(record, build, open_if_hidden=True):  # an editor from before the lock existed
+        lock.release()
+        return True
+    return False
+
+
+def write_record(record, details):
+    from control_api import write_private
+    temporary = record.with_suffix('.tmp')
+    write_private(temporary, json.dumps(details))  # the token opens the editor's API: other accounts must not read it
+    os.replace(temporary, record)
+
+
+def serve_with_window(server, opened_in_browser):
+    """Serve until the window closes. In a browser tab, which nobody sees close, until this process is stopped."""
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    if open_window(server.launch_url):
+        while server.editor.firmware_lock.locked():  # the install runs in this process: leaving now would cut esptool off mid-write
+            time.sleep(.5)
+        server.shutdown()
+        thread.join(timeout=3)
+        return
+    opened_in_browser()
+    while thread.is_alive():
+        thread.join(timeout=.5)
 
 
 def main():
@@ -1399,32 +1431,10 @@ def main():
     controller = Controller()
     record = ROOT / 'host/editor.local.json'
     build = editor_build_id()
-    # One editor window: a second start (a double click on the tray icon, a click while the first is still
-    # starting) waits for the first one and brings its window to the front instead of opening another.
     lock = InstanceLock(ROOT / 'host/editor.local.lock')
-    if not args.profiles and not args.no_browser:
-        deadline = time.monotonic() + 20
-        while not lock.acquire():
-            shown = show_running_editor(record, build)
-            if shown:
-                return
-            if time.monotonic() > deadline:
-                if shown is None:
-                    message = ('The Tessera editor is already open, but Tessera could not show its window. If you '
-                               'cannot find it, quit Tessera and start it again.')
-                else:
-                    message = ('The editor could not open: the Tessera editor that is already running did not answer '
-                               'within 20 seconds. Close it and start Tessera again.')
-                print(message, file=sys.stderr, flush=True)
-                # pythonw and the tray throw stderr away, so a message box (a notification on Linux) says it too.
-                # Not the host log: on Windows the running host writes over lines other programs add to it.
-                load('dialogs').tell(message)
-                return
-            time.sleep(.3)
-        if show_running_editor(record, build, open_if_hidden=True):  # an editor from before the lock existed
-            lock.release()
-            return
-    if hasattr(signal, 'SIGTERM') and not IS_WINDOWS:  # "Quit" in the tray stops an editor in a browser tab: shut down normally
+    if not args.profiles and not args.no_browser and another_editor_is_open(lock, record, build):
+        return
+    if not IS_WINDOWS:  # "Quit" in the tray stops an editor in a browser tab: shut down normally
         def terminate(*_):
             raise KeyboardInterrupt
         signal.signal(signal.SIGTERM, terminate)
@@ -1432,38 +1442,24 @@ def main():
     if args.no_browser:  # nothing opens by itself: the T3 Code page shows the approval page's address instead
         editor.open_url = lambda address: None
     server = make_server(editor, args.port)
-    url = f'http://127.0.0.1:{server.server_port}/'
-    if not args.profiles:
-        import psutil
-        from control_api import write_private
-        details = {'pid': os.getpid(), 'created': psutil.Process().create_time(), 'url': url, 'token': server.token, 'build': build}
+    details = {}
 
-        def write_record():
-            temporary = record.with_suffix('.tmp')
-            write_private(temporary, json.dumps(details))  # the token opens the editor's API: other accounts must not read it
-            os.replace(temporary, record)
-        write_record()
+    def save_record(**changes):
+        if not args.profiles:
+            details.update(changes)
+            write_record(record, details)
+
+    import psutil
+    save_record(pid=os.getpid(), created=psutil.Process().create_time(), url=f'http://127.0.0.1:{server.server_port}/',
+                token=server.token, build=build)
     print('The Tessera editor is open. Keep this window open.', flush=True)
     if args.no_browser:  # no window opens: this address (with a one-time code) is the way in, for you or a test
         print(f'Open {server.launch_url()}', flush=True)
-    server_thread = None
     try:
-        if not args.no_browser:
-            server_thread = threading.Thread(target=server.serve_forever, daemon=True)
-            server_thread.start()
-            if open_window(server.launch_url):
-                while server.editor.firmware_lock.locked():  # the install runs in this process: leaving now would cut esptool off mid-write
-                    time.sleep(.5)
-                server.shutdown()
-                server_thread.join(timeout=3)
-                return
-            if not args.profiles:  # no window of our own: the next start opens another browser tab at once
-                details['browser'] = True
-                write_record()
-            while server_thread.is_alive():
-                server_thread.join(timeout=.5)
-        else:
+        if args.no_browser:
             server.serve_forever()
+        else:
+            serve_with_window(server, lambda: save_record(browser=True))  # the next start opens another browser tab at once
     except KeyboardInterrupt:
         pass
     finally:
