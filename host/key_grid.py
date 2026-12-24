@@ -275,6 +275,18 @@ def grid_of_pinned(profile: dict) -> Grid:
     return page_grid(profile.get('pinned_grid'))
 
 
+def action_targets(actions):
+    """Yield each action and the field naming a slot, including delayed steps inside timers."""
+    for action in actions:
+        kind = action.get('type')
+        if kind == 'press':
+            yield action, 'id'
+        elif kind == 'state':
+            yield action, 'button'
+        elif kind == 'timer':
+            yield from action_targets(action.get('actions', []))
+
+
 def shared_row(profile: dict) -> dict:
     """Runtime view of legacy 7x4 profiles, matching shareBottomRow in the editor.
 
@@ -303,9 +315,8 @@ def shared_row(profile: dict) -> dict:
             key['id'] = move(key['id'])
             for holder in [key, *key.get('states', [])]:
                 for field in ('actions', 'hold_actions', 'double_actions'):
-                    for action in holder.get(field, []):
-                        target = {'press': 'id', 'state': 'button'}.get(action.get('type'))
-                        if target and target in action:
+                    for action, target in action_targets(holder.get(field, [])):
+                        if target in action:
                             action[target] = move(action[target])
     return dict(profile, pinned=pins + shared, pinned_grid=stamp(PANEL_DEFAULT),
                 pages={name: [b for b in keys if b not in shared] for name, keys in pages.items()})
