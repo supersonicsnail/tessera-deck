@@ -1,17 +1,15 @@
 """Remote devices (KDE Connect): which devices a setting means, the mixer faders and the five places the panel has, what the mute
 button does, the media action and its validation. The system side is a fake with the four calls the platform packages offer."""
 import json
-from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import ROOT, default_config
 sys.path.insert(0, str(ROOT / 'tests'))
-import cockpit  # noqa: E402
-import remote_devices as remote  # noqa: E402
-import tesserad as deck  # noqa: E402
+import cockpit
+import remote_devices as remote
+import tesserad as deck
 
 PHONE = {'id': 'ce7eff39_d32c_4f52_a551_906c628a8485', 'name': 'OnePlus 12', 'type': 'phone'}
 LAPTOP = {'id': 'a1b2c3_laptop', 'name': 'A laptop with a very long name', 'type': 'laptop'}
@@ -45,9 +43,7 @@ class FakeSystem:
 class Case(unittest.TestCase):
     def use(self, **kwargs):
         system = FakeSystem(**kwargs)
-        patcher = patch.object(remote, '_system', return_value=system)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.enterContext(patch.object(remote, '_system', return_value=system))
         remote._muted.clear()
         return system
 
@@ -331,7 +327,7 @@ class NeedsStateTests(Case):
 
     def test_the_host_does_not_ask_without_a_use_and_does_with_one(self):
         from host_support import test_daemon
-        daemon = test_daemon(port='TEST', no_focus=True)
+        daemon = test_daemon()
         self.use()
         with patch.object(remote, 'state', return_value={'remote:track': 'Song'}) as asked:
             daemon.config = {'profiles': {}}
@@ -345,7 +341,7 @@ class NeedsStateTests(Case):
 class LiveTests(Case):
     def daemon(self):
         from host_support import test_daemon
-        return test_daemon(port='TEST', no_focus=True)
+        return test_daemon()
 
     def test_a_wide_key_can_show_the_music_of_a_paired_device_and_not_the_pcs(self):
         daemon = self.daemon()
@@ -362,7 +358,7 @@ class LiveTests(Case):
         self.assertEqual(daemon.live_content('remote_media'), {'label': 'Song', 'sub': 'Paused'})
 
     def test_the_live_choice_is_validated_and_needs_a_wide_key(self):
-        data = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+        data = default_config()
         button = data['profiles']['main']['pages']['main'][0]
         button.update({'span': 2, 'live': 'remote_media'})
         data['profiles']['main']['pages']['main'] = [button]
@@ -456,7 +452,7 @@ return result;
 
 class ValidationTests(unittest.TestCase):
     def config(self, **extra):
-        data = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+        data = default_config()
         data.update(extra)
         return data
 
@@ -529,7 +525,3 @@ class ValidationTests(unittest.TestCase):
                                 'Turn the volume of the first paired device that is reachable up by 5% (KDE Connect)',
                                 'Turn the volume of the first paired device that is reachable down by 10% (KDE Connect)',
                                 'Skip to the next track on a paired device (KDE Connect)'])
-
-
-if __name__ == '__main__':
-    unittest.main()

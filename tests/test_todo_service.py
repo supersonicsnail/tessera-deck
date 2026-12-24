@@ -3,17 +3,14 @@ the panel in pieces, and the panel's ticks reaching Google in order, acknowledge
 from __future__ import annotations
 
 import json
-from pathlib import Path
-import sys
-import tempfile
 import unittest
 import urllib.parse
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'host'))
-import cockpit  # noqa: E402
-import google_tasks  # noqa: E402
-import todo_service  # noqa: E402
+from repo import temp_folder
+import cockpit
+import google_tasks
+import todo_service
 
 CLIENT = '1234-abc.apps.googleusercontent.com'
 
@@ -83,13 +80,9 @@ def unsealed(value):
 
 class ServiceTest(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.folder = Path(folder.name)
+        self.folder = temp_folder(self)
         for name, fake in (('protect', sealed), ('unprotect', unsealed)):
-            patcher = patch.object(todo_service.secrets_store, name, side_effect=fake)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+            self.enterContext(patch.object(todo_service.secrets_store, name, side_effect=fake))
         self.google = FakeGoogle()
         self.now = 1000.0
         self.service = todo_service.TodoService(self.folder, log=lambda text: None, fetch=self.google, clock=lambda: self.now)
@@ -303,7 +296,3 @@ class RailTest(unittest.TestCase):
         self.assertEqual([item['k'] for item in cockpit.rail_items(choice, {})], ['keys', 'todo', 'status'])
         self.assertEqual([item['k'] for item in cockpit.rail_items(choice, {}, todo=False)], ['keys', 'status'])
         self.assertNotIn('todo', [item['k'] for item in cockpit.rail_items({}, {})])  # not on a rail nobody chose
-
-
-if __name__ == '__main__':
-    unittest.main()

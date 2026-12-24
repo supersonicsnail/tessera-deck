@@ -20,7 +20,7 @@ Plugins and AI tools         --control API------> host
 
 ```text
 esp/             The panel firmware, an ESP-IDF project
-  main/            USB console, button model, LVGL UI, fonts, image decoder
+  main/            USB console, button model, LVGL UI, fonts, image decoder, Wi-Fi link
   components/      tessera_ws10: support for the Waveshare ESP32-P4-WIFI6-DB and its 10.1" screen (display, touch, backlight)
 host/            The host, for Windows and Linux
   tesserad.py          USB daemon: owns the panel, the job queue and the actions
@@ -43,8 +43,9 @@ host/            The host, for Windows and Linux
   action_runner.py     Bounded, killable command execution
   cockpit.py           Payloads for the T3 Code, To-do, Discord, mixer and status screens and the rail
   widgets.py           Content of the wide-key widgets
-  permission.py        Claude Code permission questions on the panel
-  agent_activity.py    What the AI tools are doing
+  t3_link.py, t3_service.py, t3_render/                The T3 Code screen
+  todo_service.py, spotify_service.py, discord_rpc.py  The to-do, Spotify and Discord screens
+  panel_link.py, noise_link.py, daemon_wifi.py         The encrypted link to the panel over Wi-Fi (WIFI.md)
   adapters.py          AI tool adapters
   claude_setup.py      Installs the Claude Code hooks
   plugins.py           Plugin manifests and lifecycle
@@ -59,7 +60,8 @@ host/            The host, for Windows and Linux
   editor/              Editor front end (index.html, core.js, app.js, dialogs.js, CSS)
 plugins/         Plugins (example-uptime is the working reference, see PLUGINS.md)
 docs/            User guides, features, protocol, plugin guide, release process, roadmap, images
-tests/           Host tests, native LVGL tests, editor smoke test, hardware smoke test
+docker/          The T3 bridge for a home server (WIFI.md)
+tests/           Host tests, native LVGL tests, virtual panel, editor smoke test, hardware smoke test
 tools/           Packaging, screen rendering, icon and sensor tooling
 vendor/          Lucide icon pack (ISC)
 ```
@@ -96,7 +98,9 @@ test imports every shared module with the other package blocked. [PLATFORM_AUDIT
 Tests that exercise one system's behaviour carry `@windows_only` / `@linux_only` from `tests/platform_marks.py`; the rest
 run everywhere.
 
-The tests use fake serial ports, fake HTTP and a fake esptool. None of them needs the panel.
+The tests use fake serial ports, fake HTTP and a fake esptool. None of them needs the panel. What several test files
+need is in `tests/repo.py` (paths, profiles, temporary folders), `tests/host_support.py` (a daemon and an editor to test)
+and `tests/fakes.py` (clock, web replies, serial ports).
 
 ## Editor smoke test
 
@@ -201,10 +205,12 @@ GitHub Actions runs these on every pull request and every push to main:
 | `ci.yml`, host-lock | The tests in a clean venv installed from `host/requirements.lock`, on Windows with Python 3.11 and 3.14 |
 | `ci.yml`, host-lock-linux | A clean venv installed from `host/requirements.lock` on Linux (Python 3.12), then an import of every package the first start checks for, under Xvfb |
 | `ci.yml`, firmware-analysis | `cppcheck` on the firmware sources |
-| `ci.yml`, firmware | Firmware build in the ESP-IDF 6.1.1 container, packaging, native LVGL tests at 1280 x 800 (as drawn, and turned 90° and 270° as on the panel), and the image cache benchmark with `--check` on 7 x 4, 6 x 3 and 8 x 4 keys |
+| `ci.yml`, firmware | Firmware build in the ESP-IDF 6.1.1 container, its checks (`tools/fw_check.py`), packaging, native LVGL tests at 1280 x 800 (as drawn, and turned 90° and 270° as on the panel), and the image cache benchmark with `--check` on 7 x 4, 6 x 3 and 8 x 4 keys |
+| `ci.yml`, virtual-panel | The whole firmware on Linux under AddressSanitizer and UndefinedBehaviorSanitizer: the virtual panel, Wi-Fi link and T3 bridge tests ([TESTING.md](TESTING.md)) |
+| `t3-bridge.yml` | The T3 bridge image for amd64 and arm64, when the bridge or the host files in it change; main publishes it |
 | `editor-smoke.yml` | The editor smoke test, when `host/**` or the smoke test changes |
 | `audit.yml` | `pip-audit` on the versions in `host/requirements.lock`, once on Windows and once on Linux, because each skips the packages marked for the other system. It runs when `host/requirements*` changes and every Monday |
 
-A pull request runs the steps of the two firmware jobs only when it changes `esp/`, `tests/native/`, `tests/cache_bench.py`, `tools/package_firmware.py`, `vendor/`, `VERSION` or a workflow. A pull request for the host or the docs skips them. The jobs still report, and the host jobs always run in full. Pushes to main and releases build everything.
+A pull request runs the steps of the three firmware jobs (firmware-analysis, firmware and virtual-panel) only when it changes something they build or test: `esp/`, `vendor/`, `VERSION`, a workflow, the T3 bridge, the host's side of the link, or the native and virtual panel tests. The `changes` job at the top of `ci.yml` has the list. A pull request for the host or the docs skips them. The jobs still report, and the host jobs always run in full. Pushes to main and releases build everything.
 
 [VERIFICATION.md](../VERIFICATION.md) says what the checks cover and what nobody has tried on the panel. [RELEASING.md](RELEASING.md) describes the release process. For design background, see [SMARTDECK_COMPARISON.md](SMARTDECK_COMPARISON.md) and [ELGATO_RESEARCH.md](ELGATO_RESEARCH.md).

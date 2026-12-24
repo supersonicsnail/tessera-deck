@@ -3,15 +3,13 @@ address it publishes in shared memory (or the port it listens on), and the EXTER
 KDE Connect is tested in test_kdeconnect.py. No KDE Connect is needed: processes, memory and sockets are fakes."""
 from platform_marks import windows_only_module
 windows_only_module(__name__)
-from pathlib import Path
 import socket
-import sys
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'host'))
-from dbus_client import Bus, NotRunning  # noqa: E402
-from platform_windows import dbus, remote  # noqa: E402
+import repo  # noqa: F401
+from dbus_client import Bus, NotRunning
+from platform_windows import dbus, remote
 
 STORE = 'C:\\Program Files\\WindowsApps\\KDEe.V.KDEConnect_26.802.6845.0_x64__7vt06qxq7ptv8'
 ADDRESS = 'tcp:host=localhost,port=54782,family=ipv4,guid=851ef421972c8afc381d114c6aff1a9e'
@@ -122,7 +120,3 @@ class ConnectTests(unittest.TestCase):
         self.addCleanup(remote.reset)
         with patch.object(dbus, 'daemon_roots', return_value=[]):
             self.assertEqual(remote.list_devices(), [])
-
-
-if __name__ == '__main__':
-    unittest.main()

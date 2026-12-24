@@ -5,17 +5,13 @@ starts its own panel with fresh flash, so they do not depend on each other. See 
 """
 import json
 import os
-from pathlib import Path
 import random
 import subprocess
 import sys
 import time
 import unittest
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
-sys.path.insert(0, str(HERE))
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import ROOT
 
 if sys.platform == 'linux':
     import virtual_panel as vp
@@ -78,7 +74,7 @@ class Link:
 
     def heartbeat(self):
         """What the host sends every second: without it the panel refuses key presses (red flash, nothing sent)."""
-        self.send('{"cmd":"get_info","heartbeat":true}')
+        self.send(vp.HEARTBEAT)
         self.json('info')
 
     def layout(self, buttons, grid=(7, 4), page=None, step=0, of=None):
@@ -86,12 +82,14 @@ class Link:
         body = {'none': True} if buttons is None else dict({'grid': list(grid), 'buttons': buttons}, **({'page': page} if page else {}))
         if of:
             body['of'] = of
-        payload = json.dumps(body, separators=(',', ':'))
-        self.send(f'AD_CFG_BEGIN {step:+d}' if step else 'AD_CFG_BEGIN')
-        for i in range(0, len(payload), 380):
-            self.send('AD_CFG_DATA ' + payload[i:i + 380])
-        self.send('AD_CFG_END')
+        for line in vp.layout_lines(body, step):
+            self.send(line)
         return self.wait('AD_CFG_END', 5, 'layout answer')
+
+
+# The keys only: the rail's scaled icons can differ by one colour step between a partial and a whole redraw, with or
+# without pages ahead.
+KEYS_AREA = (132, 76, 1252, 782)
 
 
 class PanelCase(unittest.TestCase):
@@ -119,6 +117,34 @@ class PanelCase(unittest.TestCase):
         if result is not None:
             self._failures_before = len(result.failures) + len(result.errors)
         return super().run(result)
+
+    def reboot(self):
+        self.panel.restart()
+        self.panel.wait_booted()
+
+    def shown(self):
+        """What the panel says it shows: its screen, view and texts."""
+        return json.loads(self.panel.ui_text()['text'])
+
+    def wait_view(self, name):
+        self.panel.wait_for(lambda _: self.shown()['view'] == name, 3, f'{name} view')
+
+    def pixels(self, area):
+        return self.panel.screenshot().crop(area).tobytes()
+
+    def picture_copies(self):
+        """How often a screen was shown from its ready picture instead of drawn."""
+        return self.panel.state()['counters'].get('dma2d_picture_copies', 0)
+
+    def assertAnswer(self, line, answer):
+        """The panel answers a line with the line's own command and `answer`."""
+        command = line.split(' ')[0]
+        self.assertEqual(self.link.request(line, command + ' '), f'{command} {answer}')
+
+    def assertNothing(self, kind, seconds):
+        """No message of this kind comes for that long."""
+        with self.assertRaises(TimeoutError):
+            self.link.json(kind, seconds=seconds)
 
     def assertAlive(self, boots=1):
         """The panel answers and has not restarted: one boot, and no crash in stderr."""
@@ -190,7 +216,7 @@ class BringUp(PanelCase):
     def test_hardware_smoke_script_passes(self):
         """tests/hardware_smoke.py, written for the board, unchanged."""
         self.link.close()
-        run = subprocess.run([sys.executable, str(HERE / 'virtual_panel.py'), 'host-script', str(HERE / 'hardware_smoke.py'),
+        run = subprocess.run([sys.executable, str(ROOT / 'tests/virtual_panel.py'), 'host-script', str(ROOT / 'tests/hardware_smoke.py'),
                               '--port', self.panel.port, '--soak-seconds', '2'],
                              cwd=ROOT, capture_output=True, text=True, timeout=120)
         self.link = Link(self.panel)
@@ -207,8 +233,7 @@ class Touch(PanelCase):
     def test_without_a_host_a_tap_sends_nothing(self):
         self.panel.advance(4000)  # longer than the panel waits for a heartbeat (HostTimeoutMs)
         self.panel.tap_text('Build')
-        with self.assertRaises(TimeoutError):
-            self.link.json('deck_event', seconds=0.5)
+        self.assertNothing('deck_event', seconds=0.5)
 
     def test_tap_sends_a_deck_event(self):
         self.panel.stats(reset=True)
@@ -260,14 +285,13 @@ class Touch(PanelCase):
             self.assertEqual(self.link.json('deck_event')['label'], label)
 
     def test_a_touch_on_the_dimmed_panel_wakes_it_without_a_press(self):
-        self.assertEqual(self.link.request('AD_DISPLAY_DIM 5', 'AD_DISPLAY_DIM '), 'AD_DISPLAY_DIM OK 5')
+        self.assertAnswer('AD_DISPLAY_DIM 5', 'OK 5')
         dimmed = self.panel.state()['backlight']
         self.panel.tap_text('Build')
         self.link.json('wake')
         lit = self.panel.wait_for(lambda s: s['backlight'] > dimmed, 3, 'the backlight to come back')
         self.assertGreater(lit['backlight'], dimmed)
-        with self.assertRaises(TimeoutError):  # the waking touch is not a key press
-            self.link.json('deck_event', seconds=0.5)
+        self.assertNothing('deck_event', seconds=0.5)  # the waking touch is not a key press
 
     def test_touches_outside_the_glass_are_ignored(self):
         self.panel.touch((-50, -50), raw=True)
@@ -288,15 +312,14 @@ class Swipes(PanelCase):
 
     def context(self, **place):
         body = dict({'profile': 'main', 'page': 'two', 'canBack': False}, **place)
-        self.assertEqual(self.link.request('AD_CONTEXT ' + json.dumps(body), 'AD_CONTEXT '), 'AD_CONTEXT OK')
+        self.assertAnswer('AD_CONTEXT ' + json.dumps(body), 'OK')
         self.panel.sleep(100)
 
     def nav(self, seconds=2):
         return self.link.json('nav', seconds=seconds)
 
     def no_nav(self):
-        with self.assertRaises(TimeoutError):
-            self.link.json('nav', seconds=0.5)
+        self.assertNothing('nav', seconds=0.5)
 
     def test_one_finger_moves_along_the_pages_and_presses_nothing(self):
         self.context(pageNo=2, pages=3, profileNo=1, profiles=2)
@@ -305,8 +328,7 @@ class Swipes(PanelCase):
         self.link.heartbeat()
         self.panel.swipe(500, 400, 900, 400)
         self.assertEqual(self.nav(), {'type': 'nav', 'do': 'page', 'step': -1})
-        with self.assertRaises(TimeoutError):
-            self.link.json('deck_event', seconds=0.3)
+        self.assertNothing('deck_event', seconds=0.3)
 
     def test_the_last_page_asks_for_nothing_further(self):
         self.context(pageNo=3, pages=3)
@@ -331,8 +353,7 @@ class Swipes(PanelCase):
         self.panel.sleep(150)
         self.panel.touch()
         self.no_nav()
-        with self.assertRaises(TimeoutError):
-            self.link.json('deck_event', seconds=0.3)
+        self.assertNothing('deck_event', seconds=0.3)
 
     def test_the_new_profile_shows_its_name_for_a_second(self):
         self.context(pageNo=1, pages=1, profileNo=1, profiles=2)
@@ -354,7 +375,7 @@ class Swipes(PanelCase):
 
     def test_a_locked_panel_asks_for_nothing(self):
         self.context(pageNo=1, pages=3)
-        self.assertEqual(self.link.request('AD_PANEL_LOCK 1', 'AD_PANEL_LOCK '), 'AD_PANEL_LOCK OK 1')
+        self.assertAnswer('AD_PANEL_LOCK 1', 'OK 1')
         self.panel.swipe(900, 400, 500, 400)
         self.no_nav()
 
@@ -380,7 +401,7 @@ class PagesAhead(PanelCase):
     def show(self, page, buttons, page_no):
         self.assertTrue(self.link.layout(buttons, page=page).startswith('AD_CFG_END OK'))
         body = {'profile': 'main', 'page': page, 'canBack': False, 'pageNo': page_no, 'pages': 3, 'profileNo': 1, 'profiles': 1}
-        self.assertEqual(self.link.request('AD_CONTEXT ' + json.dumps(body), 'AD_CONTEXT '), 'AD_CONTEXT OK')
+        self.assertAnswer('AD_CONTEXT ' + json.dumps(body), 'OK')
 
     def labels(self):
         return {item.get('text') for item in self.panel.ui_tree()}
@@ -396,13 +417,11 @@ class PagesAhead(PanelCase):
         self.show('two', keys('Build', 'Run', 'Test'), page_no=2)
         self.panel.sleep(200)  # within the 2 s a late push of the page left is dropped
         self.assertIn('Gamma', self.labels())
-        on_keys = (132, 76, 1252, 782)  # the keys only: the rail's scaled icons can differ by one colour step between a
-        landed = self.panel.screenshot().crop(on_keys).tobytes()  # partial and a whole redraw, with or without pages ahead
+        landed = self.pixels(KEYS_AREA)
         self.panel.ctl('draw_path', turned=True)  # the whole screen drawn again
         self.panel.sleep(300)
-        self.assertEqual(landed, self.panel.screenshot().crop(on_keys).tobytes(), 'the page that slid in differs from the page drawn whole')
-        with self.assertRaises(TimeoutError):
-            self.link.json('deck_event', seconds=0.3)
+        self.assertEqual(landed, self.pixels(KEYS_AREA), 'the page that slid in differs from the page drawn whole')
+        self.assertNothing('deck_event', seconds=0.3)
         # Pages ahead sent for the page left, crossing the swipe on the link, are dropped: back still goes to 'two'.
         self.assertEqual(self.link.layout(keys('Wrong'), page='one', step=-1, of='two'), 'AD_CFG_END OK 0')
         # The host's own push of the new page changes nothing; a key on it reports its own label.
@@ -428,21 +447,20 @@ class PagesAhead(PanelCase):
             self.panel.swipe(980, 690, 350, 690)
             self.panel.sleep(400)
             self.assertIn('Key 0', self.labels())
-            before = self.panel.screenshot().crop(bottom).tobytes()
+            before = self.pixels(bottom)
             self.panel.touch((910, 400))
             self.panel.sleep(50)  # sample the initial press before measuring the drag distance
             for x in range(890, 599, -20):
                 self.panel.sleep(16)
                 self.panel.touch((x, 400))
             self.panel.sleep(180)
-            self.assertEqual(before, self.panel.screenshot().crop(bottom).tobytes())
+            self.assertEqual(before, self.pixels(bottom))
             self.panel.touch()
             self.panel.sleep(500)
         self.assertIn('Gamma', self.labels())
 
     def test_a_swipe_frame_put_together_from_the_pictures_is_the_one_lvgl_draws(self):
-        on_keys = (132, 76, 1252, 782)
-        copies = self.panel.state()['counters'].get('dma2d_picture_copies', 0)
+        copies = self.picture_copies()
         with self.panel.frame_steps():
             self.panel.touch((900, 400))
             self.panel.sleep(50)  # sample the initial press before measuring the drag distance
@@ -450,14 +468,14 @@ class PagesAhead(PanelCase):
                 self.panel.sleep(16)
                 self.panel.touch((x, 400))
             self.panel.sleep(300)
-            glided = self.panel.screenshot().crop(on_keys).tobytes()
-            self.assertGreater(self.panel.state()['counters'].get('dma2d_picture_copies', 0), copies, 'the swipe was not put together from the pictures')
+            glided = self.pixels(KEYS_AREA)
+            self.assertGreater(self.picture_copies(), copies, 'the swipe was not put together from the pictures')
             self.panel.ctl('glide', on=False)
             self.panel.touch((620, 400))  # moved: drawn again, by LVGL this time
             self.panel.sleep(100)
             self.panel.touch((600, 400))
             self.panel.sleep(300)
-            drawn = self.panel.screenshot().crop(on_keys).tobytes()
+            drawn = self.pixels(KEYS_AREA)
             self.panel.ctl('glide', on=True)
             self.panel.touch()
             self.panel.sleep(500)
@@ -465,21 +483,20 @@ class PagesAhead(PanelCase):
         self.assertAlive()
 
     def test_the_keys_coming_back_from_a_picture_are_the_ones_lvgl_draws(self):
-        on_keys = (132, 76, 1252, 782)
         self.panel.sleep(400)  # the shown page's picture is taken once it has been quiet for a moment
-        copies = self.panel.state()['counters'].get('dma2d_picture_copies', 0)
+        copies = self.picture_copies()
         self.link.send('AD_VIEW mixer')
         self.panel.sleep(300)
         self.link.send('AD_VIEW keys')
         self.panel.sleep(300)
-        shown = self.panel.screenshot().crop(on_keys).tobytes()
-        self.assertGreater(self.panel.state()['counters'].get('dma2d_picture_copies', 0), copies, 'the keys were not shown from their picture')
+        shown = self.pixels(KEYS_AREA)
+        self.assertGreater(self.picture_copies(), copies, 'the keys were not shown from their picture')
         self.panel.ctl('glide', on=False)
         self.link.send('AD_VIEW mixer')
         self.panel.sleep(300)
         self.link.send('AD_VIEW keys')
         self.panel.sleep(300)
-        drawn = self.panel.screenshot().crop(on_keys).tobytes()
+        drawn = self.pixels(KEYS_AREA)
         self.panel.ctl('glide', on=True)
         self.assertEqual(shown, drawn, 'the keys shown from their picture differ from the ones LVGL draws')
         self.assertAlive()
@@ -492,11 +509,9 @@ class PagesAhead(PanelCase):
         self.panel.sleep(400)  # a pause: no flick
         self.panel.touch()
         self.panel.sleep(500)
-        with self.assertRaises(TimeoutError):
-            self.link.json('nav', seconds=0.3)
+        self.assertNothing('nav', seconds=0.3)
         self.assertTrue({'Build', 'Run', 'Two'} <= self.labels())
-        with self.assertRaises(TimeoutError):
-            self.link.json('deck_event', seconds=0.3)
+        self.assertNothing('deck_event', seconds=0.3)
         self.assertAlive()
 
     def test_with_nothing_ahead_the_swipe_waits_for_the_host_as_before(self):
@@ -547,7 +562,7 @@ class Display(PanelCase):
         full = self.panel.wait_for(lambda s: s['backlight'] == 255, 3, '100% gamma fade')['backlight']
         self.assertGreater(full, half)
         # AD_DISPLAY_DIM 0 is immediate (safe for panel-test instant dark).
-        self.assertEqual(self.link.request('AD_DISPLAY_DIM 0', 'AD_DISPLAY_DIM '), 'AD_DISPLAY_DIM OK 0')
+        self.assertAnswer('AD_DISPLAY_DIM 0', 'OK 0')
         self.assertEqual(self.panel.state()['backlight'], 0)
 
     def test_brightness_survives_a_restart(self):
@@ -555,16 +570,15 @@ class Display(PanelCase):
         # Gamma 2.2(40%) == 34.
         level = self.panel.wait_for(lambda s: s['backlight'] == 34, 3, '40% gamma fade')['backlight']
         self.panel.sleep(3000)  # the firmware saves it a moment later, not on every step
-        self.panel.restart()
-        self.panel.wait_booted()
+        self.reboot()
         self.assertEqual(self.panel.state()['backlight'], level)
 
     def test_runtime_rotation_and_persistence(self):
         info = self.link.info()
         self.assertIn(info.get('rotation'), (90, 270))
         target = 270 if info['rotation'] == 90 else 90
-        self.assertEqual(self.link.request('AD_ROTATION 180', 'AD_ROTATION '), 'AD_ROTATION INVALID')
-        self.assertEqual(self.link.request(f'AD_ROTATION {target}', 'AD_ROTATION '), f'AD_ROTATION OK {target}')
+        self.assertAnswer('AD_ROTATION 180', 'INVALID')
+        self.assertAnswer(f'AD_ROTATION {target}', f'OK {target}')
         self.assertEqual(self.link.info()['rotation'], target)
         self.assertEqual(self.panel.state()['display']['rotation'], target)
         self.panel.sleep(200)
@@ -577,37 +591,36 @@ class Display(PanelCase):
         event = self.link.json('deck_event')
         self.assertEqual(event['id'], 1)
         # Persists across restart.
-        self.panel.restart()
-        self.panel.wait_booted()
+        self.reboot()
         self.assertEqual(self.link.info()['rotation'], target)
         # Restore original rotation.
         orig = 90 if target == 270 else 270
-        self.assertEqual(self.link.request(f'AD_ROTATION {orig}', 'AD_ROTATION '), f'AD_ROTATION OK {orig}')
+        self.assertAnswer(f'AD_ROTATION {orig}', f'OK {orig}')
 
     def test_subscreen_back_swipe_and_mixer_fader_safety(self):
         self.link.heartbeat()
         # Status -> swipe right -> Keys.
         self.link.request('AD_VIEW status', 'AD_VIEW ')
-        self.panel.wait_for(lambda _: json.loads(self.panel.ui_text()['text'])['view'] == 'status', 3, 'status view')
+        self.wait_view('status')
         self.panel.swipe(300, 400, 750, 400)
-        self.panel.wait_for(lambda _: json.loads(self.panel.ui_text()['text'])['view'] == 'keys', 3, 'back from status')
+        self.wait_view('keys')
         # T3 list -> swipe right -> Keys.
         self.link.request('AD_VIEW t3', 'AD_VIEW ')
-        self.panel.wait_for(lambda _: json.loads(self.panel.ui_text()['text'])['view'] == 't3', 3, 't3 view')
+        self.wait_view('t3')
         self.panel.swipe(300, 400, 750, 400)
-        self.panel.wait_for(lambda _: json.loads(self.panel.ui_text()['text'])['view'] == 'keys', 3, 'back from t3')
+        self.wait_view('keys')
         # Mixer: dragging across a fader column MUST NOT trigger back-swipe; swiping in margin DOES.
         self.link.request('AD_MIXER {"faders":[{"id":"speaker","name":"Speaker","level":50,"color":"#58E09B"},'
                           '{"id":"discord","name":"Discord with a long name","level":40,"color":"#7C8CF8"}]}', 'AD_MIXER ')
         self.link.request('AD_VIEW mixer', 'AD_VIEW ')
-        self.panel.wait_for(lambda _: json.loads(self.panel.ui_text()['text'])['view'] == 'mixer', 3, 'mixer view')
+        self.wait_view('mixer')
         # Two faders sit centered around x=692 (each 200px wide, gap 16px: ~484..684 and 700..900). Drag across left fader:
         self.panel.swipe(580, 350, 820, 350)
         self.panel.sleep(300)
-        self.assertEqual(json.loads(self.panel.ui_text()['text'])['view'], 'mixer')
+        self.assertEqual(self.shown()['view'], 'mixer')
         # Swipe right starting in the left margin (x=150 -> x=420) returns to Keys:
         self.panel.swipe(150, 400, 420, 400)
-        self.panel.wait_for(lambda _: json.loads(self.panel.ui_text()['text'])['view'] == 'keys', 3, 'back from mixer')
+        self.wait_view('keys')
 
     def test_dragging_brightness_does_not_wear_out_flash(self):
         for level in range(5, 101, 5):
@@ -619,14 +632,14 @@ class Display(PanelCase):
     def test_screens_switch_and_the_panel_survives(self):
         self.link.send('AD_SCREEN ambient')
         self.panel.sleep(400)
-        self.assertEqual(json.loads(self.panel.ui_text()['text'])['screen'], 'ambient')
+        self.assertEqual(self.shown()['screen'], 'ambient')
         self.link.send('AD_SCREEN deck')
         self.panel.sleep(400)
-        self.assertEqual(json.loads(self.panel.ui_text()['text'])['screen'], 'deck')
+        self.assertEqual(self.shown()['screen'], 'deck')
         for command in ['AD_VIEW t3', 'AD_VIEW agents', 'AD_VIEW keys', f'AD_TIME {time.strftime("%Y-%m-%dT%H:%M:%S")} 0']:
             self.link.send(command)
             self.panel.sleep(300)
-        self.assertEqual(self.link.request('AD_NOTIFY info 3 Build finished', 'AD_NOTIFY '), 'AD_NOTIFY OK')
+        self.assertAnswer('AD_NOTIFY info 3 Build finished', 'OK')
         self.link.request('AD_NOTIFY alert 3 ' + 'x' * 300, 'AD_NOTIFY ')  # too long: OK (cut) or INVALID, never a crash
         self.assertAlive()
 
@@ -648,27 +661,25 @@ class Persistence(PanelCase):
         import struct
         import zlib
         for grid, size in [('6x3', 160), ('8x4', 104), ('7x4', 112)]:
-            self.assertEqual(self.link.request('AD_GRID ' + grid, 'AD_GRID '), 'AD_GRID OK ' + grid)
+            self.assertAnswer('AD_GRID ' + grid, 'OK ' + grid)
             info = self.link.info()
             self.assertEqual((info['imgSize'], info['imgBpp'], info['imgCache']), (size, 3, 16 << 20))
         name = 'im:0123456789ab'
         lookup = 'AD_IMG_HAS ' + name
-        self.assertEqual(self.link.request(lookup, 'AD_IMG_HAS '), 'AD_IMG_HAS MISS')
+        self.assertAnswer(lookup, 'MISS')
         runs = b''.join(bytes((min(255, 112*112-i), 0, 0, 255, 128)) for i in range(0, 112*112, 255))
         blob = b'ADI1' + bytes((112, 112, 1)) + struct.pack('<HI', 100, len(runs)) + runs
         self.link.send(f'AD_IMG_BEGIN {name} {len(blob)} {zlib.crc32(blob)}')
         self.link.send('AD_IMG_DATA 0 ' + blob.hex())
-        self.assertEqual(self.link.request('AD_IMG_END', 'AD_IMG_END '), 'AD_IMG_END OK ' + name)
+        self.assertAnswer('AD_IMG_END', 'OK ' + name)
         self.push_and_wait_saved([dict(self.BUTTONS[0], icon=name)])
-        self.panel.restart()
-        self.panel.wait_booted()
+        self.reboot()
         (self.panel.dir / 'images' / name).unlink()
-        self.assertEqual(self.link.request(lookup, 'AD_IMG_HAS '), 'AD_IMG_HAS OK')
+        self.assertAnswer(lookup, 'OK')
 
     def test_a_layout_survives_a_restart(self):
         self.push_and_wait_saved(self.BUTTONS)
-        self.panel.restart()
-        self.panel.wait_booted()
+        self.reboot()
         self.panel.wait_for(lambda s: True, 1)
         self.assertIsNotNone(self.panel.find('Alpha'), self.panel.texts())
 
@@ -727,8 +738,7 @@ class Restarts(PanelCase):
         self.assertIn('crash', notice)
 
     def test_the_rom_boot_chatter_does_not_confuse_the_host(self):
-        self.panel.restart()
-        self.panel.wait_booted()
+        self.reboot()
         self.assertEqual(self.link.info()['reset'], 'sw')
 
 
@@ -854,16 +864,15 @@ class QuickSettings(PanelCase):
         self.link.heartbeat()
         with self.panel.frame_steps():
             self.panel.sleep(500)
-            area = (132, 76, 1252, 782)
-            keys_before = self.panel.screenshot().crop(area).tobytes()
+            keys_before = self.pixels(KEYS_AREA)
         self.open_drawer()
         with self.panel.frame_steps():
             self.panel.sleep(450)
-            copies = self.panel.state()['counters'].get('dma2d_picture_copies', 0)
+            copies = self.picture_copies()
             self.panel.tap_text('Close')
             self.panel.sleep(300)
-        self.assertGreater(self.panel.state()['counters'].get('dma2d_picture_copies', 0), copies)
-        self.assertEqual(keys_before, self.panel.screenshot().crop(area).tobytes())
+        self.assertGreater(self.picture_copies(), copies)
+        self.assertEqual(keys_before, self.pixels(KEYS_AREA))
         self.open_drawer()
         self.link.layout(keys('Changed'))
         with self.panel.frame_steps():
@@ -871,7 +880,7 @@ class QuickSettings(PanelCase):
             self.panel.tap_text('Close')
             self.panel.sleep(300)
         self.assertIn('Changed', self.panel.texts())
-        self.assertNotEqual(keys_before, self.panel.screenshot().crop(area).tobytes())
+        self.assertNotEqual(keys_before, self.pixels(KEYS_AREA))
 
     def test_controls_and_quiet_history(self):
         self.assertEqual(self.link.info()['quick'], 1)
@@ -916,10 +925,9 @@ class QuickSettings(PanelCase):
     def test_remembers_view_after_power_cycle(self):
         self.link.send('AD_VIEW mixer')
         self.panel.sleep(2300)
-        self.panel.restart()
-        self.panel.wait_booted(20)
+        self.reboot()
         self.panel.sleep(400)
-        self.assertEqual(json.loads(self.panel.ui_text()['text'])['view'], 'mixer')
+        self.assertEqual(self.shown()['view'], 'mixer')
 
 
 @needs_panel
@@ -929,10 +937,7 @@ class T3Screen(PanelCase):
     def setUp(self):
         super().setUp()
         self.link.heartbeat()
-        self.assertEqual(self.link.request('AD_T3 ' + T3_LANES, 'AD_T3 '), 'AD_T3 OK')
-
-    def view(self):
-        return json.loads(self.panel.ui_text()['text'])
+        self.assertAnswer('AD_T3 ' + T3_LANES, 'OK')
 
     def open_question(self):
         self.link.send('AD_VIEW t3')
@@ -940,18 +945,18 @@ class T3Screen(PanelCase):
         self.panel.tap_text('Pick the scroll approach')
         opened = self.link.json('t3')
         self.assertEqual(opened, {'type': 't3', 'do': 'open', 'id': '0000000a', 'w': 626})
-        self.assertEqual(self.link.request('AD_T3_DETAIL ' + T3_QUESTION, 'AD_T3_DETAIL '), 'AD_T3_DETAIL OK')
+        self.assertAnswer('AD_T3_DETAIL ' + T3_QUESTION, 'OK')
         for line in t3_text_lines('0000000a', T3_LONG):
-            self.assertEqual(self.link.request(line, 'AD_T3_TEXT '), 'AD_T3_TEXT OK')
+            self.assertAnswer(line, 'OK')
         self.panel.sleep(300)
 
     def test_a_waiting_thread_lights_the_rail_dot_but_never_takes_the_screen(self):
         self.panel.sleep(300)
-        self.assertEqual(self.view()['view'], 'keys')
+        self.assertEqual(self.shown()['view'], 'keys')
 
     def test_open_answer_two_questions_and_close(self):
         self.open_question()
-        self.assertEqual(self.view()['t3'], '0000000a')
+        self.assertEqual(self.shown()['t3'], '0000000a')
         self.link.heartbeat()
         self.panel.tap_text('Label')  # question 1 of 2: one pick moves on
         self.panel.sleep(150)
@@ -968,7 +973,7 @@ class T3Screen(PanelCase):
         self.panel.tap((back[0] + back[2]) / 2, (back[1] + back[3]) / 2)
         self.assertEqual(self.link.json('t3'), {'type': 't3', 'do': 'close', 'id': '0000000a'})
         self.panel.sleep(150)
-        self.assertEqual(self.view()['t3'], '')
+        self.assertEqual(self.shown()['t3'], '')
         self.assertIsNotNone(self.panel.find('Port the touch driver'))
         self.assertAlive()
 
@@ -992,20 +997,18 @@ class T3Screen(PanelCase):
 
     def test_a_locked_panel_answers_nothing(self):
         self.open_question()
-        self.assertEqual(self.link.request('AD_PANEL_LOCK 1', 'AD_PANEL_LOCK '), 'AD_PANEL_LOCK OK 1')
+        self.assertAnswer('AD_PANEL_LOCK 1', 'OK 1')
         self.link.heartbeat()
         self.panel.tap_text('Snapshot')
-        with self.assertRaises(TimeoutError):
-            self.link.json('t3', seconds=0.5)
+        self.assertNothing('t3', seconds=0.5)
 
     def test_thread_and_scroll_resume_only_for_the_saved_thread(self):
         self.open_question()
         self.panel.swipe(450, 650, 450, 250, ms=300)
         self.panel.sleep(2400)
         message = (170, 130, 710, 680)
-        before = self.panel.screenshot().crop(message).tobytes()
-        self.panel.restart()
-        self.panel.wait_booted(20)
+        before = self.pixels(message)
+        self.reboot()
         self.link.heartbeat()
         self.link.send('AD_T3 ' + T3_LANES)
         self.assertEqual(self.link.json('t3')['id'], '0000000a')
@@ -1013,9 +1016,9 @@ class T3Screen(PanelCase):
         for line in t3_text_lines('0000000a', T3_LONG):
             self.link.request(line, 'AD_T3_TEXT ')
         self.panel.sleep(700)
-        self.assertEqual(self.view()['view'], 't3')
-        self.assertEqual(self.view()['t3'], '0000000a')
-        self.assertEqual(before, self.panel.screenshot().crop(message).tobytes(), 'scroll position changed')
+        self.assertEqual(self.shown()['view'], 't3')
+        self.assertEqual(self.shown()['t3'], '0000000a')
+        self.assertEqual(before, self.pixels(message), 'scroll position changed')
 
     def test_the_message_scrolls_and_keeps_its_place_when_sent_again(self):
         self.open_question()
@@ -1033,15 +1036,15 @@ class T3Screen(PanelCase):
             self.link.request(line, 'AD_T3_TEXT ')
         with self.panel.frame_steps():
             self.panel.sleep(300)
-        self.assertEqual(scrolled.tobytes(), self.panel.screenshot().crop(message).tobytes(), 'the same words moved the message')
+        self.assertEqual(scrolled.tobytes(), self.pixels(message), 'the same words moved the message')
         self.assertAlive()
 
     def test_text_pieces_out_of_order_or_for_another_thread_are_refused(self):
         self.open_question()
         first, second = t3_text_lines('0000000a', 'x' * 900)
-        self.assertEqual(self.link.request(second, 'AD_T3_TEXT '), 'AD_T3_TEXT INVALID')
-        self.assertEqual(self.link.request(first, 'AD_T3_TEXT '), 'AD_T3_TEXT OK')
-        self.assertEqual(self.link.request(second.replace('0000000a', '0000000b'), 'AD_T3_TEXT '), 'AD_T3_TEXT INVALID')
+        self.assertAnswer(second, 'INVALID')
+        self.assertAnswer(first, 'OK')
+        self.assertAnswer(second.replace('0000000a', '0000000b'), 'INVALID')
         self.assertAlive()
 
     def test_a_host_that_starts_again_is_told_which_thread_is_open(self):
@@ -1058,7 +1061,7 @@ class T3Screen(PanelCase):
         self.assertEqual(self.link.json('t3'), {'type': 't3', 'do': 'settled', 'id': ''})
         history = json.dumps({'history': True, 'prev': False, 'more': True, 't3': [
             {'id': '0000001a', 'n': 'Archived build', 'p': 'tessera-deck', 's': 'i', 'x': '', 'at': '08:00'}]})
-        self.assertEqual(self.link.request('AD_T3 ' + history, 'AD_T3 '), 'AD_T3 OK')
+        self.assertAnswer('AD_T3 ' + history, 'OK')
         self.panel.sleep(200)
         self.assertIsNotNone(self.panel.find('Archived build'))
         self.panel.tap_text('Older')
@@ -1074,18 +1077,18 @@ class T3Screen(PanelCase):
         import base64
         self.open_question()
         bad = json.dumps({'id': '0000000a', 'w': 100, 'h': 2, 'i': 0, 'n': 4, 'd': 'AAAA'})
-        self.assertEqual(self.link.request('AD_T3_TILE ' + bad, 'AD_T3_TILE '), 'AD_T3_TILE INVALID')
+        self.assertAnswer('AD_T3_TILE ' + bad, 'INVALID')
         # 626 x 12 = 7512 pixels -> 30 runs of 250 + 1 run of 12, bright accent RGB565 (0xF81F)
         runs = bytes([250, 0xF8, 0x1F]) * 30 + bytes([12, 0xF8, 0x1F])
         encoded = base64.b64encode(runs).decode('ascii')
         message = (170, 130, 710, 260)
-        before = self.panel.screenshot().crop(message).tobytes()
+        before = self.pixels(message)
         for offset in range(0, len(encoded), 64):
             chunk = json.dumps({'id': '0000000a', 'w': 626, 'h': 12, 'i': offset, 'n': len(encoded),
                                 'd': encoded[offset:offset + 64]}, separators=(',', ':'))
             self.link.send('AD_T3_TILE ' + chunk)
         self.panel.sleep(300)
-        after = self.panel.screenshot().crop(message).tobytes()
+        after = self.pixels(message)
         self.assertNotEqual(before, after, 'the rich tile picture did not replace the text rendering')
         self.assertAlive()
 
@@ -1098,7 +1101,7 @@ class SpotifyScreen(PanelCase):
     def give(self, name, **body):
         self.link.heartbeat()
         line = json.dumps(body, ensure_ascii=False, separators=(',', ':'))
-        self.assertEqual(self.link.request(f'{name} {line}', name + ' '), name + ' OK')
+        self.assertAnswer(f'{name} {line}', 'OK')
         self.panel.sleep(150)
 
     def rows(self, rev=1, **more):
@@ -1109,7 +1112,7 @@ class SpotifyScreen(PanelCase):
         self.assertEqual(self.link.info().get('spotifyRows'), 6)
         self.give('AD_SPOTIFY_NOW', **self.NOW)
         self.rows(tab=0)
-        self.assertEqual(self.link.request('AD_VIEW spotify', 'AD_VIEW'), 'AD_VIEW OK')
+        self.assertAnswer('AD_VIEW spotify', 'OK')
         self.panel.sleep(400)
 
     def said(self):
@@ -1164,7 +1167,7 @@ class SpotifyScreen(PanelCase):
         for name, body in (('AD_SPOTIFY_NOW', '{"vol":101}'), ('AD_SPOTIFY_NOW', '[]'), ('AD_SPOTIFY_NOW', '{"pos":1.5}'), ('AD_SPOTIFY_LIST', '{"rows":[1]}'),
                            ('AD_SPOTIFY_LIST', '{"tab":6,"rows":[]}'), ('AD_SPOTIFY_LIST', '{"rows":[{},{},{},{},{},{},{}]}'), ('AD_SPOTIFY_LIST', '{"page":3,"pages":2,"rows":[]}')):
             with self.subTest(body=body):
-                self.assertEqual(self.link.request(f'{name} {body}', name + ' '), name + ' INVALID')
+                self.assertAnswer(f'{name} {body}', 'INVALID')
         self.assertAlive()
 
 
@@ -1183,12 +1186,9 @@ class ScreensAhead(PanelCase):
         rows = [{'id': f'{i + 1:08d}', 'n': f'Thread number {i + 1} with a fairly long title here', 'p': 'tessera-deck',
                  's': state, 'x': 'Running the host tests on Windows', 'at': '11:00'} for i, state in enumerate('wrrdfd')]
         for name, body in (('AD_MIXER', {'faders': faders}), ('AD_DISCORD', voice), ('AD_T3', {'t3': rows})):
-            self.assertEqual(self.link.request(f'{name} ' + json.dumps(body, separators=(',', ':')), name + ' '), name + ' OK')
-        self.assertEqual(self.link.request('AD_TODO ' + TODO_LIST, 'AD_TODO '), 'AD_TODO OK')
+            self.assertAnswer(f'{name} ' + json.dumps(body, separators=(',', ':')), 'OK')
+        self.assertAnswer('AD_TODO ' + TODO_LIST, 'OK')
         self.panel.sleep(2500)  # every screen drawn ahead while nothing happens
-
-    def copies(self):
-        return self.panel.state()['counters'].get('dma2d_picture_copies', 0)
 
     def view(self, name, ms=400):
         self.link.heartbeat()
@@ -1196,16 +1196,16 @@ class ScreensAhead(PanelCase):
         self.panel.sleep(ms)
 
     def picture(self):
-        return self.panel.screenshot().crop(self.CONTENT).tobytes()
+        return self.pixels(self.CONTENT)
 
     def test_each_screen_opens_from_its_picture_and_shows_what_lvgl_draws(self):
         for name in ('mixer', 'todo', 'discord', 't3'):
             with self.subTest(screen=name):
                 self.view('keys')
-                before = self.copies()
+                before = self.picture_copies()
                 self.view(name, 40)
                 at_once = self.picture()
-                self.assertGreater(self.copies(), before, 'not opened from its picture')
+                self.assertGreater(self.picture_copies(), before, 'not opened from its picture')
                 self.panel.sleep(500)
                 settled = self.picture()
                 self.panel.ctl('glide', on=False)
@@ -1220,7 +1220,7 @@ class ScreensAhead(PanelCase):
     def test_a_change_while_hidden_is_on_the_screen_when_it_opens(self):
         self.view('keys')
         line = json.dumps({'faders': [{'id': 'f0', 'name': 'Only one', 'level': 77, 'color': '#58E09B'}]}, separators=(',', ':'))
-        self.assertEqual(self.link.request('AD_MIXER ' + line, 'AD_MIXER '), 'AD_MIXER OK')
+        self.assertAnswer('AD_MIXER ' + line, 'OK')
         self.view('mixer', 300)  # at once, before its picture can be made again
         soon = self.picture()
         self.panel.ctl('glide', on=False)
@@ -1234,7 +1234,7 @@ class ScreensAhead(PanelCase):
     def test_a_list_changed_on_show_is_drawn_whole(self):
         self.view('t3')
         rows = [{'id': f'{i + 1:08d}', 'n': f'Changed {i + 1}', 'p': 'website', 's': 'r', 'x': 'Working', 'at': '11:05'} for i in range(4)]
-        self.assertEqual(self.link.request('AD_T3 ' + json.dumps({'t3': rows}, separators=(',', ':')), 'AD_T3 '), 'AD_T3 OK')
+        self.assertAnswer('AD_T3 ' + json.dumps({'t3': rows}, separators=(',', ':')), 'OK')
         self.panel.sleep(400)
         strips = self.picture()
         self.panel.ctl('draw_path', turned=False)  # marks the whole screen
@@ -1405,7 +1405,7 @@ class DrawPath(PanelCase):
                 rows[2].update(n='New title', x='Finished')
                 rows[5].update(x='Running the host tests on Windows')
             payload = json.dumps({'t3': rows}, separators=(',', ':'))
-            self.assertEqual(self.link.request('AD_T3 ' + payload, 'AD_T3 '), 'AD_T3 OK')
+            self.assertAnswer('AD_T3 ' + payload, 'OK')
             self.panel.sleep(300)
             self.assertIn(rows[2]['at'], self.panel.texts())
             self.assertSamePixels(*self.both_paths(), f'six rows {stage}')
@@ -1413,10 +1413,10 @@ class DrawPath(PanelCase):
 
     def test_spotify_rows_match(self):
         self.link.heartbeat()
-        self.assertEqual(self.link.request('AD_SPOTIFY_NOW ' + json.dumps(dict(SpotifyScreen.NOW, on=0)), 'AD_SPOTIFY_NOW '), 'AD_SPOTIFY_NOW OK')  # paused: its clock stands
+        self.assertAnswer('AD_SPOTIFY_NOW ' + json.dumps(dict(SpotifyScreen.NOW, on=0)), 'OK')  # paused: its clock stands
         rows = [{'t': f'List {i} with a name long enough to be cut somewhere on the narrower rows', 's': 'Ünal', 'r': f'{i} songs', **({'p': 1} if i % 2 else {'on': 1})} for i in range(6)]
         for tab in (0, 4):
-            self.assertEqual(self.link.request('AD_SPOTIFY_LIST ' + json.dumps({'tab': tab, 'q': 'abc', 'rows': rows}, ensure_ascii=False), 'AD_SPOTIFY_LIST '), 'AD_SPOTIFY_LIST OK')
+            self.assertAnswer('AD_SPOTIFY_LIST ' + json.dumps({'tab': tab, 'q': 'abc', 'rows': rows}, ensure_ascii=False), 'OK')
             self.link.send('AD_VIEW spotify')
             self.assertSamePixels(*self.both_paths(), f'Spotify, tab {tab}')
 
@@ -1445,8 +1445,8 @@ class TodoScreen(PanelCase):
     def setUp(self):
         super().setUp()
         self.assertTrue(self.link.info().get('todoMax'))
-        self.assertEqual(self.link.request('AD_TODO ' + TODO_LIST, 'AD_TODO '), 'AD_TODO OK')
-        self.assertEqual(self.link.request('AD_VIEW todo', 'AD_VIEW '), 'AD_VIEW OK')
+        self.assertAnswer('AD_TODO ' + TODO_LIST, 'OK')
+        self.assertAnswer('AD_VIEW todo', 'OK')
         self.panel.sleep(200)
 
     def saved(self, predicate):
@@ -1463,22 +1463,21 @@ class TodoScreen(PanelCase):
         self.fail(f'todo.json never held what was expected: {path.read_text("utf-8") if path.exists() else "missing"}')
 
     def test_a_tick_survives_a_restart_and_is_sent_until_acknowledged(self):
-        self.assertEqual(json.loads(self.panel.ui_text()['text'])['view'], 'todo')
+        self.assertEqual(self.shown()['view'], 'todo')
         self.panel.tap_text('Water the plants')
         self.assertEqual(self.link.json('todo'), {'type': 'todo', 'do': 'done', 'id': '0000000a', 'n': 1})
         self.saved(lambda data: data['ops'] == [{'n': 1, 'do': 'd', 'id': '0000000a'}] and len(data['items']) == 3)
-        self.panel.restart()
-        self.panel.wait_booted()
+        self.reboot()
         self.link.send('AD_VIEW todo')
         self.panel.sleep(300)
         self.assertIsNotNone(self.panel.find('Water the plants'), self.panel.texts())  # the PC never said a word
         # A new link: the host's list says it has nothing (ack 0), so the panel sends its tick again.
-        self.assertEqual(self.link.request('AD_TODO ' + TODO_LIST, 'AD_TODO '), 'AD_TODO OK')
+        self.assertAnswer('AD_TODO ' + TODO_LIST, 'OK')
         self.assertEqual(self.link.json('todo'), {'type': 'todo', 'do': 'done', 'id': '0000000a', 'n': 1})
         acknowledged = json.loads(TODO_LIST)
         acknowledged.update(ack=1)
         acknowledged['items'][0]['x'] = 1
-        self.assertEqual(self.link.request('AD_TODO ' + json.dumps(acknowledged), 'AD_TODO '), 'AD_TODO OK')
+        self.assertAnswer('AD_TODO ' + json.dumps(acknowledged), 'OK')
         self.saved(lambda data: data['ops'] == [] and data['seq'] == 1)
         self.assertAlive(boots=2)
 
@@ -1488,12 +1487,8 @@ class TodoScreen(PanelCase):
         self.panel.sleep(200)
         self.assertIsNone(self.panel.find('Send the photos'))
         keep = json.dumps({'i': 0, 'n': 1, 'keep': 1, 'ack': 1, 'e': 'Not signed in to Google Tasks', 'auth': 1})
-        self.assertEqual(self.link.request('AD_TODO ' + keep, 'AD_TODO '), 'AD_TODO OK')
+        self.assertAnswer('AD_TODO ' + keep, 'OK')
         self.panel.sleep(200)
         self.assertIsNotNone(self.panel.find('Water the plants'))
         self.assertIsNotNone(self.panel.find('Sign-in needed on the PC'))
         self.assertAlive()
-
-
-if __name__ == '__main__':
-    unittest.main()

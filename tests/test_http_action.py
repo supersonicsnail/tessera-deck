@@ -1,20 +1,17 @@
 """HTTP actions only talk http(s): checked when the profile is saved and again after variables are filled in."""
 import json
-from pathlib import Path
 import re
-import sys
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import ROOT, default_config
 import tesserad as deck
-import host_support  # noqa: E402
+from host_support import mock_daemon
 from substitution import check_web_url
 
 
 def config_with(url):
-    config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+    config = default_config()
     config['profiles']['main']['pages']['main'][0]['actions'] = [{'type': 'http', 'url': url}]
     return config
 
@@ -41,14 +38,8 @@ class SavedProfileTests(unittest.TestCase):
 
 
 class RunTimeTests(unittest.TestCase):
-    def make_daemon(self):
-        daemon = host_support.test_daemon(port='TEST', no_focus=True)
-        daemon.panel, daemon.log, daemon.publish_runtime = Mock(), Mock(), Mock()
-        daemon.stop.clear()
-        return daemon
-
     def test_a_variable_cannot_turn_the_request_into_a_file_or_ftp_address(self):
-        daemon = self.make_daemon()
+        daemon = mock_daemon()
         daemon.custom_vars['base'] = 'file:///C:/Windows/win.ini'
         with patch.object(deck.WEB_OPENER, 'open', Mock()) as urlopen:
             with self.assertRaisesRegex(ValueError, 'http'):
@@ -56,14 +47,14 @@ class RunTimeTests(unittest.TestCase):
         urlopen.assert_not_called()
 
     def test_the_address_can_come_from_the_environment(self):
-        daemon = self.make_daemon()
+        daemon = mock_daemon()
         environment = {'TESSERA_TEST_HOOK': 'https://example.com/secret-hook'}
         with patch.dict(deck.os.environ, environment), patch.object(deck.WEB_OPENER, 'open', MagicMock()) as urlopen:
             daemon.run_action({'type': 'http', 'url': '$(env:TESSERA_TEST_HOOK)'})
         self.assertEqual(urlopen.call_args.args[0].full_url, 'https://example.com/secret-hook')
 
     def test_an_invalid_address_does_not_put_the_secret_in_the_error(self):
-        daemon = self.make_daemon()
+        daemon = mock_daemon()
         environment = {'TESSERA_TEST_HOOK': 'https://example.com/secret hook'}
         with patch.dict(deck.os.environ, environment):
             with self.assertRaises(deck.CommandFailed) as caught:
@@ -92,12 +83,12 @@ class MessagePackTests(unittest.TestCase):
             deck.validate_config(self.config_with(pack['actions']))
 
     def config_with(self, actions):
-        config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+        config = default_config()
         config['profiles']['main']['pages']['main'][0]['actions'] = actions
         return config
 
     def test_a_telegram_press_sends_the_expanded_request(self):
-        daemon = RunTimeTests().make_daemon()
+        daemon = mock_daemon()
         environment = {'TELEGRAM_BOT_TOKEN': '123:abc', 'TELEGRAM_CHAT_ID': '42'}
         with patch.dict(deck.os.environ, environment), patch.object(deck.WEB_OPENER, 'open', MagicMock()) as urlopen:
             daemon.run_action(self.packs()['Telegram message']['actions'][0])
@@ -106,7 +97,7 @@ class MessagePackTests(unittest.TestCase):
         self.assertEqual(json.loads(request.data), {'chat_id': '42', 'text': 'Hello from Tessera Deck'})
 
     def test_the_request_names_itself_unless_the_key_sets_a_user_agent(self):
-        daemon = RunTimeTests().make_daemon()
+        daemon = mock_daemon()
         for headers, expected in (({}, 'Tessera-Deck'), ({'user-agent': 'Mine/1'}, 'Mine/1')):
             with patch.object(deck.WEB_OPENER, 'open', MagicMock()) as urlopen:
                 daemon.run_action({'type': 'http', 'url': 'https://example.com/hook', 'method': 'POST', 'headers': headers})
@@ -139,7 +130,3 @@ class RedirectTests(unittest.TestCase):
     def test_a_redirect_on_the_same_host_keeps_the_headers(self):
         moved = self.redirect('http://api.example.com/a', 'https://api.example.com/b')
         self.assertEqual((moved.full_url, moved.get_header('Authorization')), ('https://api.example.com/b', 'Bearer x'))
-
-
-if __name__ == '__main__':
-    unittest.main()

@@ -16,7 +16,7 @@ def measure(count, shot=None):
     with vp.VirtualPanel() as panel:
         panel.wait_booted()
         with panel.serial(timeout=0.05) as link:
-            send(link, '{"cmd":"get_info","heartbeat":true}')
+            send(link, vp.HEARTBEAT)
             send(link, 'AD_TIME 2026-12-11T21:37:00 0')
             six_long_rows(link)
             send(link, 'AD_VIEW t3', wait='AD_VIEW')

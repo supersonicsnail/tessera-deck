@@ -1,14 +1,10 @@
 """Double press (Stream Deck "Key Logic"): a key with double_actions waits briefly to tell one tap from two."""
 import json
-from pathlib import Path
-import sys
 import unittest
 from unittest.mock import Mock
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+import host_support
 import tesserad as deck
-import host_support  # noqa: E402
 
 
 def set_variable(value):
@@ -17,7 +13,7 @@ def set_variable(value):
 
 class DoublePressTests(unittest.TestCase):
     def setUp(self):
-        self.daemon = host_support.test_daemon(port='TEST', no_focus=True)
+        self.daemon = host_support.test_daemon()
         daemon = self.daemon
         daemon.panel, daemon.log, daemon.publish_runtime = Mock(), Mock(), Mock()
         daemon.stop.clear()
@@ -103,7 +99,3 @@ class DoublePressTouchpointTests(unittest.TestCase):
         editor.status = lambda: {'variables': {}}
         result = tessera_app.Editor.dry_run(editor, {'actions': [], 'double_actions': [{'type': 'hotkey', 'keys': 'ctrl+c'}]})
         self.assertEqual(result['double_actions']['steps'][0]['text'], 'Press ctrl+c')
-
-
-if __name__ == '__main__':
-    unittest.main()

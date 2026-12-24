@@ -4,7 +4,6 @@ import io
 import json
 import os
 from pathlib import Path
-import sys
 import threading
 import tempfile
 import unittest
@@ -14,9 +13,7 @@ import zipfile
 from contextlib import redirect_stdout
 from unittest.mock import Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+from repo import temp_folder
 import action_preview
 import ambient
 import calendar_feed
@@ -76,24 +73,24 @@ class UpdateCheckTests(unittest.TestCase):
 
 class UninstallTests(unittest.TestCase):
     def test_uninstall_takes_the_hooks_out_of_claude_code(self):
-        with tempfile.TemporaryDirectory() as home:
-            old_install(True, Path('python'), setup_tool.ROOT / 'host/deckctl.py', Path(home))
-            self.assertEqual(claude_setup.state(Path(home)), {'events': True, 'permission': True})
-            said = []
-            self.assertTrue(setup_tool.forget_claude_hooks(Path(home), said.append))
-            self.assertEqual(claude_setup.state(Path(home)), {'events': False, 'permission': False})
-            self.assertIn('Claude Code', said[0])
-            self.assertFalse(setup_tool.forget_claude_hooks(Path(home), said.append))  # nothing left to remove
-            self.assertEqual(len(said), 1)
+        home = temp_folder(self)
+        old_install(True, Path('python'), setup_tool.ROOT / 'host/deckctl.py', home)
+        self.assertEqual(claude_setup.state(home), {'events': True, 'permission': True})
+        said = []
+        self.assertTrue(setup_tool.forget_claude_hooks(home, said.append))
+        self.assertEqual(claude_setup.state(home), {'events': False, 'permission': False})
+        self.assertIn('Claude Code', said[0])
+        self.assertFalse(setup_tool.forget_claude_hooks(home, said.append))  # nothing left to remove
+        self.assertEqual(len(said), 1)
 
     def test_uninstalling_one_copy_leaves_the_hooks_of_another_copy(self):
-        with tempfile.TemporaryDirectory() as home:
-            other = Path('D:/new-tessera/host/deckctl.py')
-            old_install(True, Path('python'), other, Path(home))
-            said = []
-            self.assertFalse(setup_tool.forget_claude_hooks(Path(home), said.append))
-            self.assertEqual(claude_setup.state(Path(home), other), {'events': True, 'permission': True})
-            self.assertEqual(said, [])
+        home = temp_folder(self)
+        other = Path('D:/new-tessera/host/deckctl.py')
+        old_install(True, Path('python'), other, home)
+        said = []
+        self.assertFalse(setup_tool.forget_claude_hooks(home, said.append))
+        self.assertEqual(claude_setup.state(home, other), {'events': True, 'permission': True})
+        self.assertEqual(said, [])
 
 
 class DisplayTests(host_support.HostCase):
@@ -208,8 +205,7 @@ class DryRunTests(unittest.TestCase):
 
 class ControlTests(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
+        temp = temp_folder(self)
         self.daemon = Mock()
         self.daemon.state_lock, self.daemon.slow_lock = threading.RLock(), threading.Lock()  # real locks: the API takes them
         self.daemon.config = {'profiles': {'main': {'pages': {'home': [], 'tools': []}}, 'work': {'pages': {'start': []}}}}
@@ -221,7 +217,7 @@ class ControlTests(unittest.TestCase):
                             ('profile_locked', True)):
             setattr(self.daemon, name, value)
         self.daemon.log = Mock()
-        self.info = Path(temp.name) / 'api.json'
+        self.info = temp / 'api.json'
         self.api = ControlServer(self.daemon, self.info)
         self.api.start()
         self.addCleanup(self.api.stop)
@@ -344,7 +340,3 @@ try { await importConfig({size: 8, name: 'notes.json', text: async () => 'Not js
 catch (error) { return error.message; }
 """)
         self.assertEqual(found, 'This file is not a Tessera export (it is not valid JSON). Nothing was changed.')
-
-
-if __name__ == '__main__':
-    unittest.main()

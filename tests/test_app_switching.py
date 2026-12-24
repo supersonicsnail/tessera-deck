@@ -1,13 +1,9 @@
 """Switching profiles by the program in front: shell surfaces are ignored, the view you left is restored, Store apps match."""
-from pathlib import Path
-import sys
 import unittest
 from unittest.mock import Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+import host_support
 import tesserad as deck
-import host_support  # noqa: E402
 from platform_windows.input import is_neutral_window as windows_neutral_window, real_app_exe as windows_real_app_exe
 from platform_marks import windows_only
 from system_stats import select_presentmon_fps, select_radeon_fps
@@ -77,8 +73,7 @@ class StoreAppTests(unittest.TestCase):
 
 class SwitchingTests(unittest.TestCase):
     def make_daemon(self):
-        daemon = host_support.test_daemon(port='TEST', no_focus=False)
-        daemon.panel, daemon.log, daemon.publish_runtime = Mock(), Mock(), Mock()
+        daemon = host_support.mock_daemon(no_focus=False)
         daemon.panel.push_buttons = Mock()
         daemon.config['profiles']['coding']['match'] = ['code.exe']
         return daemon
@@ -183,7 +178,3 @@ class SwitchingTests(unittest.TestCase):
         self.assertEqual((shown()['label'], shown()['color']), ('Home LOCKED', '#FFB13B'))
         daemon.run_action({'type': 'profile_lock'})
         self.assertEqual((shown()['label'], shown()['color']), ('Home AUTO', '#64B5F6'))
-
-
-if __name__ == '__main__':
-    unittest.main()

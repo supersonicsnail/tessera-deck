@@ -5,18 +5,14 @@ AskUserQuestion shows status 'running' in the list; only the pending-request lis
 from __future__ import annotations
 
 import base64
-import io
 import json
-from pathlib import Path
 import subprocess
-import sys
 import unittest
 from unittest.mock import patch
 import urllib.error
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
-import t3_link  # noqa: E402
+from fakes import Reply
+import t3_link
 
 NOW = 1_796_868_000.0  # 2026-12-10T02:00:00Z
 
@@ -431,18 +427,6 @@ class HistoryAndTilesTest(unittest.TestCase):
         self.assertLess(commands.index('AD_T3_TEXT'), commands.index('AD_T3_TILE'))
 
 
-class FakeReply(io.BytesIO):
-    def __init__(self, body: str, kind='application/json', session=''):
-        super().__init__(body.encode())
-        self.headers = {'Content-Type': kind, **({'Mcp-Session-Id': session} if session else {})}
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-
 class McpClientTest(unittest.TestCase):
     def test_initialize_then_call_with_an_event_stream_reply(self):
         seen = []
@@ -451,12 +435,12 @@ class McpClientTest(unittest.TestCase):
             body = json.loads(request.data)
             seen.append((body.get('method'), request.headers.get('Mcp-session-id'), request.headers.get('Authorization')))
             if body.get('method') == 'initialize':
-                return FakeReply(json.dumps({'jsonrpc': '2.0', 'id': body['id'], 'result': {}}), session='s1')
+                return Reply({'jsonrpc': '2.0', 'id': body['id'], 'result': {}}, **{'Mcp-Session-Id': 's1'})
             if 'id' not in body:
-                return FakeReply('', kind='text/plain')
+                return Reply('', **{'Content-Type': 'text/plain'})
             result = {'content': [{'type': 'text', 'text': json.dumps({'threads': []})}]}
-            return FakeReply('event: message\ndata: ' + json.dumps({'jsonrpc': '2.0', 'id': body['id'], 'result': result}) + '\n\n',
-                             kind='text/event-stream')
+            return Reply('event: message\ndata: ' + json.dumps({'jsonrpc': '2.0', 'id': body['id'], 'result': result}) + '\n\n',
+                             **{'Content-Type': 'text/event-stream'})
 
         client = t3_link.McpClient('http://t3/mcp', 'tok', opener=opener)
         self.assertEqual(client.call('t3_thread_list', {}), {'threads': []})
@@ -472,24 +456,20 @@ class McpClientTest(unittest.TestCase):
         def failing(request, timeout):
             body = json.loads(request.data)
             result = {'isError': True, 'content': [{'type': 'text', 'text': 'Thread not found'}]}
-            return FakeReply(json.dumps({'jsonrpc': '2.0', 'id': body.get('id'), 'result': result}), session='s')
+            return Reply({'jsonrpc': '2.0', 'id': body.get('id'), 'result': result}, **{'Mcp-Session-Id': 's'})
         with self.assertRaisesRegex(t3_link.T3Error, 'Thread not found'):
             t3_link.McpClient('http://t3/mcp', 'tok', opener=failing).call('t3_thread_read', {})
 
     def test_login_checks_the_state(self):
         def opener(request, timeout):
             if request.full_url.endswith('/register'):
-                return FakeReply(json.dumps({'client_id': 'cid'}))
+                return Reply({'client_id': 'cid'})
             form = dict(p.split('=', 1) for p in request.data.decode().split('&'))
             self.assertEqual(form['client_id'], 'cid')
-            return FakeReply(json.dumps({'access_token': 'tok', 'expires_in': 3600}))
+            return Reply({'access_token': 'tok', 'expires_in': 3600})
         url, pending = t3_link.begin_login('http://t3:3773/', 'http://127.0.0.1:9/cb', opener=opener)
         self.assertTrue(url.startswith('http://t3:3773/oauth/mcp/authorize?'))
         with self.assertRaises(t3_link.T3AuthError):
             t3_link.finish_login(pending, 'http://127.0.0.1:9/cb?code=c&state=wrong', opener=opener)
         token = t3_link.finish_login(pending, f"http://127.0.0.1:9/cb?code=c&state={pending['state']}", opener=opener)
         self.assertEqual(token['token'], 'tok')
-
-
-if __name__ == '__main__':
-    unittest.main()

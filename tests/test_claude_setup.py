@@ -4,12 +4,10 @@ The PermissionRequest hook (the panel answering Claude's questions) went with th
 any more, only found and removed. old_install() writes what an older Tessera installed."""
 import json
 from pathlib import Path
-import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'host'))
+from repo import temp_folder
 import adapters
 import claude_setup
 
@@ -31,9 +29,7 @@ def old_install(events, python, deckctl, home):
 
 class SetupTests(unittest.TestCase):
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory()
-        self.addCleanup(self.directory.cleanup)
-        self.home = Path(self.directory.name)
+        self.home = temp_folder(self)
         (self.home / '.claude').mkdir()
         self.file = self.home / '.claude' / 'settings.json'
 
@@ -121,7 +117,3 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(claude_setup.state(self.home, new), {'events': True, 'permission': True})
         claude_setup.update(False, False, Path('D:/new/python.exe'), new, self.home, only_this=True)
         self.assertEqual(claude_setup.state(self.home), {'events': False, 'permission': False})
-
-
-if __name__ == '__main__':
-    unittest.main()
