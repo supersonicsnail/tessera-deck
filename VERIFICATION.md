@@ -43,7 +43,8 @@ test's. Before this work, opening a full To-do, Mixer, Discord or T3 screen skip
 a long T3 message stopped a scroll for about a third of a second.
 
 5 GHz Wi-Fi through the ESP32-C5 was verified on the real Waveshare board (−35 dBm signal,
-620/620 frames at 60 fps under traffic).
+620/620 frames at 60 fps under traffic). On 24 December 2026 pairing, key presses, updates and recovery over Wi-Fi were
+measured from a Linux computer: [results](docs/WIFI.md#to-check-on-the-board).
 
 See the [board guide](docs/WS10.md#check-on-the-hardware) for repeat checks. The hardware smoke
 script checks identity, layout upload, synthetic presses, boot stability, brightness and UTF-8.
@@ -54,8 +55,8 @@ and the T3 bridge.
 
 | What | What is unknown |
 |---|---|
-| Installation, Wi-Fi OTA and recovery | End-to-end firmware installation and real-radio Wi-Fi OTA from the editor, and recovery after an interruption (no fork release published yet) |
-| Wi-Fi hardware | 24-hour SDIO soak, SDIO 40 MHz, C5 watchdog reset path on the board, and real Windows firewall (`--wifi-firewall`) / mDNS (`tessera.local`) |
+| Installation, Wi-Fi OTA and recovery | Firmware installation from the editor window with a published package (no fork release published yet). The update itself over Wi-Fi, and recovery after an interruption, worked on the board |
+| Wi-Fi hardware | 24-hour SDIO soak (6¼ hours passed), SDIO 40 MHz, and real Windows firewall (`--wifi-firewall`) / mDNS (`tessera.local`) |
 | Windows quick-settings audio switching | Real Windows default output/input device switching from the quick-settings shade |
 | Live third-party OAuth / RPC | Live Discord desktop local RPC, Google Tasks OAuth and the Spotify Web API against real accounts |
 | Swipe right to go back | Whether a real finger can trigger a key accidentally during the gesture |

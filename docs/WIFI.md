@@ -2,9 +2,9 @@
 
 The encrypted link, pairing and T3 bridge are implemented and tested on the virtual panel
 (`tests/sim`). On the real Waveshare ESP32-P4-WIFI6-DB board, 5 GHz Wi-Fi connected at −35 dBm
-and kept 620/620 frames at 60 fps under traffic. Remaining *board* checks still need physical
-verification: a 24-hour SDIO soak, SDIO 40 MHz, real-radio Wi-Fi OTA, the C5 watchdog reset path,
-and Windows firewall/mDNS.
+and kept 620/620 frames at 60 fps under traffic. Pairing, key presses, updates over Wi-Fi, recovery of a hung C5 and
+a 6¼-hour run were checked on the board on 24 December 2026 with a Linux computer in place of the laptop. A 24-hour
+run, SDIO at 40 MHz for longer than a minute and Windows (firewall, finding the panel) are still to be checked.
 
 ## Goal
 
@@ -192,10 +192,30 @@ at run time. None of it is ever in the image. How to set it up: [docker/t3-bridg
 ## To check on the board
 
 - **Done:** ESP32-C5 SDIO link, joining 5 GHz Wi-Fi (−35 dBm), and 60 fps display stability under traffic (620/620 frames on time).
+- **Done on 23-24 December 2026**, from a Linux computer on the same network, 5 GHz, about −32 dBm:
+
+  | What | Result |
+  |---|---|
+  | Key press, asked for by the computer and back | median 6 ms, 95 % within 11 ms, longest 60 ms (300 presses, 50 ms apart) |
+  | One session for 6¼ hours, a new connection every half hour | 11,283 key presses, none lost; no restart, no lost link, free memory unchanged. A few presses took 0.2-0.9 s |
+  | The real host program | connected in 1.3 s, and again 1.4 s after each of two cuts; 42 of 42 presses arrived |
+  | Update over Wi-Fi | 83-88 s for 5.6 MB. Cut off at 5, 40 and 80 %, a damaged image and a restart at 30 %: the old firmware stays. An image that crashes at start: the panel goes back by itself |
+  | C5 held in reset for good while connected | noticed at once, back on Wi-Fi after 13 s, keys over USB working all the time (the driver's reset lets the C5 go) |
+  | *Find networks* while connected | 12 names in 5 s, the link stays |
+  | `tessera.local` | found 5 of 5 times, 0.2-0.4 s |
 - **Still open:**
-  1. Key press round-trip latency median under 30 ms over Wi-Fi.
-  2. Windows firewall (`--wifi-firewall`) and mDNS (`tessera.local`) on a real Windows laptop.
-  3. A 24-hour SDIO soak, then SDIO at 40 MHz.
-  4. *Find networks* (`AD_WIFI_SCAN`) before and after pairing, and 5 GHz preference with one SSID on both bands.
-  5. The watchdog: hold the C5 in reset (GPIO54 low) while connected. It must come back by itself, with the keys working over USB meanwhile. Also check free internal RAM (`heap`) during an OTA update.
-  6. A firmware update from the editor over Wi-Fi on the real radio.
+  1. Windows firewall (`--wifi-firewall`) and mDNS (`tessera.local`) on a real Windows laptop.
+  2. A 24-hour SDIO soak, then SDIO at 40 MHz.
+  3. The watchdog's other way in: a C5 that stays silent while the SDIO link still answers.
+  4. A wrong password, a hidden network and a router with 2.4 GHz only.
+
+## Room for pictures (measured, nothing built)
+
+For a second screen: JPEG pictures sent to an experimental firmware and decoded by the P4's own decoder, not shown.
+The Wi-Fi settings as they are carry 24-27 Mbit/s. A simple app window (whole screen, 89 KB) arrived and was decoded in 36 ms,
+a quarter of the screen (33 KB) in 14 ms and at a steady 30 fps, a full page of small text (496 KB) in 153 ms. Decoding a
+whole screen takes 9-11 ms.
+
+With a 34,560-byte window, SACK, no limit on out-of-order packets and SDIO at 40 MHz it was 34-39 Mbit/s and the page of text 110 ms.
+A 64,800-byte window with the limit of 4 out-of-order packets stalled for seconds. Streaming while the panel's own
+screens moved made some pictures 0.2-0.5 s late and some frames late too, so the two need to be scheduled together.
