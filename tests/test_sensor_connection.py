@@ -1,21 +1,14 @@
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from platform_marks import windows_only_module
 windows_only_module(__name__)
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
-import sys
 import threading
 import unittest
 from unittest.mock import Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+import host_support
 import psutil
 import tesserad as deck
-import host_support  # noqa: E402
 import input_common
 from platform_windows.sensors import LibreHardwareMonitorReader
 
@@ -93,9 +86,7 @@ class SensorConnectionTests(unittest.TestCase):
 
 class ChildNameTests(unittest.TestCase):
     def setUp(self):
-        patcher = patch.object(input_common, '_child_names', (None, 0.0, []))
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.enterContext(patch.object(input_common, '_child_names', (None, 0.0, [])))
         child = Mock()
         child.name.return_value = 'Claude.exe'
         self.process = patch.object(psutil, 'Process', return_value=Mock(children=Mock(return_value=[child])))
@@ -121,8 +112,7 @@ class ChildNameTests(unittest.TestCase):
 
 class ProfileLockColorTests(unittest.TestCase):
     def color(self, button_key):
-        daemon = host_support.test_daemon(port='TEST', no_focus=True)
-        daemon.panel, daemon.log, daemon.publish_runtime = Mock(), Mock(), Mock()
+        daemon = host_support.mock_daemon()
         daemon.config['profiles'][daemon.profile]['pages'][daemon.page] = [
             {'id': 1, 'label': 'Lock', 'icon': 'ok', 'color': '#35D07F', button_key: [{'type': 'profile_lock'}]}]
         daemon.profile_locked = True
@@ -132,7 +122,3 @@ class ProfileLockColorTests(unittest.TestCase):
         for key in ('actions', 'hold_actions', 'double_actions'):
             with self.subTest(key=key):
                 self.assertEqual(self.color(key), '#FFB13B')
-
-
-if __name__ == '__main__':
-    unittest.main()

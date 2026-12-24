@@ -1,15 +1,12 @@
 """The Windows-specific package: every module can be imported on any system (they only call Windows APIs when used),
 exposes what the rest of the host expects, and shared code names no Windows API outside it."""
 import importlib
-from pathlib import Path
 import re
 import subprocess
-import sys
 import unittest
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import ROOT
 
 # module -> names the rest of the host imports from it
 EXPECTED = {
@@ -89,7 +86,3 @@ class LayeringTests(unittest.TestCase):
                 if WINDOWS_API.search(code) and not code.strip().startswith(('"""', "'")):
                     offenders.append(f'{path.name}:{number}: {line.strip()[:80]}')
         self.assertEqual(offenders, [], 'Windows API calls belong in host/platform_windows')
-
-
-if __name__ == '__main__':
-    unittest.main()

@@ -1,17 +1,15 @@
 """'Move the pointer to' must land on the pixel the user typed, also when Windows scales the display above 100%."""
 import ctypes
 import json
-from pathlib import Path
 import subprocess
 import sys
 import unittest
 
 from platform_marks import windows_only
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+import repo  # noqa: F401
 
-from platform_windows import input as win_input  # noqa: E402
+from platform_windows import input as win_input
 
 # a separate process that declares itself per-monitor DPI aware sees the real pixels of the virtual screen
 PHYSICAL = ('import ctypes, json; u = ctypes.windll.user32; u.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)); '
@@ -47,7 +45,3 @@ class MoveToTests(unittest.TestCase):
         before = user32.GetThreadDpiAwarenessContext()
         win_input.send_mouse('moveto', 10, 10, press=lambda *args, **kw: None)
         self.assertEqual(user32.GetThreadDpiAwarenessContext(), before)
-
-
-if __name__ == '__main__':
-    unittest.main()

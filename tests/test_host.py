@@ -8,16 +8,15 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
-from platform_marks import windows_only  # noqa: E402
+from repo import ROOT, default_config, temp_folder
+from platform_marks import windows_only
 import input_common
 import tesserad as deck
 from platform_windows import input as win_input
 from system_stats import select_hwinfo_metrics
-import deck_assets  # noqa: E402
+import deck_assets
 from deck_assets import Assets
-from host_support import HostCase, test_daemon
+from host_support import HostCase, logged_daemon, profiles_file, save_and_reload
 
 
 class HostTests(HostCase):
@@ -25,7 +24,7 @@ class HostTests(HostCase):
         deck.Daemon.load_profiles(ROOT / 'host/profiles.default.json')
 
     def test_default_home_is_a_lean_starter_set_without_personal_apps(self):
-        config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+        config = default_config()
         profile = config['profiles']['main']
         home = profile['pages']['main']
         labels = {button['label'] for button in home}
@@ -238,18 +237,12 @@ class HostTests(HostCase):
         deck.validate_config(config)
 
     def test_hot_reload_survives_wrongly_typed_config(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'profiles.json'
-            config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
-            path.write_text(json.dumps(config), encoding='utf-8')
-            daemon = test_daemon(path)
-            daemon.log = Mock()
-            config['profiles']['main']['pages']['main'][0]['color'] = 5
-            path.write_text(json.dumps(config), encoding='utf-8')
-            daemon.profile_stamp = 0
-            daemon.reload_profiles()
-            self.assertIn('main', daemon.config['profiles'])
-            self.assertTrue(daemon.log.called)
+        config = default_config()
+        daemon = logged_daemon(profiles_file(self, config))
+        config['profiles']['main']['pages']['main'][0]['color'] = 5
+        save_and_reload(daemon, config)
+        self.assertIn('main', daemon.config['profiles'])
+        self.assertTrue(daemon.log.called)
 
     def test_punctuation_numpad_and_navigation_hotkeys_parse(self):
         for combo in ('ctrl+minus', 'ctrl+equals', 'win+printscreen', 'alt+numpad5', 'shift+insert'):
@@ -283,31 +276,31 @@ class HostTests(HostCase):
         self.assertEqual(panel.read_lines(), ['partial'])
 
     def test_app_icon_and_missing_images_resolve_from_the_open_action(self):
-        with tempfile.TemporaryDirectory() as directory:
-            assets = Assets(Path(directory) / 'profiles.json')
-            assets.rebuild_from_actions = Mock(return_value='im:0123456789ab')
-            opener = [{'type': 'open', 'target': 'chrome.exe'}]
-            self.assertEqual(assets.icon_for({'icon': 'app', 'actions': opener}), 'im:0123456789ab')
-            self.assertEqual(assets.icon_for({'icon': 'im:aaaaaaaaaaaa', 'actions': opener}), 'im:0123456789ab')
-            self.assertEqual(assets.icon_for({'icon': 'app', 'actions': opener}), 'im:0123456789ab')
-            self.assertEqual(assets.rebuild_from_actions.call_count, 2)
+        folder = temp_folder(self)
+        assets = Assets(folder / 'profiles.json')
+        assets.rebuild_from_actions = Mock(return_value='im:0123456789ab')
+        opener = [{'type': 'open', 'target': 'chrome.exe'}]
+        self.assertEqual(assets.icon_for({'icon': 'app', 'actions': opener}), 'im:0123456789ab')
+        self.assertEqual(assets.icon_for({'icon': 'im:aaaaaaaaaaaa', 'actions': opener}), 'im:0123456789ab')
+        self.assertEqual(assets.icon_for({'icon': 'app', 'actions': opener}), 'im:0123456789ab')
+        self.assertEqual(assets.rebuild_from_actions.call_count, 2)
 
     def test_unresolvable_app_icon_falls_back_to_default(self):
-        with tempfile.TemporaryDirectory() as directory:
-            assets = Assets(Path(directory) / 'profiles.json')
-            assets.rebuild_from_actions = Mock(return_value=None)
-            self.assertEqual(assets.icon_for({'icon': 'app', 'actions': []}), deck_assets.FALLBACK_APP_ICON)
-            self.assertEqual(assets.icon_for({'icon': 'im:bbbbbbbbbbbb'}), deck_assets.FALLBACK_APP_ICON)
+        folder = temp_folder(self)
+        assets = Assets(folder / 'profiles.json')
+        assets.rebuild_from_actions = Mock(return_value=None)
+        self.assertEqual(assets.icon_for({'icon': 'app', 'actions': []}), deck_assets.FALLBACK_APP_ICON)
+        self.assertEqual(assets.icon_for({'icon': 'im:bbbbbbbbbbbb'}), deck_assets.FALLBACK_APP_ICON)
 
     def test_named_icons_and_existing_images_are_left_alone(self):
-        with tempfile.TemporaryDirectory() as directory:
-            assets = Assets(Path(directory) / 'profiles.json')
-            assets.rebuild_from_actions = Mock()
-            assets.root.mkdir()
-            (assets.root / 'cccccccccccc.adimg').write_bytes(b'ADI1')
-            self.assertEqual(assets.icon_for({'icon': 'im:cccccccccccc'}), 'im:cccccccccccc')
-            self.assertEqual(assets.icon_for({'icon': 'bolt'}), 'bolt')
-            assets.rebuild_from_actions.assert_not_called()
+        folder = temp_folder(self)
+        assets = Assets(folder / 'profiles.json')
+        assets.rebuild_from_actions = Mock()
+        assets.root.mkdir()
+        (assets.root / 'cccccccccccc.adimg').write_bytes(b'ADI1')
+        self.assertEqual(assets.icon_for({'icon': 'im:cccccccccccc'}), 'im:cccccccccccc')
+        self.assertEqual(assets.icon_for({'icon': 'bolt'}), 'bolt')
+        assets.rebuild_from_actions.assert_not_called()
 
     def test_daemon_uses_the_shared_icon_resolver(self):
         daemon = self.daemon()
@@ -337,12 +330,12 @@ class HostTests(HostCase):
         with patch.dict('os.environ', {'DECK_TEST_SHARE': r'\\host\s'}):
             self.assertEqual([t for t in remote if not is_remote_target(t)], [])
             self.assertEqual([t for t in local if is_remote_target(t)], [])
-        with tempfile.TemporaryDirectory() as directory:
-            assets = Assets(Path(directory) / 'profiles.json')
-            with patch.object(assets, 'import_program_icon') as lookup:
-                button = {'icon': 'app', 'actions': [{'type': 'open', 'target': remote[0]}]}
-                self.assertEqual(assets.icon_for(button), deck_assets.FALLBACK_APP_ICON)
-                lookup.assert_not_called()
+        folder = temp_folder(self)
+        assets = Assets(folder / 'profiles.json')
+        with patch.object(assets, 'import_program_icon') as lookup:
+            button = {'icon': 'app', 'actions': [{'type': 'open', 'target': remote[0]}]}
+            self.assertEqual(assets.icon_for(button), deck_assets.FALLBACK_APP_ICON)
+            lookup.assert_not_called()
 
     @unittest.skipUnless(sys.platform == 'win32', 'shell icons need Windows')
     def test_program_icon_is_extracted_from_the_shell_at_full_quality(self):
@@ -350,55 +343,55 @@ class HostTests(HostCase):
         image = shell_item_image('C:' + chr(92) + 'Windows' + chr(92) + 'explorer.exe')
         self.assertGreaterEqual(image.width, 128)
         self.assertGreater(image.getchannel('A').getextrema()[1], 0)
-        with tempfile.TemporaryDirectory() as directory:
-            result = Assets(Path(directory) / 'profiles.json').import_program_icon('explorer.exe')
-            self.assertRegex(result['id'], r'^im:[0-9a-f]{12}$')
+        folder = temp_folder(self)
+        result = Assets(folder / 'profiles.json').import_program_icon('explorer.exe')
+        self.assertRegex(result['id'], r'^im:[0-9a-f]{12}$')
 
     def test_single_instance_lock_blocks_a_second_holder_until_released(self):
         from host_runtime import InstanceLock
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'host.lock'
-            first, second = InstanceLock(path), InstanceLock(path)
-            self.assertTrue(first.acquire())
-            self.assertFalse(second.acquire())
-            first.release()
-            self.assertTrue(second.acquire())
-            second.release()
+        folder = temp_folder(self)
+        path = folder / 'host.lock'
+        first, second = InstanceLock(path), InstanceLock(path)
+        self.assertTrue(first.acquire())
+        self.assertFalse(second.acquire())
+        first.release()
+        self.assertTrue(second.acquire())
+        second.release()
 
     def test_port_follows_the_remembered_serial_number_only(self):
         from host_runtime import remember_port, resolve_port
-        with tempfile.TemporaryDirectory() as directory:
-            state = Path(directory) / 'device.json'
-            ports = {'COM4': 'PANEL', 'COM6': 'OTHER-BOARD'}
-            self.assertEqual(resolve_port('COM4', state, ports), 'COM4')
-            remember_port('COM4', state, ports)
-            self.assertEqual(resolve_port('COM4', state, ports), 'COM4')
-            renumbered = {'COM9': 'PANEL', 'COM6': 'OTHER-BOARD'}
-            self.assertEqual(resolve_port('COM4', state, renumbered), 'COM9')
-            swapped = {'COM4': 'OTHER-BOARD', 'COM7': 'PANEL'}
-            self.assertEqual(resolve_port('COM4', state, swapped), 'COM7')
-            gone = {'COM6': 'OTHER-BOARD'}
-            self.assertEqual(resolve_port('COM4', state, gone), 'COM4')
+        folder = temp_folder(self)
+        state = folder / 'device.json'
+        ports = {'COM4': 'PANEL', 'COM6': 'OTHER-BOARD'}
+        self.assertEqual(resolve_port('COM4', state, ports), 'COM4')
+        remember_port('COM4', state, ports)
+        self.assertEqual(resolve_port('COM4', state, ports), 'COM4')
+        renumbered = {'COM9': 'PANEL', 'COM6': 'OTHER-BOARD'}
+        self.assertEqual(resolve_port('COM4', state, renumbered), 'COM9')
+        swapped = {'COM4': 'OTHER-BOARD', 'COM7': 'PANEL'}
+        self.assertEqual(resolve_port('COM4', state, swapped), 'COM7')
+        gone = {'COM6': 'OTHER-BOARD'}
+        self.assertEqual(resolve_port('COM4', state, gone), 'COM4')
 
     def test_heal_rebuilds_missing_images_and_leaves_existing_ones(self):
-        with tempfile.TemporaryDirectory() as directory:
-            assets = Assets(Path(directory) / 'profiles.json')
-            assets.rebuild_from_actions = Mock(return_value='im:0123456789ab')
-            config = {'profiles': {'p': {'pages': {'a': [
-                {'id': 1, 'label': 'X', 'icon': 'im:aaaaaaaaaaaa', 'actions': [{'type': 'open', 'target': 'x.exe'}]},
-                {'id': 2, 'label': 'Y', 'icon': 'bolt', 'actions': []}]}}}}
-            healed = assets.heal(config)
-            buttons = healed['profiles']['p']['pages']['a']
-            self.assertEqual([b['icon'] for b in buttons], ['im:0123456789ab', 'bolt'])
-            self.assertEqual(config['profiles']['p']['pages']['a'][0]['icon'], 'im:aaaaaaaaaaaa')
+        folder = temp_folder(self)
+        assets = Assets(folder / 'profiles.json')
+        assets.rebuild_from_actions = Mock(return_value='im:0123456789ab')
+        config = {'profiles': {'p': {'pages': {'a': [
+            {'id': 1, 'label': 'X', 'icon': 'im:aaaaaaaaaaaa', 'actions': [{'type': 'open', 'target': 'x.exe'}]},
+            {'id': 2, 'label': 'Y', 'icon': 'bolt', 'actions': []}]}}}}
+        healed = assets.heal(config)
+        buttons = healed['profiles']['p']['pages']['a']
+        self.assertEqual([b['icon'] for b in buttons], ['im:0123456789ab', 'bolt'])
+        self.assertEqual(config['profiles']['p']['pages']['a'][0]['icon'], 'im:aaaaaaaaaaaa')
 
     def test_heal_keeps_a_missing_image_id_it_cannot_rebuild(self):
         # The editor saves the healed config: turning the id into 'ok' would lose the image for good.
-        with tempfile.TemporaryDirectory() as directory:
-            assets = Assets(Path(directory) / 'profiles.json')
-            button = {'id': 1, 'label': 'X', 'icon': 'im:aaaaaaaaaaaa', 'actions': []}
-            self.assertEqual(assets.heal({'b': [button]})['b'][0]['icon'], 'im:aaaaaaaaaaaa')
-            self.assertEqual(assets.icon_for(button), deck_assets.FALLBACK_APP_ICON)  # the daemon still shows the default icon
+        folder = temp_folder(self)
+        assets = Assets(folder / 'profiles.json')
+        button = {'id': 1, 'label': 'X', 'icon': 'im:aaaaaaaaaaaa', 'actions': []}
+        self.assertEqual(assets.heal({'b': [button]})['b'][0]['icon'], 'im:aaaaaaaaaaaa')
+        self.assertEqual(assets.icon_for(button), deck_assets.FALLBACK_APP_ICON)  # the daemon still shows the default icon
 
     def test_display_settings_default_and_validate(self):
         daemon = self.daemon()
@@ -520,7 +513,7 @@ class HostTests(HostCase):
             daemon.config['display'] = {'clock': '24h'}
             self.assertEqual(daemon.clock_format(), '24h')
         self.assertIn(daemon_display.windows_clock(), ('12h', '24h'))
-        config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+        config = default_config()
         config['display'] = {'clock': '12h'}
         deck.validate_config(config)
         config['display'] = {'clock': 'am/pm'}
@@ -631,15 +624,15 @@ class HostTests(HostCase):
     @unittest.skipIf(importlib.util.find_spec('pystray') is None, 'pystray is not installed')
     def test_tray_writes_commands_atomically_and_persists_brightness(self):
         import tessera_tray as tray
-        with tempfile.TemporaryDirectory() as directory:
-            command = Path(directory) / 'command.json'
-            tray.write_command({'profile': 'main', 'page': 'status'}, command)
-            self.assertEqual(json.loads(command.read_text(encoding='utf-8')), {'profile': 'main', 'page': 'status'})
-            self.assertFalse(command.with_suffix('.tmp').exists())
-            profiles = Path(directory) / 'profiles.json'
-            profiles.write_text((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'), encoding='utf-8')
-            tray.set_brightness(40, profiles)
-            self.assertEqual(json.loads(profiles.read_text(encoding='utf-8'))['display']['brightness'], 40)
+        folder = temp_folder(self)
+        command = folder / 'command.json'
+        tray.write_command({'profile': 'main', 'page': 'status'}, command)
+        self.assertEqual(json.loads(command.read_text(encoding='utf-8')), {'profile': 'main', 'page': 'status'})
+        self.assertFalse(command.with_suffix('.tmp').exists())
+        profiles = folder / 'profiles.json'
+        profiles.write_text((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'), encoding='utf-8')
+        tray.set_brightness(40, profiles)
+        self.assertEqual(json.loads(profiles.read_text(encoding='utf-8'))['display']['brightness'], 40)
 
     @unittest.skipIf(importlib.util.find_spec('pystray') is None, 'pystray is not installed')
     def test_tray_icon_is_a_nine_tile_mosaic_whose_top_right_tile_shows_the_status(self):
@@ -656,7 +649,3 @@ class HostTests(HostCase):
                 centers = [icon.getpixel((x + edge // 2, y + edge // 2))[:3] for x, y, edge in tiles]
                 expected = [color if tile is None else tile for tile in tray.TILE_COLORS]
                 self.assertEqual(centers, expected, f'{state} at {size}px')
-
-
-if __name__ == '__main__':
-    unittest.main()

@@ -31,9 +31,20 @@ jobs:
           # jobs: host code, host tests, docs. The jobs still report, because the "Protect main" ruleset waits for
           # their names. The host jobs always run in full.
           firmware=true
+          paths=(
+            '^esp/' '^vendor/' '^VERSION$' '^docker/t3-bridge/' '^\.github/workflows/'
+            '^tools/(fw_check|package_firmware)\.py$'
+            # the native tests, and the virtual panel with the tests that run on it
+            '^tests/(native|sim)/'
+            '^tests/(cache_bench|hardware_smoke|virtual_panel|fake_t3_server)\.py$'
+            '^tests/test_(virtual_panel|wifi_link|t3_bridge)\.py$'
+            '^tests/(__init__|repo|fakes|host_support|test_t3_link)\.py$'  # what those tests share with the host tests
+            # the host's half of the link to the panel
+            '^host/(panel_serial|host_runtime|panel_link|noise_link|account_service|t3_service|t3_link)\.py$'
+          )
           if [ "${{ github.event_name }}" = pull_request ]; then
             files=$(git diff --name-only HEAD^1 HEAD)
-            grep -qE '^(esp/|tests/native/|tests/sim/|tests/(test_)?virtual_panel\.py$|tests/hardware_smoke\.py$|host/panel_serial\.py$|host/host_runtime\.py$|host/(panel_link|noise_link|account_service|t3_service|t3_link)\.py$|tests/(test_wifi_link|test_t3_bridge|fake_t3_server)\.py$|docker/t3-bridge/|tools/fw_check\.py$|tests/cache_bench\.py$|tools/package_firmware\.py$|vendor/|VERSION$|\.github/workflows/)' <<< "$files" || firmware=false
+            grep -qE "$(printf '%s\n' "${paths[@]}")" <<< "$files" || firmware=false
           fi
           echo "firmware=$firmware" >> "$GITHUB_OUTPUT"
 

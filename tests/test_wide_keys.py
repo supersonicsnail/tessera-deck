@@ -1,18 +1,15 @@
 """Wide keys: a key two or three slots wide can show the music that plays or a timer's countdown."""
 import copy
-import json
-from pathlib import Path
-import sys
 import unittest
 from unittest.mock import Mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'host'))
+from repo import default_config
 from datetime import datetime
 import tesserad as deck
 import widgets
 from host_support import HostCase
 
-CONFIG = json.loads((Path(__file__).resolve().parents[1] / 'host/profiles.default.json').read_text(encoding='utf-8'))
+CONFIG = default_config()
 
 
 def page(*buttons):
@@ -108,7 +105,3 @@ class WidgetTests(HostCase):
         daemon.stats.raw = {'ram': 61.0}
         entry = daemon.current_buttons()[0]
         self.assertEqual((entry['span'], entry['label'], entry['progress']), (2, 'RAM 61%', 61))
-
-
-if __name__ == '__main__':
-    unittest.main()

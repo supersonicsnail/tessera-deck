@@ -9,7 +9,7 @@ import serial
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'host'))
-from host_runtime import port_baud  # noqa: E402 - the speed the host itself uses for this port
+from host_runtime import port_baud
 
 
 class Panel:

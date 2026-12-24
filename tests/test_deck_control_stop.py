@@ -8,8 +8,8 @@ from pathlib import Path
 
 import psutil
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'host'))
-import deck_control  # noqa: E402
+import repo  # noqa: F401
+import deck_control
 
 PARENT = ("import subprocess, sys, time\n"
           "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
@@ -67,7 +67,3 @@ class ControllerTests(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual(controller.children, [])
         self.assertIsNotNone(process.returncode)
-
-
-if __name__ == '__main__':
-    unittest.main()
