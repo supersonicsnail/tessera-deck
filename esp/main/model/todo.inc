@@ -162,7 +162,7 @@ void deck_model_todo_status(char *problem, size_t problem_size, bool *needs_sign
 }
 
 int deck_model_todo_waiting(void) { return LOCKED_GET(s_todo_op_count); }
-uint32_t deck_model_todo_version(void) { return s_todo_version; }
+uint32_t deck_model_todo_version(void) { return LOCKED_GET(s_todo_version); }
 
 /* Called with the lock held; false when the log is full. An op for the same item since the last clear is replaced: only
  * where it ends up matters. */
@@ -250,17 +250,17 @@ static bool todo_op_from_json(const cJSON *item, double last_seq, todo_op_t *out
     return true;
 }
 
-static bool read_saved_todo(const cJSON *json)
+/* Called with the lock held. */
+static bool todo_take_saved(const cJSON *json)
 {
-    const int count = todo_items_of(json, s_todo_stage, DECK_TODO_MAX);  /* once, at boot, before any list arrives */
+    const int count = todo_items_of(json, s_todo_scratch, DECK_TODO_MAX);
     const cJSON *ops = list_of(json, "ops", DECK_TODO_OPS_MAX), *seq = field(json, "seq"), *item;
     if (count < 0 || !ops || !cJSON_IsNumber(seq) || seq->valuedouble < 0) return false;
     todo_op_t parsed[DECK_TODO_OPS_MAX];
     int op_count = 0;
     cJSON_ArrayForEach(item, ops)
         if (!todo_op_from_json(item, seq->valuedouble, &parsed[op_count++])) return false;
-    model_lock();
-    memcpy(s_todo, s_todo_stage, sizeof(deck_todo_t) * (size_t)count);
+    memcpy(s_todo, s_todo_scratch, sizeof(deck_todo_t) * (size_t)count);
     s_todo_count = count;
     memcpy(s_todo_ops, parsed, sizeof(todo_op_t) * (size_t)op_count);
     s_todo_op_count = op_count;
@@ -268,8 +268,15 @@ static bool read_saved_todo(const cJSON *json)
     s_todo_sent = 0;
     COPY_FIELD(s_todo_synced, json, "at");
     ++s_todo_version;
-    model_unlock();
     return true;
+}
+
+static bool read_saved_todo(const cJSON *json)
+{
+    model_lock();
+    const bool ok = todo_take_saved(json);
+    model_unlock();
+    return ok;
 }
 
 bool deck_model_todo_restore(const char *json_text) { return read_json(json_text, read_saved_todo); }

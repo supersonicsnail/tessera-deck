@@ -113,9 +113,9 @@ int deck_model_rail(deck_rail_item_t *out, int max_out)
     return copy_list(out, max_out, s_rail.items, &s_rail.count, sizeof(s_rail.items[0]));
 }
 
-uint32_t deck_model_faders_version(void) { return s_faders_version; }
-uint32_t deck_model_stats_version(void) { return s_stats_version; }
-uint32_t deck_model_rail_version(void) { return s_rail_version; }
+uint32_t deck_model_faders_version(void) { return LOCKED_GET(s_faders_version); }
+uint32_t deck_model_stats_version(void) { return LOCKED_GET(s_stats_version); }
+uint32_t deck_model_rail_version(void) { return LOCKED_GET(s_rail_version); }
 
 static char s_endpoints[2][128];  /* the PC's speaker and microphone */
 void deck_model_set_endpoint(bool mic, const char *name) { LOCKED(COPY_TEXT(s_endpoints[mic], name)); }

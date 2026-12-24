@@ -78,7 +78,7 @@ void deck_model_t3_problem(char *out, size_t size, bool *needs_sign_in)
     model_unlock();
 }
 
-uint32_t deck_model_t3_version(void) { return s_t3_version; }
+uint32_t deck_model_t3_version(void) { return LOCKED_GET(s_t3_version); }
 
 /* ---- The opened thread -------------------------------------------------------------------------- */
 EXT_RAM_BSS_ATTR static deck_t3_detail_t s_t3_detail;
@@ -235,7 +235,7 @@ bool deck_model_t3_detail(deck_t3_detail_t *out)
     return open;
 }
 
-uint32_t deck_model_t3_detail_version(void) { return s_t3_detail_version; }
+uint32_t deck_model_t3_detail_version(void) { return LOCKED_GET(s_t3_detail_version); }
 
 /* Its message as text: the pieces arrive in order (the host sends them in one go). */
 static struct {
@@ -264,9 +264,12 @@ static bool read_t3_text(const cJSON *json)
     const char *id = text_of(json, "id");
     int index, pieces;
     if (!piece_of(json, 64, &index, &pieces) || !cJSON_IsString(text) || !handle_is_safe(id)) return false;
-    if (!s_message.text) s_message.text = malloc(DECK_T3_TEXT_MAX);  /* over the internal-RAM limit: lands in PSRAM */
-    if (!s_message.text) return false;
     model_lock();
+    if (!s_message.text) s_message.text = malloc(DECK_T3_TEXT_MAX);  /* over the internal-RAM limit: lands in PSRAM */
+    if (!s_message.text) {
+        model_unlock();
+        return false;
+    }
     if (index == 0) {  /* a new message starts: the UI stops reading the old one until this one is whole */
         s_message.done = false;
         s_message.used = 0;

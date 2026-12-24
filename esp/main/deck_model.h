@@ -98,6 +98,9 @@ void deck_model_init(void);
 /* Buttons */
 int deck_model_button_count(void);
 bool deck_model_get_button(int index, deck_button_t *out);
+/* Every key on show and the versions it belongs to, copied at once: with the two calls above a push or a swipe between
+ * two keys gives a mix of two pages. The versions may be NULL. Returns the count. */
+int deck_model_buttons(deck_button_t *out, int max_out, uint32_t *buttons_version, uint32_t *live_version);
 bool deck_model_replace_buttons(const deck_button_t *buttons, int count);
 uint32_t deck_model_buttons_version(void);
 /* The pages either side of the shown one (step -1 and +1), sent ahead by the host so a swipe can show them at once

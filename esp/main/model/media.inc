@@ -54,7 +54,7 @@ static bool read_discord(const cJSON *json)
 
 bool deck_model_discord_from_json(const char *json_text) { return read_json(json_text, read_discord); }
 void deck_model_discord(deck_discord_t *out) { LOCKED(if (out) *out = s_discord); }
-uint32_t deck_model_discord_version(void) { return s_discord_version; }
+uint32_t deck_model_discord_version(void) { return LOCKED_GET(s_discord_version); }
 
 EXT_RAM_BSS_ATTR static deck_spotify_now_t s_spotify_now, s_spotify_now_scratch;
 EXT_RAM_BSS_ATTR static deck_spotify_list_t s_spotify_list, s_spotify_list_scratch;
@@ -124,5 +124,5 @@ bool deck_model_spotify_now_from_json(const char *json_text) { return read_json(
 bool deck_model_spotify_list_from_json(const char *json_text) { return read_json(json_text, read_spotify_list); }
 void deck_model_spotify_now(deck_spotify_now_t *out) { LOCKED(if (out) *out = s_spotify_now); }
 void deck_model_spotify_list(deck_spotify_list_t *out) { LOCKED(if (out) *out = s_spotify_list); }
-uint32_t deck_model_spotify_now_version(void) { return s_spotify_now_version; }
-uint32_t deck_model_spotify_list_version(void) { return s_spotify_list_version; }
+uint32_t deck_model_spotify_now_version(void) { return LOCKED_GET(s_spotify_now_version); }
+uint32_t deck_model_spotify_list_version(void) { return LOCKED_GET(s_spotify_list_version); }

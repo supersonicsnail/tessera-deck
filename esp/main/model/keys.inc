@@ -64,6 +64,18 @@ bool deck_model_get_button(int index, deck_button_t *out)
     return ok;
 }
 
+int deck_model_buttons(deck_button_t *out, int max_out, uint32_t *buttons_version, uint32_t *live_version)
+{
+    if (!out || max_out <= 0) return 0;
+    model_lock();
+    const int count = s_button_count < max_out ? s_button_count : max_out;
+    memcpy(out, s_buttons, buttons_size(count));
+    if (buttons_version) *buttons_version = s_buttons_version;
+    if (live_version) *live_version = s_live_version;
+    model_unlock();
+    return count;
+}
+
 /* Clears what a key can change without being built again. */
 static void clear_live_values(deck_button_t *button)
 {
@@ -102,9 +114,8 @@ bool deck_model_replace_buttons(const deck_button_t *buttons, int count)
     return true;
 }
 
-/* Read without the lock: a uint32 read is atomic enough. */
-uint32_t deck_model_buttons_version(void) { return s_buttons_version; }
-uint32_t deck_model_live_version(void) { return s_live_version; }
+uint32_t deck_model_buttons_version(void) { return LOCKED_GET(s_buttons_version); }
+uint32_t deck_model_live_version(void) { return LOCKED_GET(s_live_version); }
 
 /* ---- The page's name and place ------------------------------------------------------------------ */
 void deck_model_set_context(const char *profile, const char *page, bool can_go_back)
@@ -132,7 +143,7 @@ void deck_model_set_context_at(const char *profile, const char *page, bool can_g
 }
 
 deck_context_t deck_model_context(void) { return LOCKED_GET(s_context); }
-uint32_t deck_model_context_version(void) { return s_context_version; }
+uint32_t deck_model_context_version(void) { return LOCKED_GET(s_context_version); }
 
 /* ---- Pages either side (the page cache) --------------------------------------------------------- */
 static neighbour_t *neighbour_at(int step)
@@ -179,7 +190,7 @@ int deck_model_neighbour(int step, deck_button_t *out, int max_out, char *page, 
 uint32_t deck_model_neighbour_version(int step)
 {
     const neighbour_t *n = neighbour_at(step);
-    return n ? n->version : 0;
+    return n ? LOCKED_GET(n->version) : 0;
 }
 
 void deck_model_clear_neighbours(void)
