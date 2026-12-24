@@ -1,12 +1,8 @@
 """The right-click menu of the Linux tray icon: what it lists, how clicks are routed, and a real Tk menu on Xvfb."""
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from platform_marks import linux_only_module
 linux_only_module(__name__)
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -15,8 +11,7 @@ import types
 import unittest
 import unittest.mock
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+import repo  # noqa: F401
 try:
     import pystray
 except ImportError:  # the host's venv has it; a bare system Python may not
@@ -284,7 +279,3 @@ class FallbackTests(unittest.TestCase):
             while 'stop' not in calls and time.time() < deadline:
                 time.sleep(0.1)
         self.assertEqual(calls, ['stop'])
-
-
-if __name__ == '__main__':
-    unittest.main()

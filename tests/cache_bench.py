@@ -30,9 +30,9 @@ from unittest.mock import patch
 from PIL import Image, ImageDraw, ImageOps
 
 import host_support  # puts host/ on the path
-import key_grid  # noqa: E402
-import panel_serial  # noqa: E402
-from deck_assets import Assets  # noqa: E402
+import key_grid
+import panel_serial
+from deck_assets import Assets
 
 NEXT_KEY = 18  # the key that goes to the next page; the live keys sit just before it
 UI_TICK = 0.040  # the panel takes up a new layout on its next UI tick: lv_timer_create(update, 40, ...) in esp/main/ui/ui.cpp

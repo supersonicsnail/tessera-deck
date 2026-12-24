@@ -1,16 +1,14 @@
 """The Linux default profile: it is valid, its shell commands parse, no Windows launcher is left, and it is up to date."""
 import json
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import ROOT, default_config
 sys.path.insert(0, str(ROOT / 'tools'))
-from platform_marks import linux_only  # noqa: E402
+from platform_marks import linux_only
 import action_runner
 import config_store
 import make_linux_defaults
@@ -40,7 +38,7 @@ class LinuxDefaultTests(unittest.TestCase):
         tesserad.validate_config(config_store.migrate(json.loads(json.dumps(LINUX))))
 
     def test_it_is_what_the_generator_makes_from_the_windows_default(self):
-        windows = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+        windows = default_config()
         self.assertEqual(make_linux_defaults.convert(windows), LINUX, 'run python tools/make_linux_defaults.py')
 
     def test_no_windows_launcher_or_variable_is_left_in_a_command(self):
@@ -104,7 +102,3 @@ class LinuxDefaultTests(unittest.TestCase):
         commands = [action['command'] for action in actions() if action.get('type') == 'shell']
         for tool in ('claude -c', 'claude -r', 'codex resume --last'):
             self.assertTrue(any(command.endswith(f'-e {tool}) || ') or f'-e {tool})' in command for command in commands), tool)
-
-
-if __name__ == '__main__':
-    unittest.main()

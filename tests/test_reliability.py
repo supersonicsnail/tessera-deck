@@ -1,24 +1,16 @@
 """Queue backpressure, the slow lane, stale input, reconnect policy and bounded command execution."""
-from pathlib import Path
 import sys
 import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import default_config
 import tesserad as deck
-import host_support  # noqa: E402
+from host_support import mock_daemon
 from platform_windows import input as win_input
 from action_runner import Busy, CommandFailed, run_command
 from host_runtime import SuspendableRLock
-
-
-def make_daemon():
-    daemon = host_support.test_daemon(port='TEST', no_focus=True)
-    daemon.panel, daemon.log, daemon.publish_runtime = Mock(), Mock(), Mock()
-    return daemon
 
 
 def slow_button(daemon, actions):
@@ -31,7 +23,7 @@ def slow_button(daemon, actions):
 
 class QueueTests(unittest.TestCase):
     def test_a_full_queue_rejects_loudly_and_is_counted(self):
-        daemon = make_daemon()
+        daemon = mock_daemon()
         for index in range(deck.JOB_QUEUE_SIZE):
             daemon.submit(('var', f'v{index}', '1'))
         with self.assertRaises(Busy):
@@ -41,7 +33,7 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(daemon.jobs.qsize(), deck.JOB_QUEUE_SIZE)
 
     def test_multi_job_submit_is_all_or_nothing(self):
-        daemon = make_daemon()
+        daemon = mock_daemon()
         for index in range(deck.JOB_QUEUE_SIZE - 2):
             daemon.submit(('var', f'v{index}', '1'))
         with self.assertRaises(Busy):
@@ -49,21 +41,21 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(daemon.jobs.qsize(), deck.JOB_QUEUE_SIZE - 2)
 
     def test_queued_presses_from_before_a_reconnect_are_dropped_but_other_jobs_survive(self):
-        daemon = make_daemon()
+        daemon = mock_daemon()
         daemon.submit(('press', 1, None, False, time.monotonic()), ('var', 'keep', '1'), ('api-press', 2))
         daemon.drop_queued_presses()
         self.assertEqual(daemon.jobs.get_nowait()[0], 'var')
         self.assertTrue(daemon.jobs.empty())
 
     def test_stale_presses_are_dropped_instead_of_replayed(self):
-        daemon = make_daemon()
+        daemon = mock_daemon()
         daemon.start_press = Mock()
         daemon.handle_job(('press', 1, None, False, time.monotonic() - deck.STALE_PRESS_SECONDS - 1))
         daemon.start_press.assert_not_called()
         self.assertEqual(daemon.dropped_jobs, 1)
 
     def test_panel_jobs_are_dropped_while_disconnected_but_state_jobs_still_run(self):
-        daemon = make_daemon()
+        daemon = mock_daemon()
         daemon.panel = None
         daemon.submit(('press', 1, None, False, time.monotonic()), ('var', 'who', 'Ada'))
         worker = threading.Thread(target=daemon.worker_loop, daemon=True)
@@ -77,7 +69,7 @@ class QueueTests(unittest.TestCase):
 
 class SlowLaneTests(unittest.TestCase):
     def test_a_waiting_button_does_not_block_other_work_and_ignores_a_second_press(self):
-        daemon = make_daemon()
+        daemon = mock_daemon()
         started, release = threading.Event(), threading.Event()
 
         def blocked(command, timeout, stop):
@@ -102,7 +94,7 @@ class SlowLaneTests(unittest.TestCase):
         self.assertTrue(daemon.last_action['ok'])
 
     def test_slow_lane_is_bounded(self):
-        daemon = make_daemon()
+        daemon = mock_daemon()
         gate = threading.Event()
         daemon.profile, daemon.page = 'main', 'main'
         page = daemon.config['profiles']['main']['pages']['main']
@@ -195,7 +187,7 @@ class MouseTests(unittest.TestCase):
             button['actions'] = [dict(bad, type='mouse')]
             with self.assertRaises(ValueError, msg=repr(bad)):
                 deck.validate_config(config)
-        daemon = make_daemon()
+        daemon = mock_daemon()
         with patch.object(deck, 'send_mouse') as send:
             daemon.run_action({'type': 'mouse', 'op': 'scroll', 'amount': 2})
         send.assert_called_once_with('scroll', 0, 0, 2)
@@ -234,7 +226,7 @@ class TypingTests(unittest.TestCase):
             button['actions'] = [{'type': 'text', 'text': 'hi', 'delay_ms': bad}]
             with self.assertRaises(ValueError, msg=repr(bad)):
                 deck.validate_config(config)
-        daemon = make_daemon()
+        daemon = mock_daemon()
         daemon.profile, daemon.page = 'main', 'main'
         page = daemon.config['profiles']['main']['pages']['main']
         page[0]['actions'] = [{'type': 'text', 'text': 'hi', 'delay_ms': 30}]
@@ -244,13 +236,12 @@ class TypingTests(unittest.TestCase):
 
 
 def json_defaults():
-    import json
-    return json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+    return default_config()
 
 
 class ConcurrencyTests(unittest.TestCase):
     def test_many_threads_submitting_while_the_worker_runs_lose_nothing_and_never_deadlock(self):
-        daemon = make_daemon()
+        daemon = mock_daemon()
         worker = threading.Thread(target=daemon.worker_loop, daemon=True)
         worker.start()
 
@@ -277,7 +268,3 @@ class ConcurrencyTests(unittest.TestCase):
         self.assertEqual(len(daemon.custom_vars) + daemon.dropped_jobs, 400,
                          'every request was either run or counted as rejected')
         self.assertLess(time.monotonic() - started, 20)
-
-
-if __name__ == '__main__':
-    unittest.main()

@@ -1,11 +1,10 @@
 """Checks that keep the docs, CI and native test stubs in step with the code."""
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
+from repo import ROOT
 
 
 def read(path):
@@ -75,7 +74,3 @@ class RepoHygieneTests(unittest.TestCase):
         bare = [f'{page.name}: {line.strip()}' for page in pages for line in page.read_text(encoding='utf-8').splitlines()
                 if re.search(r'(?<![\w\\/.])python\s+host\\deckctl\.py', line)]
         self.assertEqual(bare, [])
-
-
-if __name__ == '__main__':
-    unittest.main()

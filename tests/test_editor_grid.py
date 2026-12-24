@@ -175,7 +175,3 @@ return {before, after: buttons().map(b => b.id), work: workGrid(), back: storedP
 config = {profiles: {p: editProfile({match: [], pages: {main: []}}, [7, 4])}}; profile = 'p'; page = 'main';
 return [valueProblem({type: 'press', id: 28}, ['main']), valueProblem({type: 'press', id: 29}, ['main'])];''')
         self.assertEqual(found, ['', 'use a key number from 1 to 28'])
-
-
-if __name__ == '__main__':
-    unittest.main()
