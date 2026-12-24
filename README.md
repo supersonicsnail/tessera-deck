@@ -37,7 +37,7 @@ This is a fork of [Tessera](https://github.com/catorendal-a11y/tessera-deck), re
 | ✅ **To-do screen** | Synced both ways with Google Tasks and kept on the panel, so ticks made while the PC is off reach Google later. |
 | ✅ **Discord screen** | Local RPC voice controls (mute, deafen, leave, quick-join channels, speaking indicators) and Mixer-style per-user volume faders. |
 | ✅ **Swipes and the away clock** | One finger swipes pages, two fingers swipe profiles. Without its PC the panel shows a network clock, then goes dark. |
-| 🧪 **Wi-Fi** | 5 GHz Wi-Fi verified on the real Waveshare board (−35 dBm, 620/620 frames at 60 fps under traffic), with 5 GHz preference, 30 s C5 watchdog, network picker (*Find networks*) and editor Wi-Fi OTA. Still to verify on hardware: 24 h SDIO soak, SDIO 40 MHz, real-radio Wi-Fi OTA and Windows firewall/mDNS. |
+| 🧪 **Wi-Fi** | 5 GHz Wi-Fi verified on the real Waveshare board (−35 dBm, 620/620 frames at 60 fps under traffic), with 5 GHz preference, 30 s C5 watchdog, network picker (*Find networks*) and editor Wi-Fi OTA. Pairing, updates over Wi-Fi and a 6¼-hour run worked on the board from a Linux computer ([measurements](docs/WIFI.md#to-check-on-the-board)). Still to verify: a 24 h run, SDIO 40 MHz and Windows firewall/mDNS. |
 | ⏳ **First release** | No release of this fork is published yet. Until then, build from source ([Install](docs/INSTALL.md#flash-from-source)). |
 
 The [roadmap](docs/ROADMAP.md) lists what is not done yet.
