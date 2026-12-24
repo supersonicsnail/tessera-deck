@@ -1,13 +1,11 @@
 #pragma once
 
-/* Tessera shared model: the single source of truth for deck buttons,
- * navigation context and press events.
+/* Tessera shared model: everything the host sends and the panel shows, and what the panel sends back.
  *
  * Thread contract: every accessor takes the internal mutex and copies
  * data in/out, so the USB console task and the LVGL timer can both use
- * it without sharing pointers. UI refresh is driven
- * by the monotonically increasing version counters, never by callbacks
- * from other tasks. */
+ * it without sharing pointers. UI refresh is driven by the monotonically
+ * increasing version counters, never by callbacks from other tasks. */
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -232,7 +230,9 @@ bool deck_model_t3_detail_from_json(const char *json_text);  /* {id,n,p,s,q:[{h,
 bool deck_model_t3_detail(deck_t3_detail_t *out);             /* false: no thread is open */
 void deck_model_t3_detail_clear(void);                        /* the panel closed the thread */
 uint32_t deck_model_t3_detail_version(void);
+/* One page of the settled threads (AD_T3 with "history":true); `out` holds DECK_T3_MAX. prev, more: other pages exist. */
 int deck_model_t3_history(deck_t3_lane_t *out, bool *prev, bool *more);
+/* The message as a picture: {id,i,n,w,h,d}, base64 characters from i of n. Taken once, whole; heap_caps_free it. */
 bool deck_model_t3_tile_from_json(const char *line);
 uint8_t *deck_model_t3_take_picture(const char *id, int width, int *height);
 bool deck_model_t3_text_from_json(const char *json_text);    /* {id,i,n,t}: piece i of n of the message */
@@ -335,7 +335,7 @@ typedef struct {
 bool deck_model_rail_from_json(const char *json_text);  /* {"rail":[{"k":"keys"},{"k":"page","i":"lc:e0e8","p":"Chrome","g":"main"}]} */
 int deck_model_rail(deck_rail_item_t *out, int max_out);
 uint32_t deck_model_rail_version(void);
-/* The host can bring one of the screens to the front (AD_VIEW): 0 keys, 1 T3, 2 mixer, 3 status, 4 to-do, 5 discord, 6 spotify. */
+/* Where the user is, so the panel comes back there after a restart. */
 typedef struct {
     uint16_t scroll;
     uint8_t view, todo_page;
@@ -344,8 +344,10 @@ typedef struct {
 } deck_place_t;
 void deck_model_set_place(const deck_place_t *place);
 void deck_model_place(deck_place_t *out);
+/* The names of the PC's speaker and microphone. */
 void deck_model_set_endpoint(bool mic, const char *name);
 void deck_model_endpoint(bool mic, char *out, size_t size);
+/* The host can bring one of the screens to the front (AD_VIEW): 0 keys, 1 T3, 2 mixer, 3 status, 4 to-do, 5 discord, 6 spotify. */
 void deck_model_request_view(int view);
 int deck_model_take_view_request(void); /* -1 when nothing is pending */
 /* A touch the host must hear about (a T3 button, a fader): one ready JSON line, sent by the USB console. */
