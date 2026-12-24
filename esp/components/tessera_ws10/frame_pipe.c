@@ -34,7 +34,13 @@
 #include "esp_lcd_panel_ops.h"
 #include "driver/ppa.h"
 #include "esp_private/async_memcpy_dma2d.h"
+/* On the chip the DMA2D is driven directly; the virtual panel has ESP-IDF's async_memcpy in its place, and no slab. */
 #if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32P4)
+#define ON_CHIP 1
+#else
+#define ON_CHIP 0
+#endif
+#if ON_CHIP
 #include <stdatomic.h>
 #include "esp_cache.h"
 #include "esp_private/esp_cache_private.h"
@@ -48,6 +54,7 @@
 #include "lvgl_private.h"  /* the display's list of invalidated areas, read at the start of each frame */
 #include "turned_draw.h"
 #include "bsp/esp-bsp.h"  /* bsp_tl_rec: the timeline (FQ_TL) */
+#include "json_append.h"
 
 static const char *TAG = "frame";
 
@@ -67,15 +74,13 @@ static const char *TAG = "frame";
  * application makes later). Taller stripes are tried first and given up for shorter ones if they would leave less. */
 #define INTERNAL_RESERVE  (128 * 1024)
 #define MIN_STRIPE_LINES  32
-/* Tile columns when the UI gives no cuts: this wide (landscape). */
-#define TILE_DEFAULT_W  160
 #define TILE_CUTS_MAX   24
 /* A frame whose own work fits a scan, and how far into a scan one may still begin. */
 #define RECOVER_WORK_US 15000
 #define SIT_OUT_US 10000
 /* Rows of the background tile the glide fills its gaps from (the box height wide). */
 #define GLIDE_TILE_ROWS 64
-/* DMA2D bursts for the glide's copies: 128 bytes copy a swipe's 1.6 MB in 11.5 ms, 64 bytes in 17 (FQ_COPY). */
+/* DMA2D bursts: 128 bytes copy a swipe's 1.6 MB in 11.5 ms, 64 bytes in 17 (FQ_COPY). */
 #ifndef GLIDE_DMA2D_BURST
 #define GLIDE_DMA2D_BURST 128
 #endif
@@ -86,7 +91,7 @@ static const char *TAG = "frame";
 /* Frames the trace keeps between two reads (FQ_TRACE): over four seconds at 60 Hz. */
 #define TRACE_LEN         256
 
-#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32P4)
+#if ON_CHIP
 typedef struct {
     dma2d_descriptor_t *tx_desc;
     dma2d_descriptor_t *rx_desc;
@@ -151,7 +156,7 @@ typedef struct {
     uint16_t *glide_tile;            /* GLIDE_TILE_ROWS x fb_w pixels of the background, PSRAM */
     uint16_t glide_tile_bg;
     int32_t glide_tile_h;            /* the row length the tile was filled for (0: not yet) */
-#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32P4)
+#if ON_CHIP
     dma2d_pool_handle_t dma2d_pool;
     size_t desc_sync_size;
     bool dma2d_check_align;
@@ -159,8 +164,10 @@ typedef struct {
 #else
     async_memcpy_dma2d_handle_t dma2d;
 #endif
-    SemaphoreHandle_t glide_done;
-    int glide_pending;               /* copies issued and not yet waited for */
+    /* Copies into the back buffer by the DMA2D, the glide's and those that bring it up to date (stripes have
+     * stripe_done). */
+    SemaphoreHandle_t copies_done;   /* given once for each that finished */
+    int copies_pending;              /* issued and not yet waited for */
     volatile uint32_t shown_scan;
 } pipe_t;
 
@@ -219,7 +226,7 @@ static IRAM_ATTR bool on_scan_done(esp_lcd_panel_handle_t panel, esp_lcd_dpi_pan
 
 /* --------------------------------------------------------------------------------------------------- helpers */
 
-static void glide_wait(pipe_t *pipe, int n);
+static void copies_wait(pipe_t *pipe, int n);
 static void cull_restore_all(void);
 static bool pipe_has_dma2d(const pipe_t *pipe);
 static esp_err_t dma2d_copy_2d(pipe_t *pipe, const void *src, uint32_t src_stride, uint32_t src_h,
@@ -227,38 +234,20 @@ static esp_err_t dma2d_copy_2d(pipe_t *pipe, const void *src, uint32_t src_strid
                                uint32_t dst_x, uint32_t dst_y, uint32_t copy_w, uint32_t copy_h,
                                bool sync_src, SemaphoreHandle_t done_sem);
 
-/* Copy one panel area from the front buffer into the back buffer: by the DMA2D (about twice the PPA's speed, FQ_COPY),
- * not waited for (end_frame waits, or the caller), or else by the PPA. */
-static void copy_from_front(pipe_t *pipe, const lv_area_t *area)
+/* A PPA copy with no turn, waited for: `w` x `h` pixels at (sx, sy) of a `src_w` x `src_h` picture to (x, y) of the back
+ * buffer. */
+static ppa_srm_oper_config_t ppa_copy_op(const pipe_t *pipe, const void *src, int32_t src_w, int32_t src_h, int32_t sx,
+                                         int32_t sy, int32_t x, int32_t y, int32_t w, int32_t h)
 {
-    if (pipe_has_dma2d(pipe)) {
-        esp_err_t err;
-        if (pipe->glide_pending >= DMA2D_BACKLOG) {
-            glide_wait(pipe, 1);
-        }
-        while ((err = dma2d_copy_2d(pipe, pipe->fb[!pipe->back], (uint32_t)pipe->fb_w, (uint32_t)pipe->fb_h,
-                                    (uint32_t)area->x1, (uint32_t)area->y1,
-                                    pipe->fb[pipe->back], (uint32_t)pipe->fb_w, (uint32_t)pipe->fb_h,
-                                    (uint32_t)area->x1, (uint32_t)area->y1,
-                                    (uint32_t)lv_area_get_width(area), (uint32_t)lv_area_get_height(area),
-                                    false, pipe->glide_done)) == ESP_ERR_INVALID_STATE) {
-            glide_wait(pipe, 1);
-        }
-        if (err == ESP_OK) {
-            ++pipe->glide_pending;
-            pipe->stats.synced_px += (uint64_t)lv_area_get_size(area);
-            return;
-        }
-    }
-    const ppa_srm_oper_config_t op = {
+    return (ppa_srm_oper_config_t){
         .in = {
-            .buffer = pipe->fb[!pipe->back],
-            .pic_w = (uint32_t)pipe->fb_w,
-            .pic_h = (uint32_t)pipe->fb_h,
-            .block_w = (uint32_t)lv_area_get_width(area),
-            .block_h = (uint32_t)lv_area_get_height(area),
-            .block_offset_x = (uint32_t)area->x1,
-            .block_offset_y = (uint32_t)area->y1,
+            .buffer = src,
+            .pic_w = (uint32_t)src_w,
+            .pic_h = (uint32_t)src_h,
+            .block_w = (uint32_t)w,
+            .block_h = (uint32_t)h,
+            .block_offset_x = (uint32_t)sx,
+            .block_offset_y = (uint32_t)sy,
             .srm_cm = PPA_SRM_COLOR_MODE_RGB565,
         },
         .out = {
@@ -266,22 +255,57 @@ static void copy_from_front(pipe_t *pipe, const lv_area_t *area)
             .buffer_size = (uint32_t)pipe->fb_bytes,
             .pic_w = (uint32_t)pipe->fb_w,
             .pic_h = (uint32_t)pipe->fb_h,
-            .block_offset_x = (uint32_t)area->x1,
-            .block_offset_y = (uint32_t)area->y1,
+            .block_offset_x = (uint32_t)x,
+            .block_offset_y = (uint32_t)y,
             .srm_cm = PPA_SRM_COLOR_MODE_RGB565,
         },
         .rotation_angle = PPA_SRM_ROTATION_ANGLE_0,
         .scale_x = 1.0f,
         .scale_y = 1.0f,
         .mode = PPA_TRANS_MODE_BLOCKING,
-        .user_data = NULL,
     };
+}
+
+/* Copy one panel area from the front buffer into the back buffer: by the DMA2D (about twice the PPA's speed, FQ_COPY),
+ * not waited for (end_frame waits, or the caller), or else by the PPA. */
+static void copy_from_front(pipe_t *pipe, const lv_area_t *area)
+{
+    if (pipe_has_dma2d(pipe)) {
+        esp_err_t err;
+        if (pipe->copies_pending >= DMA2D_BACKLOG) {
+            copies_wait(pipe, 1);
+        }
+        while ((err = dma2d_copy_2d(pipe, pipe->fb[!pipe->back], (uint32_t)pipe->fb_w, (uint32_t)pipe->fb_h,
+                                    (uint32_t)area->x1, (uint32_t)area->y1,
+                                    pipe->fb[pipe->back], (uint32_t)pipe->fb_w, (uint32_t)pipe->fb_h,
+                                    (uint32_t)area->x1, (uint32_t)area->y1,
+                                    (uint32_t)lv_area_get_width(area), (uint32_t)lv_area_get_height(area),
+                                    false, pipe->copies_done)) == ESP_ERR_INVALID_STATE) {
+            copies_wait(pipe, 1);
+        }
+        if (err == ESP_OK) {
+            ++pipe->copies_pending;
+            pipe->stats.synced_px += (uint64_t)lv_area_get_size(area);
+            return;
+        }
+    }
+    const ppa_srm_oper_config_t op = ppa_copy_op(pipe, pipe->fb[!pipe->back], pipe->fb_w, pipe->fb_h, area->x1, area->y1,
+                                                 area->x1, area->y1, lv_area_get_width(area), lv_area_get_height(area));
     if (ppa_do_scale_rotate_mirror(pipe->ppa, &op) != ESP_OK) {
         ESP_LOGW(TAG, "copy of %d,%d %dx%d failed", (int)area->x1, (int)area->y1, (int)lv_area_get_width(area),
                  (int)lv_area_get_height(area));
         return;
     }
     pipe->stats.synced_px += (uint64_t)lv_area_get_size(area);
+}
+
+/* "The whole screen changed" (-1) written out as an area. */
+static void changed_whole(pipe_t *pipe)
+{
+    if (pipe->changed_n < 0) {
+        pipe->changed[0] = (lv_area_t){0, 0, pipe->fb_w - 1, pipe->fb_h - 1};
+        pipe->changed_n = 1;
+    }
 }
 
 /* One step of bringing the back buffer up to date ahead of time: only while the panel no longer shows it, no frame is
@@ -291,16 +315,12 @@ static void sync_ahead(pipe_t *pipe)
     if (pipe->dry_run || pipe->swap_pending || pipe->in_frame || pipe->changed_n == 0) {
         return;
     }
-    if (pipe->changed_n < 0) {
-        const lv_area_t whole = {0, 0, pipe->fb_w - 1, pipe->fb_h - 1};
-        pipe->changed[0] = whole;
-        pipe->changed_n = 1;
-    }
+    changed_whole(pipe);
     lv_area_t *owed = &pipe->changed[pipe->changed_n - 1];
     lv_area_t step = *owed;
     step.y2 = LV_MIN(owed->y2, owed->y1 + SYNC_STEP_ROWS - 1);
     copy_from_front(pipe, &step);
-    glide_wait(pipe, -1);  /* done before anything else may draw there */
+    copies_wait(pipe, -1);  /* done before anything else may draw there */
     pipe->stats.synced_ahead_px += (uint64_t)lv_area_get_size(&step);
     if (step.y2 == owed->y2) {
         --pipe->changed_n;
@@ -311,20 +331,20 @@ static void sync_ahead(pipe_t *pipe)
 
 /* ------------------------------------------------------------------------------------------------------ glide */
 
-/* Waits for `n` of the glide's copies (all of them: -1). */
-static void glide_wait(pipe_t *pipe, int n)
+/* Waits for `n` of the queued copies (all of them: -1). */
+static void copies_wait(pipe_t *pipe, int n)
 {
-    for (; pipe->glide_pending > 0 && n != 0; --n) {
-        if (xSemaphoreTake(pipe->glide_done, pdMS_TO_TICKS(PPA_TIMEOUT_MS)) != pdTRUE) {
+    for (; pipe->copies_pending > 0 && n != 0; --n) {
+        if (xSemaphoreTake(pipe->copies_done, pdMS_TO_TICKS(PPA_TIMEOUT_MS)) != pdTRUE) {
             ++pipe->stats.ppa_timeouts;
-            pipe->glide_pending = 0;
+            pipe->copies_pending = 0;
             return;
         }
-        --pipe->glide_pending;
+        --pipe->copies_pending;
     }
 }
 
-#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32P4)
+#if ON_CHIP
 static bool pipe_has_dma2d(const pipe_t *pipe)
 {
     return pipe->dma2d_pool != NULL;
@@ -472,7 +492,7 @@ static IRAM_ATTR bool on_glide_copied(async_memcpy_dma2d_handle_t mcp, async_mem
     (void)mcp;
     (void)event;
     BaseType_t woken = pdFALSE;
-    xSemaphoreGiveFromISR(((pipe_t *)arg)->glide_done, &woken);
+    xSemaphoreGiveFromISR(((pipe_t *)arg)->copies_done, &woken);
     return woken == pdTRUE;
 }
 
@@ -508,8 +528,8 @@ static void glide_copy(pipe_t *pipe, const void *src, int32_t stride, int32_t he
                        int32_t x, int32_t y)
 {
     esp_err_t err;
-    if (pipe->glide_pending >= DMA2D_BACKLOG) {
-        glide_wait(pipe, 1);  /* the queue is full: one done makes room */
+    if (pipe->copies_pending >= DMA2D_BACKLOG) {
+        copies_wait(pipe, 1);  /* the queue is full: one done makes room */
     }
     /* A fixed bottom row crops the moving rectangle, not the cached page's stride.
      * At 270 degrees the landscape top is at the far end of each source row. */
@@ -518,14 +538,14 @@ static void glide_copy(pipe_t *pipe, const void *src, int32_t stride, int32_t he
     while ((err = dma2d_copy_2d(pipe, src, (uint32_t)stride, (uint32_t)height, (uint32_t)start, (uint32_t)row,
                                 pipe->fb[pipe->back], (uint32_t)pipe->fb_w, (uint32_t)pipe->fb_h,
                                 (uint32_t)x, (uint32_t)y, (uint32_t)width, (uint32_t)rows,
-                                true, pipe->glide_done)) == ESP_ERR_INVALID_STATE) {
-        glide_wait(pipe, 1);
+                                true, pipe->copies_done)) == ESP_ERR_INVALID_STATE) {
+        copies_wait(pipe, 1);
     }
     if (err != ESP_OK) {
         ++pipe->stats.ppa_errors;
         return;
     }
-    ++pipe->glide_pending;
+    ++pipe->copies_pending;
     pipe->stats.glide_px += (uint64_t)width * (uint64_t)rows;
 }
 
@@ -584,6 +604,13 @@ static void glide_compose(pipe_t *pipe)
     ++pipe->stats.glide_frames;
 }
 
+static bool shows_on(const lv_obj_t *obj, const lv_area_t *box)
+{
+    lv_area_t at;
+    lv_obj_get_coords(obj, &at);
+    return !lv_obj_is_hidden(obj) && lv_area_is_on(&at, box);
+}
+
 /* Whether anything is drawn over the glide's object inside its box: later siblings of it and of every parent, and the
  * top and system layers. Then LVGL draws it all as usual. */
 static bool glide_covered(const pipe_t *pipe)
@@ -593,10 +620,7 @@ static bool glide_covered(const pipe_t *pipe)
         lv_obj_t *parent = lv_obj_get_parent(obj);
         const uint32_t n = lv_obj_get_child_count(parent);
         for (uint32_t i = (uint32_t)lv_obj_get_index(obj) + 1; i < n; ++i) {
-            lv_obj_t *above = lv_obj_get_child(parent, (int32_t)i);
-            lv_area_t at;
-            lv_obj_get_coords(above, &at);
-            if (!lv_obj_is_hidden(above) && lv_area_is_on(&at, box)) {
+            if (shows_on(lv_obj_get_child(parent, (int32_t)i), box)) {
                 return true;
             }
         }
@@ -604,15 +628,20 @@ static bool glide_covered(const pipe_t *pipe)
     lv_obj_t *layers[2] = {lv_display_get_layer_top(pipe->display), lv_display_get_layer_sys(pipe->display)};
     for (int l = 0; l < 2; ++l) {
         for (uint32_t i = 0; layers[l] && i < lv_obj_get_child_count(layers[l]); ++i) {
-            lv_obj_t *above = lv_obj_get_child(layers[l], (int32_t)i);
-            lv_area_t at;
-            lv_obj_get_coords(above, &at);
-            if (!lv_obj_is_hidden(above) && lv_area_is_on(&at, box)) {
+            if (shows_on(lv_obj_get_child(layers[l], (int32_t)i), box)) {
                 return true;
             }
         }
     }
     return false;
+}
+
+/* What LVGL draws this frame, replaced. */
+static void set_areas(lv_display_t *display, const lv_area_t *areas, int n)
+{
+    memcpy(display->inv_areas, areas, sizeof(lv_area_t) * (size_t)n);
+    memset(display->inv_area_joined, 0, sizeof(display->inv_area_joined));
+    display->inv_p = (uint16_t)n;
 }
 
 /* Takes the glide's box out of what LVGL draws this frame. False (nothing changed) when no area reaches it, the result
@@ -652,9 +681,7 @@ static bool glide_take(pipe_t *pipe, lv_display_t *display)
     if (!hit || glide_covered(pipe)) {
         return false;
     }
-    memcpy(display->inv_areas, out, sizeof(lv_area_t) * (size_t)n);
-    memset(display->inv_area_joined, 0, sizeof(display->inv_area_joined));
-    display->inv_p = (uint16_t)n;
+    set_areas(display, out, n);
     pipe->glide_panel = *box;
     lv_display_rotate_area(display, &pipe->glide_panel);
     return true;
@@ -695,11 +722,7 @@ static void begin_frame(pipe_t *pipe, lv_display_t *display)
         pipe->drawing[pipe->drawing_n++] = pipe->glide_panel;
     }
 
-    if (pipe->changed_n < 0) {
-        const lv_area_t whole = {0, 0, pipe->fb_w - 1, pipe->fb_h - 1};
-        pipe->changed[0] = whole;
-        pipe->changed_n = 1;
-    }
+    changed_whole(pipe);
     /* What the last frame changed and this one does not draw again: each changed area less every area drawn now
      * (a whole screen drawn in tiles covers it all, though no one tile does). */
     for (int i = 0; i < pipe->changed_n; ++i) {
@@ -744,7 +767,7 @@ static void begin_frame(pipe_t *pipe, lv_display_t *display)
 static void end_frame(pipe_t *pipe)
 {
     bsp_tl_rec("end_frame", 1);
-    glide_wait(pipe, -1);  /* the glide's copies are in place */
+    copies_wait(pipe, -1);  /* the glide's copies and the front buffer's are in place */
     /* Only the rows this frame touched need a cache write-back (the PPA wrote them by DMA, so it is cheap). */
     int32_t top = pipe->fb_h, bottom = 0;
     for (int i = 0; i < pipe->drawing_n; ++i) {
@@ -796,6 +819,17 @@ static void end_frame(pipe_t *pipe)
 
 /* ------------------------------------------------------------------------------------------------------ tiles */
 
+/* Where a tile that starts at `from` ends: just before the next cut, or at `to`. */
+static inline int32_t tile_end(const int16_t *cuts, int n, int32_t from, int32_t to)
+{
+    for (int k = 0; k < n; ++k) {
+        if (cuts[k] > from && cuts[k] <= to) {
+            return cuts[k] - 1;
+        }
+    }
+    return to;
+}
+
 /* Each invalidated area cut at the tile cuts (sorted landscape x and y where a tile may start), so a refresh walks
  * the widgets once per tile and each tile holds whole widgets. LVGL then draws them one after the other. */
 static void cut_into_tiles(pipe_t *pipe, lv_display_t *display)
@@ -817,21 +851,9 @@ static void cut_into_tiles(pipe_t *pipe, lv_display_t *display)
     for (int i = 0; i < n; ++i) {
         const lv_area_t *a = &in[i];
         for (int32_t x1 = a->x1; x1 <= a->x2;) {
-            int32_t x2 = a->x2;
-            for (int k = 0; k < pipe->nx; ++k) {
-                if (pipe->xcuts[k] > x1 && pipe->xcuts[k] <= x2) {
-                    x2 = pipe->xcuts[k] - 1;
-                    break;
-                }
-            }
+            const int32_t x2 = tile_end(pipe->xcuts, pipe->nx, x1, a->x2);
             for (int32_t y1 = a->y1; y1 <= a->y2;) {
-                int32_t y2 = a->y2;
-                for (int k = 0; k < pipe->ny; ++k) {
-                    if (pipe->ycuts[k] > y1 && pipe->ycuts[k] <= y2) {
-                        y2 = pipe->ycuts[k] - 1;
-                        break;
-                    }
-                }
+                const int32_t y2 = tile_end(pipe->ycuts, pipe->ny, y1, a->y2);
                 if (out == MAX_TILES) {
                     return;  /* drawn as LVGL had them */
                 }
@@ -883,14 +905,10 @@ static void cut_into_tiles(pipe_t *pipe, lv_display_t *display)
     if (out > LV_INV_BUF_SIZE) {
         return;
     }
-    memcpy(display->inv_areas, tiles, sizeof(lv_area_t) * (size_t)out);
-    memset(display->inv_area_joined, 0, sizeof(display->inv_area_joined));
-    display->inv_p = (uint16_t)out;
+    set_areas(display, tiles, out);
 }
 
-/* Before LVGL draws anything of a frame: the glide's box taken out, the rest cut into tiles, and the glide's copies
- * begun. A frame with nothing else to draw is the glide alone: LVGL then flushes nothing, so it is shown here. */
-#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32P4)
+#if ON_CHIP
 /* Lock-free 32-slot slab for transient per-frame LVGL allocations (lv_draw_task_t + draw descriptors + glyph scratch
  * buffers). Only active between LV_EVENT_RENDER_START and LV_EVENT_RENDER_READY so persistent widgets never occupy it;
  * eliminates ~300 multi_heap_malloc/free spinlock acquisitions per frame across both cores. */
@@ -959,11 +977,13 @@ static void render_ready(lv_event_t *event)
 }
 #endif
 
+/* Before LVGL draws anything of a frame: the glide's box taken out, the rest cut into tiles, and the glide's copies
+ * begun. A frame with nothing else to draw is the glide alone: LVGL then flushes nothing, so it is shown here. */
 static void render_start(lv_event_t *event)
 {
     pipe_t *pipe = &s_pipe;
     lv_display_t *display = lv_event_get_target(event);
-#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32P4)
+#if ON_CHIP
     atomic_store_explicit(&s_slab_on, true, memory_order_relaxed);
 #endif
     cull_restore_all();
@@ -1100,8 +1120,8 @@ static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
     pipe->stats.flushed_px += (uint64_t)w * (uint64_t)h;
     ++pipe->stats.stripes;
     if (turned && pipe_has_dma2d(pipe)) {
-        if (pipe->glide_pending >= DMA2D_BACKLOG - 1) {
-            glide_wait(pipe, 1);
+        if (pipe->copies_pending >= DMA2D_BACKLOG - 1) {
+            copies_wait(pipe, 1);
         }
         bsp_tl_rec("dma2d_flush", 1);
         esp_err_t err;
@@ -1109,8 +1129,8 @@ static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
                                     pipe->fb[pipe->back], (uint32_t)pipe->fb_w, (uint32_t)pipe->fb_h,
                                     (uint32_t)target.x1, (uint32_t)target.y1, in_w, in_h,
                                     true, pipe->stripe_done)) == ESP_ERR_INVALID_STATE &&
-               pipe->glide_pending > 0) {
-            glide_wait(pipe, 1);
+               pipe->copies_pending > 0) {
+            copies_wait(pipe, 1);
         }
         bsp_tl_rec("dma2d_flush", 0);
         if (err == ESP_OK) {
@@ -1128,32 +1148,15 @@ static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
                  esp_err_to_name(err));
         ++pipe->stats.ppa_errors;
     }
-    const ppa_srm_oper_config_t op = {
-        .in = {
-            .buffer = pixels,
-            .pic_w = in_w,
-            .pic_h = in_h,
-            .block_w = in_w,
-            .block_h = in_h,
-            .srm_cm = PPA_SRM_COLOR_MODE_RGB565,
-        },
-        .out = {
-            .buffer = pipe->fb[pipe->back],
-            .buffer_size = (uint32_t)pipe->fb_bytes,
-            .pic_w = (uint32_t)pipe->fb_w,
-            .pic_h = (uint32_t)pipe->fb_h,
-            .block_offset_x = (uint32_t)target.x1,
-            .block_offset_y = (uint32_t)target.y1,
-            .srm_cm = PPA_SRM_COLOR_MODE_RGB565,
-        },
-        /* LVGL's rotation steps and the PPA's angles have the same values (esp_lvgl_port relies on this too). */
-        .rotation_angle = turned ? PPA_SRM_ROTATION_ANGLE_0 : (ppa_srm_rotation_angle_t)lv_display_get_rotation(display),
-        .scale_x = 1.0f,
-        .scale_y = 1.0f,
-        /* The last stripe must be in place before the swap; the others finish while LVGL draws on. */
-        .mode = last ? PPA_TRANS_MODE_BLOCKING : PPA_TRANS_MODE_NON_BLOCKING,
-        .user_data = last ? NULL : pipe,
-    };
+    ppa_srm_oper_config_t op = ppa_copy_op(pipe, pixels, (int32_t)in_w, (int32_t)in_h, 0, 0, target.x1, target.y1,
+                                           (int32_t)in_w, (int32_t)in_h);
+    if (!turned) {  /* LVGL's rotation steps and the PPA's angles have the same values (esp_lvgl_port relies on this too). */
+        op.rotation_angle = (ppa_srm_rotation_angle_t)lv_display_get_rotation(display);
+    }
+    if (!last) {  /* the last stripe must be in place before the swap; the others finish while LVGL draws on */
+        op.mode = PPA_TRANS_MODE_NON_BLOCKING;
+        op.user_data = pipe;
+    }
     bsp_tl_rec("ppa_srm", 1);
     const esp_err_t err = ppa_do_scale_rotate_mirror(pipe->ppa, &op);
     bsp_tl_rec("ppa_srm", 0);
@@ -1292,6 +1295,93 @@ static void pace_start(pipe_t *pipe, lv_display_t *display)
 
 /* ----------------------------------------------------------------------------------------------------- start */
 
+typedef struct {
+    void *buffer[2];
+    size_t bytes;       /* of each */
+    uint32_t lines;
+    bool internal;
+} stripes_t;
+
+static bool stripes_take(stripes_t *s, int32_t screen_w, int32_t lines, uint32_t caps)
+{
+    s->lines = (uint32_t)lines;
+    s->bytes = (size_t)screen_w * (size_t)lines * sizeof(uint16_t);
+    s->buffer[0] = heap_caps_aligned_calloc(64, 1, s->bytes, caps);
+    s->buffer[1] = s->buffer[0] ? heap_caps_aligned_calloc(64, 1, s->bytes, caps) : NULL;
+    return s->buffer[1] != NULL;
+}
+
+/* Landscape stripes, full width, of s->lines lines or fewer. RGB565: two bytes a pixel. Taller stripes mean fewer passes
+ * over the widgets per frame (LVGL walks the whole tree for each stripe) and, drawn turned, longer rows in the frame
+ * buffer: a 64-line stripe lands as rows of 128 bytes, one PSRAM cache line, where a 32-line one writes half lines. They
+ * are tried in internal RAM from s->lines down to 32 lines, keeping INTERNAL_RESERVE free above 32; else PSRAM at 32
+ * lines. */
+static esp_err_t stripes_alloc(stripes_t *s, int32_t panel_w, int32_t panel_h, lv_display_rotation_t rotation, uint32_t caps)
+{
+    const int32_t screen_w = (rotation == LV_DISPLAY_ROTATION_90 || rotation == LV_DISPLAY_ROTATION_270) ? panel_h : panel_w;
+    const bool want_internal = (caps & MALLOC_CAP_SPIRAM) == 0;
+    const int32_t wanted = (int32_t)s->lines;
+    for (int32_t lines = wanted; want_internal && lines > 0 && (lines == wanted || lines >= MIN_STRIPE_LINES); lines -= 16) {
+        /* The reserve guards the taller stripes only: 32 lines in internal RAM are taken whenever they fit, as
+         * before taller stripes, since PSRAM stripes are much slower to draw. */
+        if (stripes_take(s, screen_w, lines, caps) &&
+            (lines <= MIN_STRIPE_LINES || heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >= INTERNAL_RESERVE)) {
+            s->internal = true;
+            return ESP_OK;
+        }
+        heap_caps_free(s->buffer[0]);
+        heap_caps_free(s->buffer[1]);
+    }
+    if (want_internal) {
+        ESP_LOGW(TAG, "no room for draw buffers in internal RAM (caps 0x%x); using PSRAM", (unsigned)caps);
+    }
+    return stripes_take(s, screen_w, MIN_STRIPE_LINES, MALLOC_CAP_SPIRAM) ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+#if ON_CHIP
+/* A pool of the DMA2D and the descriptors of DMA2D_SLOTS copies. False: the PPA does it all. */
+static bool dma2d_open(pipe_t *pipe, const void *stripe)
+{
+    const dma2d_pool_config_t pool_cfg = {.pool_id = 0};
+    if (dma2d_acquire_pool(&pool_cfg, &pipe->dma2d_pool) != ESP_OK) {
+        return false;
+    }
+    size_t align = 0;
+    esp_cache_get_alignment(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA, &align);
+    align = LV_MAX(align, DMA2D_LL_DESC_ALIGNMENT);
+    pipe->desc_sync_size = LV_MAX(align, sizeof(dma2d_descriptor_t));
+    for (int i = 0; i < DMA2D_SLOTS; ++i) {
+        fast_dma2d_slot_t *slot = &pipe->dma2d_slots[i];
+        slot->tx_desc = heap_caps_aligned_calloc(align, 1, pipe->desc_sync_size, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+        slot->rx_desc = heap_caps_aligned_calloc(align, 1, pipe->desc_sync_size, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+        slot->placeholder = calloc(1, SIZEOF_DMA2D_TRANS_T);
+        slot->cfg = (dma2d_trans_config_t){
+            .tx_channel_num = 1,
+            .rx_channel_num = 1,
+            .channel_flags = DMA2D_CHANNEL_FUNCTION_FLAG_SIBLING,
+            .on_job_picked = fast_dma2d_on_picked,
+            .user_config = slot,
+        };
+        atomic_init(&slot->busy, false);
+        if (!slot->tx_desc || !slot->rx_desc || !slot->placeholder) {
+            dma2d_release_pool(pipe->dma2d_pool);
+            pipe->dma2d_pool = NULL;
+            return false;
+        }
+    }
+    pipe->dma2d_check_align = dma2d_get_buffer_alignment_constraint(pipe->fb[0]) > 1 ||
+                              dma2d_get_buffer_alignment_constraint(stripe) > 1;
+    return true;
+}
+#else
+static bool dma2d_open(pipe_t *pipe, const void *stripe)
+{
+    (void)stripe;
+    const async_memcpy_dma2d_config_t config = {.backlog = DMA2D_BACKLOG, .dma_burst_size = GLIDE_DMA2D_BURST};
+    return esp_async_memcpy_install_dma2d(&config, &pipe->dma2d) == ESP_OK;
+}
+#endif
+
 esp_err_t frame_pipe_start(esp_lcd_panel_handle_t panel, int32_t panel_w, int32_t panel_h, lv_display_rotation_t rotation,
                            uint32_t stripe_lines, uint32_t buffer_caps, lv_display_t **out)
 {
@@ -1330,110 +1420,36 @@ esp_err_t frame_pipe_start(esp_lcd_panel_handle_t panel, int32_t panel_w, int32_
     ESP_RETURN_ON_ERROR(esp_lcd_dpi_panel_register_event_callbacks(panel, &panel_callbacks, pipe), TAG,
                         "panel callback not set");
 
-    /* Landscape stripes, full width. RGB565: two bytes a pixel. Taller stripes mean fewer passes over the widgets per
-     * frame (LVGL walks the whole tree for each stripe) and, drawn turned, longer rows in the frame buffer: a 64-line
-     * stripe lands as rows of 128 bytes, one PSRAM cache line, where a 32-line one writes half lines. They are tried
-     * in internal RAM from `stripe_lines` down to 32 lines, keeping INTERNAL_RESERVE free above 32; else PSRAM at 32 lines. */
-    const int32_t screen_w = (rotation == LV_DISPLAY_ROTATION_90 || rotation == LV_DISPLAY_ROTATION_270) ? panel_h : panel_w;
-    const bool want_internal = (buffer_caps & MALLOC_CAP_SPIRAM) == 0;
-    void *first = NULL, *second = NULL;
-    bool internal = false;
-    size_t buffer_bytes = 0;
-    for (int32_t lines = (int32_t)stripe_lines; want_internal && lines > 0 && (lines == (int32_t)stripe_lines || lines >= MIN_STRIPE_LINES);
-         lines -= 16) {
-        buffer_bytes = (size_t)screen_w * lines * sizeof(uint16_t);
-        first = heap_caps_aligned_calloc(64, 1, buffer_bytes, buffer_caps);
-        second = first ? heap_caps_aligned_calloc(64, 1, buffer_bytes, buffer_caps) : NULL;
-        /* The reserve guards the taller stripes only: 32 lines in internal RAM are taken whenever they fit, as
-         * before taller stripes, since PSRAM stripes are much slower to draw. */
-        if (first && second && (lines <= MIN_STRIPE_LINES || heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >= INTERNAL_RESERVE)) {
-            stripe_lines = (uint32_t)lines;
-            internal = true;
-            break;
-        }
-        heap_caps_free(first);
-        heap_caps_free(second);
-        first = second = NULL;
-    }
-    if (!internal) {
-        if (want_internal) {
-            ESP_LOGW(TAG, "no room for draw buffers in internal RAM (caps 0x%x); using PSRAM", (unsigned)buffer_caps);
-        }
-        stripe_lines = MIN_STRIPE_LINES;
-        buffer_bytes = (size_t)screen_w * stripe_lines * sizeof(uint16_t);
-        first = heap_caps_aligned_calloc(64, 1, buffer_bytes, MALLOC_CAP_SPIRAM);
-        second = heap_caps_aligned_calloc(64, 1, buffer_bytes, MALLOC_CAP_SPIRAM);
-        ESP_RETURN_ON_FALSE(first && second, ESP_ERR_NO_MEM, TAG, "no memory for draw buffers");
-    }
+    stripes_t stripes = {.lines = stripe_lines};
+    ESP_RETURN_ON_ERROR(stripes_alloc(&stripes, panel_w, panel_h, rotation, buffer_caps), TAG, "no memory for draw buffers");
 
     lv_display_t *display = lv_display_create(panel_w, panel_h);
     ESP_RETURN_ON_FALSE(display, ESP_ERR_NO_MEM, TAG, "LVGL display not created");
     lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
-    lv_display_set_buffers(display, first, second, (uint32_t)buffer_bytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_buffers(display, stripes.buffer[0], stripes.buffer[1], (uint32_t)stripes.bytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(display, flush);
     lv_display_set_flush_wait_cb(display, wait);
     lv_display_add_event_cb(display, render_start, LV_EVENT_RENDER_START, NULL);
-#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32P4)
+#if ON_CHIP
     lv_display_add_event_cb(display, render_ready, LV_EVENT_RENDER_READY, NULL);
 #endif
-    /* Columns as wide as a key until the UI gives its own cuts: LVGL then cuts each into rows that fill a draw buffer. */
-    for (int i = 0; i < 8 && i < TILE_CUTS_MAX; ++i) pipe->xcuts[pipe->nx++] = (int16_t)(TILE_DEFAULT_W * (i + 1));
+    frame_pipe_set_tile_cuts(NULL, 0, NULL, 0);  /* until the UI gives its own */
     lv_display_set_rotation(display, rotation);
     lv_display_set_tile_cnt(display, 1);
     turned_draw_start(display);
     pipe->display = display;
     pace_start(pipe, display);
-    pipe->stats.stripe_lines = stripe_lines;
-    pipe->buffer_px = (uint32_t)(buffer_bytes / sizeof(uint16_t));
+    pipe->stats.stripe_lines = stripes.lines;
+    pipe->buffer_px = (uint32_t)(stripes.bytes / sizeof(uint16_t));
     /* The glide and stripe flushes: a background tile in PSRAM and the DMA2D. Without either, LVGL/PPA draw it all. */
-    pipe->glide_done = xSemaphoreCreateCounting(64, 0);
-#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32P4)
-    const dma2d_pool_config_t pool_cfg = {.pool_id = 0};
-    if (pipe->glide_done && dma2d_acquire_pool(&pool_cfg, &pipe->dma2d_pool) == ESP_OK) {
-        size_t align = 0;
-        esp_cache_get_alignment(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA, &align);
-        if (align < DMA2D_LL_DESC_ALIGNMENT) {
-            align = DMA2D_LL_DESC_ALIGNMENT;
-        }
-        pipe->desc_sync_size = align > sizeof(dma2d_descriptor_t) ? align : sizeof(dma2d_descriptor_t);
-        bool ok = true;
-        for (int i = 0; i < DMA2D_SLOTS && ok; ++i) {
-            fast_dma2d_slot_t *slot = &pipe->dma2d_slots[i];
-            slot->tx_desc = heap_caps_aligned_calloc(align, 1, pipe->desc_sync_size, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
-            slot->rx_desc = heap_caps_aligned_calloc(align, 1, pipe->desc_sync_size, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
-            slot->placeholder = calloc(1, SIZEOF_DMA2D_TRANS_T);
-            slot->cfg = (dma2d_trans_config_t){
-                .tx_channel_num = 1,
-                .rx_channel_num = 1,
-                .channel_flags = DMA2D_CHANNEL_FUNCTION_FLAG_SIBLING,
-                .on_job_picked = fast_dma2d_on_picked,
-                .user_config = slot,
-            };
-            atomic_init(&slot->busy, false);
-            if (!slot->tx_desc || !slot->rx_desc || !slot->placeholder) {
-                ok = false;
-            }
-        }
-        if (ok) {
-            pipe->dma2d_check_align = dma2d_get_buffer_alignment_constraint(pipe->fb[0]) > 1 ||
-                                      dma2d_get_buffer_alignment_constraint(first) > 1;
-            pipe->glide_tile = heap_caps_aligned_calloc(64, (size_t)pipe->fb_w * GLIDE_TILE_ROWS, sizeof(uint16_t),
-                                                        MALLOC_CAP_SPIRAM);
-        } else {
-            dma2d_release_pool(pipe->dma2d_pool);
-            pipe->dma2d_pool = NULL;
-        }
-    }
-#else
-    const async_memcpy_dma2d_config_t dma2d_config = {.backlog = DMA2D_BACKLOG, .dma_burst_size = GLIDE_DMA2D_BURST};
-    if (pipe->glide_done && esp_async_memcpy_install_dma2d(&dma2d_config, &pipe->dma2d) == ESP_OK) {
+    pipe->copies_done = xSemaphoreCreateCounting(64, 0);
+    if (pipe->copies_done && dma2d_open(pipe, stripes.buffer[0])) {
         pipe->glide_tile = heap_caps_aligned_calloc(64, (size_t)pipe->fb_w * GLIDE_TILE_ROWS, sizeof(uint16_t),
                                                     MALLOC_CAP_SPIRAM);
     }
-#endif
-    pipe->stats.draw_internal = internal;
-    ESP_LOGI(TAG, "two frame buffers, %u-line stripes in %s, %s", (unsigned)stripe_lines,
-             internal ? "internal RAM" : "PSRAM", turned_draw_on() ? "drawn turned" : "turned by the PPA");
+    pipe->stats.draw_internal = stripes.internal;
+    ESP_LOGI(TAG, "two frame buffers, %u-line stripes in %s, %s", (unsigned)stripes.lines,
+             stripes.internal ? "internal RAM" : "PSRAM", turned_draw_on() ? "drawn turned" : "turned by the PPA");
     *out = display;
     return ESP_OK;
 }
@@ -1505,6 +1521,13 @@ void frame_pipe_set_scan_wake(SemaphoreHandle_t wake)
 
 void frame_pipe_set_tile_cuts(const int16_t *xs, int nx, const int16_t *ys, int ny)
 {
+    /* Columns as wide as a key when there are none: LVGL cuts each into rows that fill a draw buffer. */
+    static const int16_t columns[] = {160, 320, 480, 640, 800, 960, 1120};
+    if (nx <= 0 && ny <= 0) {
+        xs = columns;
+        nx = sizeof(columns) / sizeof(columns[0]);
+        ny = 0;
+    }
     pipe_t *pipe = &s_pipe;
     pipe->nx = LV_MIN(nx, TILE_CUTS_MAX);
     pipe->ny = LV_MIN(ny, TILE_CUTS_MAX);
@@ -1516,141 +1539,4 @@ void frame_pipe_set_tile_cuts(const int16_t *xs, int nx, const int16_t *ys, int 
     }
 }
 
-/* ------------------------------------------------------------------------------------------- flush bench (FQ_FLUSH) */
-
-/* One full frame of flushes from a draw buffer into the back frame buffer: tiles of `h` landscape lines (turned row
- * length) by `w` columns, `burst` bytes a PPA burst. Microseconds, or -1. The back buffer is garbage afterwards. */
-static int64_t flush_frame(pipe_t *pipe, ppa_client_handle_t ppa, int32_t w, int32_t h)
-{
-    const void *src = pipe->display->buf_1->data;
-    const int64_t start = esp_timer_get_time();
-    for (int32_t y0 = 0; y0 + h <= pipe->fb_w; y0 += h) {           /* landscape rows = panel x */
-        for (int32_t x0 = 0; x0 + w <= pipe->fb_h; x0 += w) {       /* landscape columns = panel rows */
-            const ppa_srm_oper_config_t op = {
-                .in = {.buffer = src, .pic_w = (uint32_t)h, .pic_h = (uint32_t)w, .block_w = (uint32_t)h,
-                       .block_h = (uint32_t)w, .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
-                .out = {.buffer = pipe->fb[pipe->back], .buffer_size = (uint32_t)pipe->fb_bytes,
-                        .pic_w = (uint32_t)pipe->fb_w, .pic_h = (uint32_t)pipe->fb_h,
-                        .block_offset_x = (uint32_t)y0, .block_offset_y = (uint32_t)x0,
-                        .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
-                .rotation_angle = PPA_SRM_ROTATION_ANGLE_0,
-                .scale_x = 1.0f, .scale_y = 1.0f,
-                .mode = PPA_TRANS_MODE_BLOCKING,
-            };
-            if (ppa_do_scale_rotate_mirror(ppa, &op) != ESP_OK) {
-                return -1;
-            }
-        }
-    }
-    return esp_timer_get_time() - start;
-}
-
-/* One PSRAM to PSRAM copy, front frame buffer into the back one: a panel block `w` x `h` at (x, y). Microseconds. */
-static int64_t copy_psram(pipe_t *pipe, ppa_client_handle_t ppa, int32_t x, int32_t y, int32_t w, int32_t h)
-{
-    const ppa_srm_oper_config_t op = {
-        .in = {.buffer = pipe->fb[!pipe->back], .pic_w = (uint32_t)pipe->fb_w, .pic_h = (uint32_t)pipe->fb_h,
-               .block_w = (uint32_t)w, .block_h = (uint32_t)h, .block_offset_x = (uint32_t)x,
-               .block_offset_y = (uint32_t)y, .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
-        .out = {.buffer = pipe->fb[pipe->back], .buffer_size = (uint32_t)pipe->fb_bytes,
-                .pic_w = (uint32_t)pipe->fb_w, .pic_h = (uint32_t)pipe->fb_h,
-                .block_offset_x = (uint32_t)x, .block_offset_y = (uint32_t)y, .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
-        .rotation_angle = PPA_SRM_ROTATION_ANGLE_0,
-        .scale_x = 1.0f, .scale_y = 1.0f,
-        .mode = PPA_TRANS_MODE_BLOCKING,
-    };
-    const int64_t start = esp_timer_get_time();
-    if (ppa_do_scale_rotate_mirror(ppa, &op) != ESP_OK) {
-        return -1;
-    }
-    return esp_timer_get_time() - start;
-}
-
-/* One full frame of flushes via DMA2D from internal draw buffer into PSRAM back buffer. */
-static int64_t flush_frame_dma2d(pipe_t *pipe, int32_t w, int32_t h)
-{
-    if (!pipe_has_dma2d(pipe)) {
-        return -1;
-    }
-    const void *src = pipe->display->buf_1->data;
-    const int64_t start = esp_timer_get_time();
-    for (int32_t y0 = 0; y0 + h <= pipe->fb_w; y0 += h) {
-        for (int32_t x0 = 0; x0 + w <= pipe->fb_h; x0 += w) {
-            if (dma2d_copy_2d(pipe, src, (uint32_t)h, (uint32_t)w, 0, 0,
-                              pipe->fb[pipe->back], (uint32_t)pipe->fb_w, (uint32_t)pipe->fb_h,
-                              (uint32_t)y0, (uint32_t)x0, (uint32_t)h, (uint32_t)w,
-                              true, pipe->stripe_done) != ESP_OK ||
-                xSemaphoreTake(pipe->stripe_done, pdMS_TO_TICKS(PPA_TIMEOUT_MS)) != pdTRUE) {
-                return -1;
-            }
-        }
-    }
-    return esp_timer_get_time() - start;
-}
-
-int frame_pipe_bench_flush(char *json, size_t size)
-{
-    pipe_t *pipe = &s_pipe;
-    if (!pipe->display) {
-        return snprintf(json, size, "{}");
-    }
-    static const struct { int32_t w, h; } shapes[] = {
-        {1280, 32}, {640, 64}, {160, 256}, {157, 177}, {128, 320}, {80, 512}, {51, 800},
-    };
-    int used = snprintf(json, size, "{");
-    for (size_t i = 0; i < sizeof(shapes) / sizeof(shapes[0]); ++i) {
-        if ((uint32_t)(shapes[i].w * shapes[i].h) > pipe->buffer_px) {
-            continue;
-        }
-        int64_t best = INT64_MAX;
-        for (int run = 0; run < 3; ++run) {
-            const int64_t us = flush_frame_dma2d(pipe, shapes[i].w, shapes[i].h);
-            best = us >= 0 && us < best ? us : best;
-        }
-        const int32_t full = (pipe->fb_w / shapes[i].h) * shapes[i].h * (pipe->fb_h / shapes[i].w) * shapes[i].w;
-        used += snprintf(json + used, size - (size_t)used, "%s\"d2d_%dx%d\":%.2f", used > 1 ? "," : "",
-                         (int)shapes[i].w, (int)shapes[i].h,
-                         best == INT64_MAX ? -1.0 : best / 1000.0 * (pipe->fb_w * pipe->fb_h) / (double)full);
-    }
-    for (int b = 0; b < 2; ++b) {
-        const ppa_client_config_t config = {
-            .oper_type = PPA_OPERATION_SRM,
-            .max_pending_trans_num = 1,
-            .data_burst_length = b ? PPA_DATA_BURST_LENGTH_128 : PPA_DATA_BURST_LENGTH_64,
-        };
-        ppa_client_handle_t ppa = NULL;
-        if (ppa_register_client(&config, &ppa) != ESP_OK) {
-            continue;
-        }
-        for (size_t i = 0; i < sizeof(shapes) / sizeof(shapes[0]); ++i) {
-            if ((uint32_t)(shapes[i].w * shapes[i].h) > pipe->buffer_px) {
-                continue;
-            }
-            int64_t best = INT64_MAX;
-            for (int run = 0; run < 3; ++run) {
-                const int64_t us = flush_frame(pipe, ppa, shapes[i].w, shapes[i].h);
-                best = us >= 0 && us < best ? us : best;
-            }
-            const int32_t full = (pipe->fb_w / shapes[i].h) * shapes[i].h * (pipe->fb_h / shapes[i].w) * shapes[i].w;
-            used += snprintf(json + used, size - (size_t)used, "%s\"b%d_%dx%d\":%.2f", used > 1 ? "," : "",
-                             b ? 128 : 64, (int)shapes[i].w, (int)shapes[i].h,
-                             best == INT64_MAX ? -1.0 : best / 1000.0 * (pipe->fb_w * pipe->fb_h) / (double)full);
-        }
-        /* PSRAM to PSRAM: the keys area of a swipe (706 x 1120 panel pixels), the whole screen, a 64-row step. */
-        static const struct { int32_t x, y, w, h; const char *name; } blocks[] = {
-            {18, 132, 706, 1120, "keys"}, {0, 0, 800, 1280, "full"}, {0, 0, 800, 64, "rows64"},
-        };
-        for (size_t i = 0; i < sizeof(blocks) / sizeof(blocks[0]); ++i) {
-            int64_t best = INT64_MAX;
-            for (int run = 0; run < 3; ++run) {
-                const int64_t us = copy_psram(pipe, ppa, blocks[i].x, blocks[i].y, blocks[i].w, blocks[i].h);
-                best = us >= 0 && us < best ? us : best;
-            }
-            used += snprintf(json + used, size - (size_t)used, ",\"b%d_psram_%s\":%.2f", b ? 128 : 64, blocks[i].name,
-                             best == INT64_MAX ? -1.0 : best / 1000.0);
-        }
-        ppa_unregister_client(ppa);
-    }
-    used += snprintf(json + used, size - (size_t)used, "}");
-    return used;
-}
+#include "frame_pipe_bench.inc"

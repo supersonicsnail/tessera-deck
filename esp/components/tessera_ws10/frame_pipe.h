@@ -35,9 +35,9 @@ typedef struct {
  * with two frame buffers. */
 esp_err_t frame_pipe_start(esp_lcd_panel_handle_t panel, int32_t panel_w, int32_t panel_h, lv_display_rotation_t rotation,
                            uint32_t stripe_lines, uint32_t buffer_caps, lv_display_t **out);
-/* Switches between 90 and 270 degrees live. Call with the LVGL display lock held; marks both frame buffers dirty. */
 /* How long ago the panel's last end of scan was: a frame begun late in a scan ends after the next. */
 uint32_t frame_pipe_scan_age_us(void);
+/* Switches between 90 and 270 degrees live. Call with the LVGL display lock held; marks both frame buffers dirty. */
 void frame_pipe_set_rotation(lv_display_rotation_t rotation);
 frame_pipe_stats_t frame_pipe_stats(void);
 
@@ -45,8 +45,6 @@ frame_pipe_stats_t frame_pipe_stats(void);
  * drawing alone. Turn it off and redraw the whole screen afterwards: the glass kept the last real frame. */
 void frame_pipe_set_dry_run(bool on);
 
-/* Where the screen may be cut into tiles (direct mode): sorted landscape x and y positions a tile may start at. A
- * layout's own lines (key columns and rows) keep each widget in one tile. */
 /* A swipe's frames put together by the PPA from pictures already turned (turned_draw.c), not drawn by LVGL: the box
  * (landscape) is taken out of what LVGL draws, as long as nothing is drawn over `under` there. Each picture is as
  * tall as the box and placed at landscape x; the rest of the box is `bg`. NULL: off. */
@@ -68,13 +66,15 @@ void frame_pipe_set_glide(const frame_pipe_glide_t *glide);
  * "culling"). For widgets with many children side by side: the keys, the rail, lists. */
 void frame_pipe_cull_children(lv_obj_t *parent);
 
+/* Where the screen may be cut into tiles: sorted landscape x and y positions a tile may start at. A layout's own lines
+ * (key columns and rows) keep each widget in one tile. None at all: columns as wide as a key. */
 void frame_pipe_set_tile_cuts(const int16_t *xs, int nx, const int16_t *ys, int ny);
 
 /* A semaphore given at every end of scan, from the interrupt: the board wakes the LVGL task with it, so a frame starts
  * right after the scan instead of at the task's next poll (up to 2 ms later). */
 void frame_pipe_set_scan_wake(SemaphoreHandle_t wake);
 
-/* Speed test (FQ_FLUSH): a full frame of PPA flushes per tile shape and burst length, ms scaled to the whole frame.
+/* Speed test (FQ_FLUSH, frame_pipe_bench.inc): a full frame of PPA flushes per tile shape and burst length, ms scaled to the whole frame.
  * Hold the display lock; the back frame buffer is left with garbage, so redraw the whole screen afterwards. */
 int frame_pipe_bench_flush(char *json, size_t size);
 
