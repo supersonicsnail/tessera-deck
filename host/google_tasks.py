@@ -10,13 +10,10 @@ whose title starts with ! or a star counts as important here.
 """
 from __future__ import annotations
 
-import base64
-import hashlib
 import json
-import secrets
-import urllib.error
 import urllib.parse
-import urllib.request
+
+from account_service import http_request, json_answer, oauth_answer, start_oauth
 
 AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth'
 TOKEN_URL = 'https://oauth2.googleapis.com/token'
@@ -37,28 +34,13 @@ class GoogleAuthError(GoogleError):
 
 def http_fetch(method: str, url: str, body: bytes | None = None, headers: dict | None = None) -> tuple[int, bytes]:
     """One HTTPS request: (status, body). Network trouble raises GoogleError."""
-    request = urllib.request.Request(url, data=body, method=method, headers=headers or {})
-    try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:  # noqa: S310 - fixed https Google addresses
-            return response.status, response.read()
-    except urllib.error.HTTPError as error:
-        return error.code, error.read()
-    except (urllib.error.URLError, OSError, ValueError) as error:
-        raise GoogleError(f'Google could not be reached: {getattr(error, "reason", error)}') from None
-
-
-def _json(raw: bytes) -> dict:
-    try:
-        data = json.loads(raw.decode('utf-8') or '{}')
-    except (UnicodeDecodeError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+    return http_request('Google', GoogleError, TIMEOUT, method, url, body, headers)[:2]
 
 
 def _post_form(fetch, url: str, fields: dict) -> tuple[int, dict]:
     status, raw = fetch('POST', url, urllib.parse.urlencode(fields).encode('ascii'),
                         {'Content-Type': 'application/x-www-form-urlencoded'})
-    return status, _json(raw)
+    return status, json_answer(raw)
 
 
 def clean_client(client_id: str, client_secret: str) -> tuple[str, str]:
@@ -75,26 +57,20 @@ def clean_client(client_id: str, client_secret: str) -> tuple[str, str]:
 
 def begin_login(client_id: str, redirect_uri: str) -> tuple[str, dict]:
     """The address to open in the browser, and what finish_login needs to check and complete the answer."""
-    verifier = secrets.token_urlsafe(64)
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode('ascii')).digest()).rstrip(b'=').decode('ascii')
-    state = secrets.token_urlsafe(24)
-    query = {'client_id': client_id, 'redirect_uri': redirect_uri, 'response_type': 'code', 'scope': SCOPE,
-             'code_challenge': challenge, 'code_challenge_method': 'S256', 'state': state,
-             'access_type': 'offline', 'prompt': 'consent'}  # consent: Google sends a refresh token every time
-    return f'{AUTH_URL}?{urllib.parse.urlencode(query)}', {'verifier': verifier, 'state': state, 'redirect_uri': redirect_uri}
+    return start_oauth(AUTH_URL, client_id, redirect_uri, SCOPE, access_type='offline',
+                       prompt='consent')  # consent: Google sends a refresh token every time
 
 
 def finish_login(pending: dict, client_id: str, client_secret: str, query: str, fetch=http_fetch) -> str:
     """The refresh token for the browser's answer (the callback's query string). Raises GoogleAuthError when the answer
     is not for this sign-in or Google said no."""
-    fields = urllib.parse.parse_qs(query.lstrip('?'))
-    state, code = (fields.get('state') or [''])[0], (fields.get('code') or [''])[0]
-    if not pending or not secrets.compare_digest(state, pending.get('state', '')):
+    fields = oauth_answer(pending, query)
+    if fields is None:
         raise GoogleAuthError('This answer is not for the sign-in Tessera started: start it again')
-    if not code:
-        raise GoogleAuthError('Google did not give Tessera access' + (f' ({fields["error"][0]})' if fields.get('error') else ''))
+    if not fields.get('code'):
+        raise GoogleAuthError('Google did not give Tessera access' + (f' ({fields["error"]})' if fields.get('error') else ''))
     status, data = _post_form(fetch, TOKEN_URL, {
-        'code': code, 'client_id': client_id, 'client_secret': client_secret, 'redirect_uri': pending['redirect_uri'],
+        'code': fields['code'], 'client_id': client_id, 'client_secret': client_secret, 'redirect_uri': pending['redirect_uri'],
         'grant_type': 'authorization_code', 'code_verifier': pending['verifier']})
     if status != 200 or not data.get('refresh_token'):
         raise GoogleAuthError(f'Google refused the sign-in: {data.get("error_description") or data.get("error") or status}')
@@ -144,14 +120,14 @@ class GoogleTasks:
                 self.access_token = ''
                 continue
             if status == 401 or status == 403:
-                reason = _json(raw).get('error', {})
+                reason = json_answer(raw).get('error', {})
                 message = reason.get('message') if isinstance(reason, dict) else ''
                 raise GoogleAuthError(f'Google Tasks refused Tessera: {message or status}')
             if status == 404:
                 raise LookupError(path)
             if status >= 300:
                 raise GoogleError(f'Google Tasks answered {status}')
-            return _json(raw)
+            return json_answer(raw)
         raise GoogleError('Google Tasks refused the renewed sign-in')
 
     def tasks(self) -> list[dict]:

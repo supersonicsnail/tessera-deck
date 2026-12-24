@@ -34,7 +34,7 @@ sys.path.insert(0, str(HOST))
 import panel_link  # noqa: E402
 import secrets_store  # noqa: E402
 import t3_service  # noqa: E402
-from platform_support import load  # noqa: E402
+from account_service import save_private  # noqa: E402
 
 SETUP_PREFIX = 'tessera-link:'
 SETUP_FILE = 'bridge.json'
@@ -76,13 +76,6 @@ def parse_setup(line: str) -> dict:
     if any(char.isspace() or not char.isprintable() for char in panel) or len(panel) > 100:
         raise ValueError('the panel address in the setup line is not valid')
     return {'panel': panel, 'id': device_id.hex(), 'key': key.hex()}
-
-
-def save_private(path: Path, data: dict) -> None:
-    temporary = path.with_suffix('.tmp')
-    temporary.write_text(json.dumps(data), encoding='utf-8')
-    load('files').make_private(temporary)
-    os.replace(temporary, path)
 
 
 def read_setup(folder: Path) -> dict:
