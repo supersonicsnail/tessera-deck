@@ -13,6 +13,7 @@
  * numbers include its constant PSRAM reads, as real frames do.
  */
 #include <inttypes.h>
+#include <stdlib.h>
 #include <string.h>
 #include "bsp/esp-bsp.h"
 #include "driver/ppa.h"
@@ -134,12 +135,14 @@ static bool dma_isr(async_memcpy_handle_t handle, async_memcpy_event_t *event, v
     return woken == pdTRUE;
 }
 
-/* Waits for a copy, however late: its buffers and semaphore are freed after the test, and the engine would go on using
- * them. */
+/* Returning while DMA is active would free its buffers and semaphore. */
 static void copy_wait(SemaphoreHandle_t done)
 {
-    while (xSemaphoreTake(done, pdMS_TO_TICKS(COPY_SLOW_MS)) != pdTRUE) {
-        ESP_LOGW(TAG, "a copy takes longer than %d ms", COPY_SLOW_MS);
+    if (xSemaphoreTake(done, pdMS_TO_TICKS(COPY_SLOW_MS)) == pdTRUE) return;
+    ESP_LOGW(TAG, "a copy takes longer than %d ms", COPY_SLOW_MS);
+    if (xSemaphoreTake(done, pdMS_TO_TICKS(5000)) != pdTRUE) {
+        ESP_LOGE(TAG, "benchmark transfer stalled");
+        abort();
     }
 }
 

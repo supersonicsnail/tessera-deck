@@ -24,6 +24,7 @@
  */
 #include "frame_pipe.h"
 
+#include <stdlib.h>
 #include <string.h>
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
@@ -227,17 +228,16 @@ static IRAM_ATTR bool on_scan_done(esp_lcd_panel_handle_t panel, esp_lcd_dpi_pan
 
 /* --------------------------------------------------------------------------------------------------- helpers */
 
-/* Waits until the transfer that gives `sem` is done, however late. Giving up would be worse than waiting: the engine
- * would still be reading a draw buffer or picture that is drawn into or freed next, or writing a frame buffer on its way
- * to the glass, and its late signal would pass for the end of the next transfer. A transfer that never ends is for the
- * task watchdog, which restarts the panel. */
+/* A late callback still owns the buffer and its semaphore. Never return it to the next frame.
+ * Fail closed even during startup, before the UI task is covered by the watchdog. */
 static void transfer_wait(pipe_t *pipe, SemaphoreHandle_t sem)
 {
-    for (bool said = false; xSemaphoreTake(sem, pdMS_TO_TICKS(PPA_TIMEOUT_MS)) != pdTRUE; said = true) {
-        ++pipe->stats.ppa_timeouts;
-        if (!said) {
-            ESP_LOGW(TAG, "a copy takes longer than %d ms", PPA_TIMEOUT_MS);
-        }
+    if (xSemaphoreTake(sem, pdMS_TO_TICKS(PPA_TIMEOUT_MS)) == pdTRUE) return;
+    ++pipe->stats.ppa_timeouts;
+    ESP_LOGW(TAG, "a copy takes longer than %d ms", PPA_TIMEOUT_MS);
+    if (xSemaphoreTake(sem, pdMS_TO_TICKS(5000)) != pdTRUE) {
+        ESP_LOGE(TAG, "display transfer stalled");
+        abort();
     }
 }
 
