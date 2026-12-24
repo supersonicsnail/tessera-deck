@@ -50,8 +50,19 @@ function gridPlacePage(list,g,pinned,pinnedGrid,panel) {
 const stampOf=value=>{try{return parseGrid(value);}catch{return GRID_DEFAULT;}};
 /* The press and state numbers a list's own keys hold: slots in that list's grid. */
 function eachTarget(list,fn) {
-  for(const b of list)for(const holder of [b,...(b.states||[])])for(const steps of [holder.actions,...(holder===b?[b.hold_actions,b.double_actions]:[])])
-    for(const a of steps||[]){if(a.type==='press'&&Number.isInteger(a.id))fn(a,'id');else if(a.type==='state'&&Number.isInteger(a.button))fn(a,'button');}
+  function walk(steps) {
+    for(const step of steps || []) {
+      if(step.type==='press' && Number.isInteger(step.id)) fn(step,'id');
+      else if(step.type==='state' && Number.isInteger(step.button)) fn(step,'button');
+      else if(step.type==='timer') walk(step.actions);
+    }
+  }
+  for(const key of list) {
+    walk(key.actions);
+    walk(key.hold_actions);
+    walk(key.double_actions);
+    for(const state of key.states || []) walk(state.actions);
+  }
 }
 /* Renumber a list from grid `a` to grid `b`, keeping every key's and every press target's cell. Null when one does not fit `b`. */
 function regrid(list,a,b) {
@@ -574,27 +585,33 @@ function adoptTray(sent,saved) {
     for(const target of [config,...history,...future])if(target&&same(get(target),before))put(target,clone(after));
   }
 }
+/* saveInFlight is the whole save, with the merge and the second try after a refusal: another caller waits for its real
+   outcome, and only the call that started it clears it, so two saves never run side by side. */
 async function save() {
   clearTimeout(saveTimer);
-  // A save refused because the file changed elsewhere merges and sends again by itself: a second caller that got
-  // the same refusal would mark the editor as conflicted although nothing is lost.
-  if(saveInFlight){try{await saveInFlight;}catch(error){if(error.status!==409)throw error;return;}if(dirty)return save();return;}
-  if(!dirty) return;
-  if(conflicted)throw new Error('Reload the configuration to resolve the conflict.');
-  saving=true;const sentVersion=version;
-  try {
-    const sent=savable(toStored(config));saveInFlight=api('config',{config:sent,revision});
-    const result=await saveInFlight;revision=result.revision;savedBase=result.config?clone(result.config):sent;if(result.config)adoptTray(sent,result.config);if(configError){configError='';renderStatusBar();}  // the file is whole again
-    if(version===sentVersion){dirty=false;const same=dashboard.device?.profile===profile&&dashboard.device?.page===page;
-      const onPanel=same&&dashboard.device?.connected;
-      setSaveState(onPanel?'✓ On the panel':'✓ Saved on the PC',dashboard.device?.connected?(same?'This page is up to date on the panel.':(dashboard.device.profile?`The panel shows ${dashboard.device.profile} / ${dashboard.device.page}.`:'Waiting for the panel to report which page it shows.')):'Connect the panel and start the host to synchronize.');
-      if(onPanel)setTimeout(()=>{if($('#save-state').textContent==='✓ On the panel')$('#save-state').textContent='✓ Saved on the PC';},2000);
-      renderShowHere();}
-  } catch(error){
-    if(error.status===409&&savedBase&&await mergeFromDisk().catch(()=>false)){saving=false;saveInFlight=null;return await save();}  // awaited, so finally cannot clear the retry's saveInFlight
-    setSaveState('Not saved · '+error.message);throw error;
-  } finally {saving=false;saveInFlight=null;}
+  if(saveInFlight){await saveInFlight;if(dirty)return save();return;}
+  saving=true;saveInFlight=sendSave();
+  try{await saveInFlight;}finally{saving=false;saveInFlight=null;}
   if(dirty)saveTimer=setTimeout(()=>save().catch(showError),200);
+}
+async function sendSave() {
+  while(dirty){
+    if(conflicted)throw new Error('Reload the configuration to resolve the conflict.');
+    const sentVersion=version;
+    try {
+      const sent=savable(toStored(config)),result=await api('config',{config:sent,revision});
+      revision=result.revision;savedBase=result.config?clone(result.config):sent;if(result.config)adoptTray(sent,result.config);if(configError){configError='';renderStatusBar();}  // the file is whole again
+      if(version===sentVersion){dirty=false;const same=dashboard.device?.profile===profile&&dashboard.device?.page===page;
+        const onPanel=same&&dashboard.device?.connected;
+        setSaveState(onPanel?'✓ On the panel':'✓ Saved on the PC',dashboard.device?.connected?(same?'This page is up to date on the panel.':(dashboard.device.profile?`The panel shows ${dashboard.device.profile} / ${dashboard.device.page}.`:'Waiting for the panel to report which page it shows.')):'Connect the panel and start the host to synchronize.');
+        if(onPanel)setTimeout(()=>{if($('#save-state').textContent==='✓ On the panel')$('#save-state').textContent='✓ Saved on the PC';},2000);
+        renderShowHere();}
+      return;
+    } catch(error){
+      if(error.status===409&&savedBase&&await mergeFromDisk().catch(()=>false))continue;  // merged: send again
+      setSaveState('Not saved · '+error.message);throw error;
+    }
+  }
 }
 /* The toast's Undo takes back the change the toast is about. After a later edit a plain undo would take that one back
    and leave the delete the toast named in place. */

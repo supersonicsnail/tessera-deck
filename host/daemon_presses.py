@@ -73,7 +73,7 @@ class PressMixin:
                 return True
             if action.get('type') == 'press' and depth < 8 and type(action.get('id')) is int:
                 # depth: a loop of presses is refused when it runs
-                target = self.find_button(self.action_target(action['id'], pinned))
+                target = self.find_button(self.action_target(action['id'], action.get('_timer_pinned', pinned)))
                 if target and self.waits(self.resolved_button(target).get('actions', []), depth + 1, is_pinned(target)):
                     return True
         return False
