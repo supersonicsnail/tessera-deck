@@ -1,7 +1,8 @@
 name: T3 bridge image
 
-# Tessera's T3 bridge for a home server (docs/WIFI.md, "The Zima server"). A pull request builds both
-# architectures and checks the image starts; main publishes ghcr.io/<owner>/tessera-t3-bridge.
+# Tessera's T3 bridge for a home server (docs/WIFI.md, "The Zima server"). A pull request builds each
+# architecture on its own kind of machine and checks the image starts; main then publishes those same images as
+# ghcr.io/<owner>/tessera-t3-bridge.
 on:
   push:
     branches: [main]
@@ -55,49 +56,84 @@ concurrency:
   group: t3-bridge-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+
 jobs:
-  image:
-    name: Build (amd64, arm64) and publish from main
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write  # only used on main
-    env:
-      IMAGE: ghcr.io/${{ github.repository_owner }}/tessera-t3-bridge
-      PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+  build:
+    name: Image (${{ matrix.arch }})
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Emulate arm64 and set up buildx
+        with:
+          persist-credentials: false
+      # No layer cache: it would keep an old Chromium in the image until the Dockerfile changes.
+      - name: Build
         run: |
-          # QEMU for arm64 from the binfmt image (the runner's apt no longer has qemu-user-static), pinned by digest
-          docker run --privileged --rm tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install arm64
-          docker buildx create --name bridge --driver docker-container --use
-          docker buildx inspect --bootstrap
-      - name: Build both architectures
+          docker build --pull -f docker/t3-bridge/Dockerfile --tag bridge .
+          test "$(docker image inspect -f '{{.Architecture}}' bridge)" = "${{ matrix.arch }}"
+      - name: The image starts and finds its modules
         run: |
-          docker buildx build --platform linux/amd64,linux/arm64 -f docker/t3-bridge/Dockerfile \
-            --tag "${IMAGE,,}:ci" .
-      - name: The image starts and finds its modules (amd64 and arm64)
-        run: |
-          for arch in amd64 arm64; do
-            docker buildx build --platform "linux/$arch" -f docker/t3-bridge/Dockerfile --load --tag "bridge-$arch" .
-            docker run --rm --platform "linux/$arch" "bridge-$arch" --help
-            # with no setup the bridge says so and stops (exit 2), instead of crashing
-            status=0; docker run --rm --platform "linux/$arch" "bridge-$arch" run || status=$?
-            test "$status" = 2
-          done
+          docker run --rm bridge --help
+          # with no setup the bridge says so and stops (exit 2), instead of crashing
+          status=0; docker run --rm bridge run || status=$?
+          test "$status" = 2
       - name: No secrets in the image
         run: |
           # the data folder is empty and no setup or sign-in file was baked in
-          docker run --rm --entrypoint sh bridge-amd64 -c \
+          docker run --rm --entrypoint sh bridge -c \
             'test -z "$(ls -A /data)" && test -z "$(find / -xdev \( -name bridge.json -o -name t3.local.json -o -name link.local.json \) -print -quit)"'
+      - name: Pack the checked image for publishing
+        if: env.PUBLISH == 'true'
+        run: |
+          docker save --output "$RUNNER_TEMP/bridge.tar" bridge
+          skopeo copy "docker-archive:$RUNNER_TEMP/bridge.tar" "oci:$RUNNER_TEMP/image"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.PUBLISH == 'true'
+        with:
+          name: image-${{ matrix.arch }}
+          path: ${{ runner.temp }}/image
+          if-no-files-found: error
+          compression-level: 0  # the layers are compressed already
+          retention-days: 1
+
+  # Runs even when a build failed, so that this check turns red: a skipped check counts as passed.
+  image:
+    name: Build (amd64, arm64) and publish from main
+    needs: build
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write  # only used on main; no code from the repository runs in this job
+    steps:
+      - name: Both architectures passed
+        run: test "${{ needs.build.result }}" = success
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: env.PUBLISH == 'true'
+        with:
+          pattern: image-*
+          path: images
       - name: Publish
         if: env.PUBLISH == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/tessera-t3-bridge
         run: |
           echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           image="${IMAGE,,}"
-          docker buildx build --platform linux/amd64,linux/arm64 -f docker/t3-bridge/Dockerfile \
-            --tag "$image:latest" --tag "$image:sha-${GITHUB_SHA::12}" --push .
+          # each image goes up without a tag; the tags move once, to a list that names both
+          parts=()
+          for arch in amd64 arm64; do
+            digest="$(jq -er '.manifests[0].digest' "images/image-$arch/index.json")"
+            skopeo copy --preserve-digests "oci:images/image-$arch" "docker://$image@$digest"
+            parts+=("$image@$digest")
+          done
+          docker buildx imagetools create --tag "$image:latest" --tag "$image:sha-${GITHUB_SHA::12}" "${parts[@]}"
           echo "Published $image:latest and $image:sha-${GITHUB_SHA::12}" >> "$GITHUB_STEP_SUMMARY"

@@ -49,6 +49,9 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_EXE = ROOT / 'build' / 'sim' / 'virtual_panel'
 W, H = 1280, 800            # the UI's landscape screen
 PANEL_W, PANEL_H = 800, 1280  # the panel's own portrait frame buffer
+# RGB565 to 8 bits a channel, from the value Pillow gives
+WIDEN_5 = [((v * 31 + 254) // 255 * 527 + 23) >> 6 for v in range(256)]
+WIDEN_6 = [((v * 63 + 254) // 255 * 259 + 33) >> 6 for v in range(256)]
 
 # esp_reset_reason_t values (tests/sim/include/esp_system.h)
 RESET_POWERON, RESET_SW, RESET_PANIC, RESET_TASK_WDT = 1, 3, 4, 6
@@ -558,12 +561,8 @@ class VirtualPanel:
         if not reply.get('ok'):
             raise RuntimeError(reply)
         data = dump.read_bytes()
-        rgb = bytearray(PANEL_W * PANEL_H * 3)
-        for i in range(PANEL_W * PANEL_H):
-            v = data[2 * i] | data[2 * i + 1] << 8
-            r, g, b = (v >> 11) & 31, (v >> 5) & 63, v & 31
-            rgb[3 * i:3 * i + 3] = bytes(((r * 527 + 23) >> 6, (g * 259 + 33) >> 6, (b * 527 + 23) >> 6))
-        image = Image.frombytes('RGB', (PANEL_W, PANEL_H), bytes(rgb))
+        # Pillow truncates when it widens 5 and 6 bits to 8; the tables round instead.
+        image = Image.frombytes('RGB', (PANEL_W, PANEL_H), data, 'raw', 'BGR;16').point(WIDEN_5 + WIDEN_6 + WIDEN_5)
         if not raw:
             image = image.transpose(Image.Transpose.ROTATE_270 if self.rotation == 90 else Image.Transpose.ROTATE_90)
         if path:

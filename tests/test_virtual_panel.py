@@ -746,9 +746,15 @@ class Ota(PanelCase):
         boots = len(self.panel.boots)
         self.link.close()
         port = panel_serial.PanelSerial(self.panel.port, log=lambda *a: None, baud=921600)
+
+        def full_speed(percent):  # the first 1 % at the UART's pace, then each window arrives in one burst: harder on
+            if percent >= 1:      # the panel's 8 KB receive buffer, and minutes faster
+                self.panel.baud = 0
+
         try:
-            port.ota_upload(data)
+            port.ota_upload(data, full_speed)
         finally:
+            self.assertEqual(self.panel.baud, 0)
             port.close()
             self.link = Link(self.panel)
         deadline = time.time() + 15  # it restarts into the new slot on its own
