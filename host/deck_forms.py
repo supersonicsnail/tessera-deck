@@ -17,33 +17,37 @@ class ActionForm(ModalScreen):
     '''
     BINDINGS = [('escape', 'cancel', 'Cancel')]
 
-    def __init__(self, title, fields=(), note='', **_):
-        super().__init__(); self.caption=title; self.fields=list(fields); self.note=note
+    def __init__(self, title, fields=(), note=''):
+        super().__init__()
+        self.caption, self.fields, self.note = title, list(fields), note
 
     def compose(self):
         with Vertical():
             yield Static(self.caption, markup=False)
             with VerticalScroll():
                 yield Static(self.note, markup=False)
-                for key,label,kind,value,choices in self.fields:
+                for key, label, kind, value, choices in self.fields:
                     yield Static(label, markup=False)
                     if kind == 'bool':
                         yield Select([('Yes', True), ('No', False)], value=bool(value),
-                                     allow_blank=False, id='field-'+key)
+                                     allow_blank=False, id='field-' + key)
                     elif kind == 'select':
-                        yield Select(choices, value=value if value not in (None,'') else Select.NULL, id='field-'+key)
+                        yield Select(choices, value=value if value not in (None, '') else Select.NULL, id='field-' + key)
                     else:
-                        yield Input(str(value or ''), password=kind=='secret', id='field-'+key)
+                        yield Input(str(value or ''), id='field-' + key)
             with Horizontal():
                 yield Button('Cancel', id='cancel')
                 yield Button('Save', id='submit', variant='success')
 
-    def action_cancel(self): self.dismiss(None)
-    def on_button_pressed(self,event):
+    def action_cancel(self):
+        self.dismiss(None)
+
+    def on_button_pressed(self, event):
         event.stop()
-        if event.button.id=='cancel': return self.action_cancel()
-        values={}
-        for key,_,kind,_,_ in self.fields:
-            value=self.query_one('#field-'+key).value
-            values[key]=None if value is Select.NULL else bool(value) if kind == 'bool' else value
+        if event.button.id == 'cancel':
+            return self.action_cancel()
+        values = {}
+        for key, _, kind, _, _ in self.fields:
+            value = self.query_one('#field-' + key).value
+            values[key] = None if value is Select.NULL else bool(value) if kind == 'bool' else value
         self.dismiss(values)
