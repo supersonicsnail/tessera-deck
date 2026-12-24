@@ -2,12 +2,17 @@
 import errno
 import hashlib
 import json
+import os
 from pathlib import Path
 import threading
+import time
 import types
 import unittest
 from unittest.mock import Mock, patch
 
+import serial
+
+from fakes import SilentPort
 from repo import temp_folder
 import panel_serial
 import tesserad as deck
@@ -21,41 +26,25 @@ def info(**fields):
     return (json.dumps(dict(base, **fields)) + '\n').encode()
 
 
-class FakeSerial:
+class FakeSerial(SilentPort):
     """Answers get_info with the scripted bytes; remembers whether it was closed."""
     script = b''
     opened = []
 
     def __init__(self):
-        self.port, self.baudrate, self.timeout, self.write_timeout = None, 0, 0, 0
-        self.dtr = self.rts = False
+        super().__init__()
         self.written = bytearray()
-        self.pending = bytearray()
         self.closed = False
         FakeSerial.opened.append(self)
 
-    def open(self):
-        pass
-
     def close(self):
         self.closed = True
-
-    def reset_input_buffer(self):
-        self.pending.clear()
 
     def write(self, raw):
         self.written.extend(raw)
         if b'get_info' in raw:
             self.pending.extend(self.script)
         return len(raw)
-
-    @property
-    def in_waiting(self):
-        return len(self.pending)
-
-    def read(self, count):
-        data, self.pending = bytes(self.pending[:count]), self.pending[count:]
-        return data
 
 
 def panel(port, script):
@@ -155,7 +144,6 @@ class RestartOnTheSameLinkTests(unittest.TestCase):
         reader.start()
         self.addCleanup(reader.join, 2)
         self.addCleanup(daemon.stop.set)
-        import time
         for second in range(1, 31):  # half a minute of heartbeats
             daemon.heartbeat(link, time.monotonic() + second)
         return daemon
@@ -381,8 +369,6 @@ class PortSelectionTests(unittest.TestCase):
         self.assertNotIn('PermissionError', text)
 
     def test_windows_errors_that_need_a_replug_say_so(self):
-        import serial
-
         def refused(error):  # as serialwin32 raises it, with repr(ctypes.WinError(code)) as printed by Python 3.11
             return serial.SerialException(f"could not open port 'COM4': {error}")
         replug = ("PermissionError(13, 'A device attached to the system is not functioning.', None, 31)",  # after sleep
@@ -401,7 +387,6 @@ class PortSelectionTests(unittest.TestCase):
         self.assertIn('no firmware yet', deck.port_trouble('COM4', serial.SerialTimeoutException('Write timeout')))
 
     def test_a_device_that_goes_away_during_the_handshake_says_to_replug_it(self):
-        import serial
         # pyserial 3.5 serialwin32 wraps repr(ctypes.WinError()) in brackets once the port is open, so the code is not last
         errors = ("WriteFile failed (OSError(22, 'The device is not connected.', None, 1167))",
                   "ReadFile failed (PermissionError(13, 'A device attached to the system is not functioning.', None, 31))",
@@ -419,23 +404,29 @@ class PortSelectionTests(unittest.TestCase):
                                  'The USB device on COM4 stopped responding. Unplug it and plug it in again.')
 
 
+IN_USE = "PermissionError(13, 'Access is denied.', None, 5)"  # as Windows words it
+
+
+def usb(device, vid=0x1A86, serial_number=None):
+    """A port of the port list; the default is a CH340 without a serial number."""
+    return types.SimpleNamespace(device=device, vid=vid, serial_number=serial_number)
+
+
 class ReconnectProbeTests(unittest.TestCase):
     """What the reconnect loop opens while no panel answers. Every open of a UART board restarts it on Linux, and on
     Windows it holds the port for the handshake, so another program's upload or monitor gets "Access is denied"."""
-    DEVKIT = types.SimpleNamespace(device='COM8', vid=0x303A, serial_number='DEVKIT1')  # someone's ESP32-S3 devkit
-    CLONE = types.SimpleNamespace(device='COM9', vid=0x1A86, serial_number=None)  # an Arduino clone with a CH340
+    DEVKIT = usb('COM8', 0x303A, 'DEVKIT1')  # someone's ESP32-S3 devkit
+    CLONE = usb('COM9')  # an Arduino clone with a CH340
 
     def setUp(self):
-        import os
         FakeSerial.opened, FakeSerial.script = [], b''  # nothing on any port answers get_info
         self.state = temp_folder(self) / 'deck-device.local.json'
         self.state.write_text(json.dumps({'serial': 'PANEL123'}), encoding='utf-8')  # a panel was used before
         self.listed = [self.DEVKIT, self.CLONE]
-        for patcher in (patch.object(panel_serial, 'HANDSHAKE_SECONDS', 0.05),
-                        patch.object(panel_serial, 'serial', types.SimpleNamespace(Serial=FakeSerial)),
-                        patch('serial.tools.list_ports.comports', lambda: list(self.listed)),
-                        patch.dict(os.environ)):
-            self.enterContext(patcher)
+        self.enterContext(patch.object(panel_serial, 'HANDSHAKE_SECONDS', 0.05))
+        self.enterContext(patch.object(panel_serial, 'serial', types.SimpleNamespace(Serial=FakeSerial)))
+        self.enterContext(patch('serial.tools.list_ports.comports', lambda: list(self.listed)))
+        self.enterContext(patch.dict(os.environ))
         os.environ.pop('TESSERA_PORT', None)
 
     def daemon(self, port='COM4'):
@@ -484,12 +475,12 @@ class ReconnectProbeTests(unittest.TestCase):
         self.assertEqual([fake.port for fake in FakeSerial.opened], [])
 
     def test_the_remembered_panel_is_asked_on_every_attempt_even_when_it_stays_silent(self):
-        self.listed = [types.SimpleNamespace(device='COM5', vid=0x1A86, serial_number='PANEL123')]  # hung, still on USB
+        self.listed = [usb('COM5', 0x1A86, 'PANEL123')]  # hung, still on USB
         self.assertEqual(self.attempts(self.daemon(), 6).count('COM5'), 6)
 
     def test_a_panel_with_firmware_this_host_does_not_speak_is_opened_once_and_the_reason_stays(self):
         self.state.write_text(json.dumps({'port': 'COM6'}), encoding='utf-8')  # the CH340 panel, used before
-        self.listed = [types.SimpleNamespace(device='COM6', vid=0x1A86, serial_number=None)]
+        self.listed = [usb('COM6')]
         FakeSerial.script = info(boardId='tessera-p4-ws10', protocol=99)  # a newer firmware zip, an older host
         daemon = self.daemon(port='')
         for _ in range(4):
@@ -498,128 +489,85 @@ class ReconnectProbeTests(unittest.TestCase):
             self.assertIn('update the firmware or the host', str(raised.exception))
         self.assertEqual([fake.port for fake in FakeSerial.opened], ['COM6'])
 
-    def test_a_new_user_hears_about_the_blank_panel_not_about_a_busy_com4(self):
-        import serial
-
+    def open_fails(self, daemon, no_reader=(), **refused):
+        """The error of open_panel when the ports in `refused` do not open (COM4='the Windows error') and nothing reads
+        on the ports in `no_reader`, as on the USB Serial/JTAG port of a P4 without firmware."""
         class Ports(FakeSerial):
             def open(self):
-                if self.port == 'COM4':  # a modem or Bluetooth port another program holds
-                    raise serial.SerialException("could not open port 'COM4': PermissionError(13, 'Access is denied.', None, 5)")
-
-            def write(self, raw):  # nothing reads on a panel without firmware
-                raise serial.SerialTimeoutException('Write timeout')
-
-        self.state.unlink()  # no panel was connected before
-        self.listed = [types.SimpleNamespace(device='COM4', vid=None, serial_number=None),
-                       types.SimpleNamespace(device='COM7', vid=0x303A, serial_number='P4BLANK')]
-        with patch.object(panel_serial, 'serial', types.SimpleNamespace(Serial=Ports)), \
-                self.assertRaises(OSError) as raised:
-            self.daemon(port='COM4').open_panel()  # COM4 is the Windows default the host is started with
-        self.assertIn('COM7 does not take data', str(raised.exception))
-        self.assertNotIn('in use', str(raised.exception))
-
-    def test_an_arduino_held_by_another_program_does_not_hide_the_blank_panel_in_the_editor(self):
-        import serial
-        from test_editor import run_editor
-
-        class Ports(FakeSerial):
-            def open(self):
-                if self.port == 'COM4':  # an Arduino clone with a CH340, its serial monitor open in Arduino IDE
-                    raise serial.SerialException("could not open port 'COM4': PermissionError(13, 'Access is denied.', None, 5)")
+                if self.port in refused:
+                    raise serial.SerialException(f"could not open port '{self.port}': {refused[self.port]}")
 
             def write(self, raw):
-                if self.port == 'COM7' and usb_jtag:  # nothing reads the USB Serial/JTAG port of a P4 without firmware
+                if self.port in no_reader:
                     raise serial.SerialTimeoutException('Write timeout')
                 return super().write(raw)
 
+        with patch.object(panel_serial, 'serial', types.SimpleNamespace(Serial=Ports)), \
+                self.assertRaises(OSError) as raised:
+            daemon.open_panel()
+        return raised.exception
+
+    def editor_says(self, error):
+        from test_editor import run_editor
+        return run_editor(self, f'return panelProblem({json.dumps(error)});')
+
+    def test_a_new_user_hears_about_the_blank_panel_not_about_a_busy_com4(self):
+        self.state.unlink()  # no panel was connected before
+        self.listed = [usb('COM4', None), usb('COM7', 0x303A, 'P4BLANK')]
+        # COM4 is the Windows default the host is started with, here a modem or Bluetooth port another program holds
+        error = str(self.open_fails(self.daemon(port='COM4'), no_reader=['COM7'], COM4=IN_USE))
+        self.assertIn('COM7 does not take data', error)
+        self.assertNotIn('in use', error)
+
+    def test_an_arduino_held_by_another_program_does_not_hide_the_blank_panel_in_the_editor(self):
         self.state.unlink()  # a new user: no panel was connected before
         FakeSerial.script = b'ESP-ROM:esp32s3-20210327\r\nwaiting for download\r\n'  # the ROM of a blank UART board
         for usb_jtag in (True, False):
             with self.subTest(usb_jtag=usb_jtag):
-                self.listed = [types.SimpleNamespace(device='COM4', vid=0x1A86, serial_number=None),
-                               types.SimpleNamespace(device='COM7', vid=0x303A if usb_jtag else 0x1A86, serial_number=None)]
-                with patch.object(panel_serial, 'serial', types.SimpleNamespace(Serial=Ports)), \
-                        self.assertRaises(OSError) as raised:
-                    self.daemon(port='COM4').open_panel()
-                error = str(raised.exception)
+                self.listed = [usb('COM4'), usb('COM7', 0x303A if usb_jtag else 0x1A86)]
+                # COM4 is an Arduino clone with a CH340, its serial monitor open in Arduino IDE
+                error = str(self.open_fails(self.daemon(port='COM4'), no_reader=['COM7'] if usb_jtag else [], COM4=IN_USE))
                 self.assertIn('COM4 is in use', error)  # a CH340 can be a panel, so the host still asks it
-                said = run_editor(self, f'return panelProblem({json.dumps(error)});')
+                said = self.editor_says(error)
                 self.assertTrue(said[0].startswith('No panel found'), said[0])
                 self.assertEqual(said[1][0], 'Panel firmware …')
                 self.assertEqual(said[2], error)  # the second line still names the busy COM4
 
     def test_two_busy_ports_do_not_cut_the_blank_panel_out_of_the_editor_error(self):
-        import serial
-        from test_editor import run_editor
-
-        class Ports(FakeSerial):
-            def open(self):
-                if self.port in ('COM3', 'COM4'):  # two CH340 Arduinos, each in a serial monitor
-                    raise serial.SerialException(f"could not open port '{self.port}': PermissionError(13, 'Access is denied.', None, 5)")
-
-            def write(self, raw):
-                if self.port == 'COM7':  # nothing reads the USB Serial/JTAG port of a P4 without firmware
-                    raise serial.SerialTimeoutException('Write timeout')
-                return super().write(raw)
-
         self.state.unlink()
-        self.listed = [types.SimpleNamespace(device='COM3', vid=0x1A86, serial_number=None),
-                       types.SimpleNamespace(device='COM4', vid=0x1A86, serial_number=None),
-                       types.SimpleNamespace(device='COM7', vid=0x303A, serial_number=None)]
+        self.listed = [usb('COM3'), usb('COM4'), usb('COM7', 0x303A)]
         daemon = self.daemon(port='COM4')
-        with patch.object(panel_serial, 'serial', types.SimpleNamespace(Serial=Ports)), \
-                self.assertRaises(OSError) as raised:
-            daemon.open_panel()
+        # two CH340 Arduinos, each in a serial monitor
+        raised = self.open_fails(daemon, no_reader=['COM7'], COM3=IN_USE, COM4=IN_USE)
         daemon.runtime_path = temp_folder(self) / 'runtime.json'
-        daemon.publish_runtime(False, raised.exception, force=True)
+        daemon.publish_runtime(False, raised, force=True)
         error = json.loads(daemon.runtime_path.read_text(encoding='utf-8'))['error']  # what the editor reads
-        self.assertEqual(error, str(raised.exception))
+        self.assertEqual(error, str(raised))
         self.assertIn('COM7 does not take data', error)
-        said = run_editor(self, f'return panelProblem({json.dumps(error)});')
+        said = self.editor_says(error)
         self.assertTrue(said[0].startswith('No panel found'), said[0])
 
     def test_a_board_that_needs_a_replug_does_not_hide_the_blank_panel_in_the_editor(self):
-        import serial
-        from test_editor import run_editor
-
-        class Ports(FakeSerial):
-            def open(self):
-                if self.port == 'COM4':  # an Arduino clone with a CH340, after sleep
-                    raise serial.SerialException("could not open port 'COM4': PermissionError(13, 'A device attached to the system is not functioning.', None, 31)")
-
-            def write(self, raw):
-                if self.port == 'COM7':  # nothing reads the USB Serial/JTAG port of a P4 without firmware
-                    raise serial.SerialTimeoutException('Write timeout')
-                return super().write(raw)
-
         self.state.unlink()
-        self.listed = [types.SimpleNamespace(device='COM4', vid=0x1A86, serial_number=None),
-                       types.SimpleNamespace(device='COM7', vid=0x303A, serial_number=None)]
-        with patch.object(panel_serial, 'serial', types.SimpleNamespace(Serial=Ports)), \
-                self.assertRaises(OSError) as raised:
-            self.daemon(port='COM4').open_panel()
-        error = str(raised.exception)
+        self.listed = [usb('COM4'), usb('COM7', 0x303A)]
+        # COM4 is an Arduino clone with a CH340, after sleep
+        error = str(self.open_fails(self.daemon(port='COM4'), no_reader=['COM7'],
+                                    COM4="PermissionError(13, 'A device attached to the system is not functioning.', None, 31)"))
         self.assertIn('stopped responding', error)
-        said = run_editor(self, f'return panelProblem({json.dumps(error)});')
+        said = self.editor_says(error)
         self.assertTrue(said[0].startswith('No panel found'), said[0])
         self.assertEqual(said[1][0], 'Panel firmware …')
         self.assertEqual(said[2], error)  # the second line still names COM4
 
     def test_a_panel_pulled_out_during_the_handshake_is_told_to_be_replugged_in_the_editor(self):
-        import serial
-        from test_editor import run_editor
-
-        class Pulled(FakeSerial):
-            def write(self, raw):  # usbser.sys answers access denied once the P4 is gone from an open port
-                raise serial.SerialException("WriteFile failed (PermissionError(13, 'Access is denied.', None, 5))")
-
-        self.listed = [types.SimpleNamespace(device='COM5', vid=0x303A, serial_number='PANEL123')]  # the remembered P4
-        with patch.object(panel_serial, 'serial', types.SimpleNamespace(Serial=Pulled)), \
-                self.assertRaises(OSError) as raised:
+        self.listed = [usb('COM5', 0x303A, 'PANEL123')]  # the remembered P4
+        # usbser.sys answers access denied once the P4 is gone from an open port
+        pulled = serial.SerialException(f'WriteFile failed ({IN_USE})')
+        with patch.object(FakeSerial, 'write', side_effect=pulled), self.assertRaises(OSError) as raised:
             self.daemon(port='COM5').open_panel()
         error = str(raised.exception)
         self.assertIn('stopped responding', error)
-        said = run_editor(self, f'return panelProblem({json.dumps(error)});')
+        said = self.editor_says(error)
         self.assertIn('Unplug', said[0])
         self.assertNotIn('firmware', said[0])
         self.assertNotIn('The panel', said[0])  # the host's text says only "the USB device on COM5": it may be another board
@@ -627,7 +575,6 @@ class ReconnectProbeTests(unittest.TestCase):
         self.assertIn(error, said)
 
     def test_with_tessera_port_set_only_that_port_is_opened(self):
-        import os
         os.environ['TESSERA_PORT'] = 'COM8'
         self.assertEqual(set(self.attempts(self.daemon(port='COM8'), 3)), {'COM8'})
 
@@ -637,7 +584,7 @@ class ReconnectProbeTests(unittest.TestCase):
         name = '/dev/ttyACM8' if host_runtime.IS_LINUX else 'COM8'
         host_runtime.pin_port(self.state.parent, name)
         # the remembered panel is on COM5: a pinned host does not follow it there
-        self.listed = [self.DEVKIT, types.SimpleNamespace(device='COM5', vid=0x303A, serial_number='PANEL123')]
+        self.listed = [self.DEVKIT, usb('COM5', 0x303A, 'PANEL123')]
         daemon = self.daemon()
         with patch.object(panel_serial, 'RESETS_ON_OPEN', False):  # a /dev name would wait out a board's restart
             self.assertEqual(set(self.attempts(daemon, 3)), {name})
@@ -649,7 +596,6 @@ class ReconnectProbeTests(unittest.TestCase):
         self.assertEqual(self.attempts(daemon, 1), ['COM5', self.DEVKIT.device])
 
     def test_the_variable_wins_over_the_port_pinned_in_the_editor(self):
-        import os
         import host_runtime
         linux = host_runtime.IS_LINUX
         stored, named = ('/dev/ttyACM8', '/dev/ttyUSB9') if linux else ('COM8', 'COM9')
@@ -731,7 +677,6 @@ class ReconnectProbeTests(unittest.TestCase):
 
     @platform_marks.linux_only
     def test_a_pinned_link_to_a_uart_board_gets_its_speed_and_its_refusal_is_kept(self):
-        import os
         import host_runtime
         link = self.state.parent / 'tessera-panel'
         os.symlink('/dev/ttyUSB7', link)

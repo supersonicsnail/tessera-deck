@@ -1,10 +1,10 @@
 """The Next meeting widget: an iCal calendar read in the background, repeats and exceptions followed."""
 from datetime import datetime, timedelta, timezone
-import io
 import time
 import unittest
 from unittest.mock import patch
 
+from fakes import Reply
 import host_support
 import calendar_feed
 from import_review import redact_secrets
@@ -154,14 +154,6 @@ class WidgetTests(unittest.TestCase):
         tomorrow = content(self.events(['DTSTART:20261114T100000', 'SUMMARY:Brunch']), NOW)
         self.assertEqual((tomorrow['label'], tomorrow['sub']), ('Brunch', 'Tomorrow 10:00'))
         self.assertEqual(content([], NOW)['label'], 'No meetings')
-
-
-class Reply(io.BytesIO):
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
 
 
 class FeedTests(unittest.TestCase):

@@ -11,6 +11,7 @@ from unittest.mock import Mock
 import zipfile
 
 from repo import one_page_config, temp_folder
+from host_support import idle_editor
 import updates
 from tessera_app import Editor
 from test_updates import router
@@ -161,7 +162,7 @@ class EditorTests(Case):
     def editor(self):
         path = self.root / 'host/profiles.json'
         path.write_text(json.dumps(one_page_config()))
-        return Editor(path, dashboard=lambda: {'running': False, 'device': {}})
+        return idle_editor(path)
 
     def test_the_update_needs_a_check_that_found_a_newer_version(self):
         editor = self.editor()

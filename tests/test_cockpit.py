@@ -4,12 +4,11 @@ import json
 from pathlib import Path
 import re
 import sys
-import tempfile
 import unittest
 import unittest.mock
 from unittest.mock import Mock, patch
 
-from repo import default_config
+from repo import default_config, temp_folder
 import cockpit
 import tesserad as deck
 import host_support
@@ -154,13 +153,13 @@ class RailTests(HostCase):
     def test_the_editor_learns_how_many_readings_the_panel_shows(self):
         daemon = host_support.test_daemon()
         daemon.log, daemon.panel = Mock(), Mock()
-        with tempfile.TemporaryDirectory() as folder:
-            daemon.runtime_path = Path(folder) / 'runtime.json'
-            # None until a panel has answered in this run: the editor then keeps the saved readings as they are.
-            for info, count in (({'protocol': 4, 'statsMax': 12}, 12), ({'protocol': 4}, 8), ({}, None)):
-                daemon.device_info = info
-                daemon.publish_runtime(True, force=True)
-                self.assertEqual(json.loads(daemon.runtime_path.read_text(encoding='utf-8'))['stats_max'], count)
+        folder = temp_folder(self)
+        daemon.runtime_path = folder / 'runtime.json'
+        # None until a panel has answered in this run: the editor then keeps the saved readings as they are.
+        for info, count in (({'protocol': 4, 'statsMax': 12}, 12), ({'protocol': 4}, 8), ({}, None)):
+            daemon.device_info = info
+            daemon.publish_runtime(True, force=True)
+            self.assertEqual(json.loads(daemon.runtime_path.read_text(encoding='utf-8'))['stats_max'], count)
 
     def test_a_shortcut_on_the_panel_goes_to_that_page_and_nonsense_does_nothing(self):
         daemon = self.daemon()

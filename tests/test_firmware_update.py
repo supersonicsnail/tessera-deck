@@ -1,15 +1,20 @@
 """Firmware packages and installation, with a fake esptool; nothing is flashed."""
+import io
 import json
+import os
 from pathlib import Path
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 import unittest
 import zipfile
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
+from fakes import Clock, SilentPort
 from repo import one_page_config, temp_folder
 import firmware_update as fw
+import panel_serial
 from tessera_app import Editor
 from panel_serial import DeviceRejected
 import platform_marks
@@ -297,7 +302,7 @@ class EditorFirmwareTests(unittest.TestCase):
             return answer
         with patch.object(host_runtime, '_installed_ports', return_value=installed),                 patch.object(host_runtime, '_espressif_ports', return_value=espressif),                 patch.object(Editor, 'identify_panel', staticmethod(identify)),                 patch.dict('os.environ', pinned or {}):
             if not pinned:
-                __import__('os').environ.pop('TESSERA_PORT', None)
+                os.environ.pop('TESSERA_PORT', None)
             return self.editor.firmware_port()
 
     def test_the_install_port_is_the_one_that_answers_not_the_default(self):
@@ -337,15 +342,14 @@ class EditorFirmwareTests(unittest.TestCase):
 
     @platform_marks.linux_only
     def test_the_port_list_has_usb_devices_and_the_links_to_them_but_not_the_other_serial_ports(self):
-        import types
         links = self.folder / 'dev'
         (links / 'serial/by-id').mkdir(parents=True)
         (links / 'ttyTesseraDeck').symlink_to('/dev/ttyUSB0')
         (links / 'serial/by-id/usb-1a86_USB_Serial-if00-port0').symlink_to('/dev/ttyUSB0')
         (links / 'modem').symlink_to('/dev/ttyS0')  # a link to a port that is not a USB device
         (links / 'ttyUSB0').write_text('')  # a file, not a link
-        listed = [types.SimpleNamespace(device='/dev/ttyS0', vid=None, description='n/a'),
-                  types.SimpleNamespace(device='/dev/ttyUSB0', vid=0x1A86, description='USB Serial')]
+        listed = [SimpleNamespace(device='/dev/ttyS0', vid=None, description='n/a'),
+                  SimpleNamespace(device='/dev/ttyUSB0', vid=0x1A86, description='USB Serial')]
         real = Path
 
         def moved(*parts):  # /dev is the folder made above
@@ -376,7 +380,7 @@ class EditorFirmwareTests(unittest.TestCase):
         def gone(port):
             raise fw.InstallError(f'{port} could not be opened: no such port')
         with patch.object(Editor, 'identify_panel', staticmethod(gone)), patch.dict('os.environ'):
-            __import__('os').environ.pop('TESSERA_PORT', None)
+            os.environ.pop('TESSERA_PORT', None)
             with self.assertRaises(fw.InstallError) as caught:
                 self.editor.identify_for_install(name)
             self.assertNotIn('set to use only', str(caught.exception))  # a port Tessera found by itself
@@ -390,13 +394,12 @@ class EditorFirmwareTests(unittest.TestCase):
             self.assertIn(f'set to use only {name}', str(caught.exception))
 
     def test_the_usb_port_dialog_pins_a_port_and_starts_the_host_again(self):
-        import types
         import host_runtime
         name = '/dev/ttyACM3' if host_runtime.IS_LINUX else 'COM3'
-        listed = [types.SimpleNamespace(device=name, vid=0x303A, description='USB JTAG/serial debug unit'),
-                  types.SimpleNamespace(device=name[:-1] + '5', vid=0x0403, description='FT232R')]
+        listed = [SimpleNamespace(device=name, vid=0x303A, description='USB JTAG/serial debug unit'),
+                  SimpleNamespace(device=name[:-1] + '5', vid=0x0403, description='FT232R')]
         with patch('serial.tools.list_ports.comports', return_value=listed), patch.dict('os.environ'):
-            __import__('os').environ.pop('TESSERA_PORT', None)
+            os.environ.pop('TESSERA_PORT', None)
             state = self.editor.command('usb-ports', {})
             self.assertIsNone(state['pinned'])
             self.assertEqual([(item['port'], item['panel']) for item in state['ports'] if '/by-id/' not in item['port']],
@@ -415,7 +418,7 @@ class EditorFirmwareTests(unittest.TestCase):
             self.assertIsNone(host_runtime.pinned_port(self.folder))
 
     def test_the_host_cannot_be_started_or_stopped_during_an_install(self):
-        release = __import__('threading').Event()
+        release = threading.Event()
         seen = []
 
         def identify(port):
@@ -470,30 +473,12 @@ class EditorFirmwareTests(unittest.TestCase):
 
     def test_a_board_that_prints_at_another_speed_counts_as_silent(self):
         # An erased S3 behind a CH340 loops its ROM message at 115200; read at 921600 that is bytes without a newline.
-        import panel_serial
-        import types
-
-        class Garbled:
+        class Garbled(SilentPort):
             port, in_waiting = 'COM9', 4096
-
-            def __init__(self):
-                self.dtr = self.rts = False
-
-            def open(self):
-                pass
-
-            def close(self):
-                pass
-
-            def reset_input_buffer(self):
-                pass
-
-            def write(self, raw):
-                return len(raw)
 
             def read(self, size):
                 return b'\x00\x80' * (size // 2)
-        with patch.object(panel_serial, 'serial', types.SimpleNamespace(Serial=Garbled)), \
+        with patch.object(panel_serial, 'serial', SimpleNamespace(Serial=Garbled)), \
                 patch.object(panel_serial, 'HANDSHAKE_SECONDS', 0.3):
             self.assertIsNone(Editor.identify_panel('COM9'), 'no answer: the chip is asked next')
 
@@ -670,39 +655,15 @@ class EditorDetectTests(unittest.TestCase):
     def on_a_lone_silent_port(self, vid, commands, chip='Chip is ESP32-P4 (revision v3.1)\n'):
         """Editor commands with only COM7 plugged in, whose device never answers; returns (answers, esptool runs).
         The answer to firmware-install is the finished job."""
-        import io
-        import types
-        import panel_serial
-
-        class Silent:
-            port, in_waiting = 'COM7', 0
-
-            def __init__(self):
-                self.dtr = self.rts = False
-
-            def open(self):
-                pass
-
-            def close(self):
-                pass
-
-            def reset_input_buffer(self):
-                pass
-
-            def write(self, raw):
-                return len(raw)
-
-            def read(self, size):
-                return b''
         runs = []
 
         def esptool(arguments, **kwargs):
             runs.append(arguments)
-            return types.SimpleNamespace(stdout=io.StringIO(chip), wait=lambda: 0,
+            return SimpleNamespace(stdout=io.StringIO(chip), wait=lambda: 0,
                                          kill=lambda: None)
-        device = types.SimpleNamespace(device='COM7', vid=vid, serial_number=None, description='USB-SERIAL CH340 (COM7)')
+        device = SimpleNamespace(device='COM7', vid=vid, serial_number=None, description='USB-SERIAL CH340 (COM7)')
         with patch('serial.tools.list_ports.comports', return_value=[device]), \
-                patch.object(panel_serial, 'serial', types.SimpleNamespace(Serial=Silent)), \
+                patch.object(panel_serial, 'serial', SimpleNamespace(Serial=SilentPort)), \
                 patch.object(panel_serial, 'HANDSHAKE_SECONDS', 0.1), \
                 patch.object(fw.subprocess, 'Popen', esptool), \
                 patch.dict('os.environ', {'TESSERA_PORT': 'COM7'}):
@@ -756,30 +717,13 @@ class Board:
         self.boot += 1
 
 
-class BoardPort:
+class BoardPort(SilentPort):
     """The panel's serial port. On Linux opening it raises DTR and RTS, which resets a UART board (RESETS_ON_OPEN)."""
-    board = None
-
-    def __init__(self):
-        self.port, self.dtr, self.rts, self.pending, self.size, self.held = None, False, False, bytearray(), 0, 0
+    board, size, held = None, 0, 0
 
     def open(self):
         if str(self.port).startswith('/dev/'):
             self.board.reset()
-
-    def close(self):
-        pass
-
-    def reset_input_buffer(self):
-        self.pending.clear()
-
-    @property
-    def in_waiting(self):
-        return len(self.pending)
-
-    def read(self, count):
-        data, self.pending = bytes(self.pending[:count]), self.pending[count:]
-        return data
 
     def write(self, raw):
         board = self.board
@@ -804,10 +748,8 @@ class BoardPort:
 
 class LinuxUpdateTests(unittest.TestCase):
     def test_an_update_on_a_board_that_resets_when_the_port_opens_keeps_the_new_firmware(self):
-        import types
-        import panel_serial
         BoardPort.board = Board('1.0.0', '1.2.3')
-        with patch.object(panel_serial, 'serial', types.SimpleNamespace(Serial=BoardPort)), \
+        with patch.object(panel_serial, 'serial', SimpleNamespace(Serial=BoardPort)), \
                 patch.object(panel_serial, 'RESETS_ON_OPEN', True), \
                 patch.object(panel_serial, 'SETTLE_AFTER_RESET_SECONDS', 0):
             fw.serial_ota('/dev/ttyUSB0', b'\x00' * 100, lambda percent: None, version='1.2.3')
@@ -816,27 +758,14 @@ class LinuxUpdateTests(unittest.TestCase):
 
     def test_an_update_over_the_chips_own_usb_keeps_the_new_firmware_when_the_port_goes_away(self):
         # A board on the chip's own USB (/dev/ttyACM0 on Linux) drops off USB while it restarts into the new image.
-        import types
-        import panel_serial
         clock = Clock()
         JtagPort.board = JtagBoard('1.0.0', '1.2.3', clock)
-        with patch.object(panel_serial, 'serial', types.SimpleNamespace(Serial=JtagPort)), \
+        with patch.object(panel_serial, 'serial', SimpleNamespace(Serial=JtagPort)), \
                 patch.object(panel_serial, 'RESETS_ON_OPEN', True), \
                 patch.object(panel_serial, 'time', clock), patch.object(fw, 'time', clock):
             fw.serial_ota('/dev/ttyACM0', b'\x00' * 100, lambda percent: None, version='1.2.3')
             host = panel_serial.PanelSerial('/dev/ttyACM0', lambda *_: None)  # the host starts again after the update
         self.assertEqual(host.info['firmwareVersion'], '1.2.3')
-
-
-class Clock:
-    """The time of a test: a sleep, or a serial read that waits for data, moves it on at once."""
-    now = 0.0
-
-    def monotonic(self):
-        return self.now
-
-    def sleep(self, seconds):
-        self.now += seconds
 
 
 class JtagBoard(Board):
@@ -909,17 +838,14 @@ class UpdateMessageTests(unittest.TestCase):
     """What the user reads when an update over USB on Linux does not end with the new firmware running."""
 
     def update(self, **board):
-        import types
-        import panel_serial
-        folder = Path(tempfile.mkdtemp())
-        self.addCleanup(__import__('shutil').rmtree, folder)
+        folder = temp_folder(self)
         package = fw.load_package(fw.build_package(fake_build(folder, slots=True), folder / 'dist', '1.2.3', 5), SUPPORTED)
         clock = Clock()
         JtagPort.board = JtagBoard('1.0.0', '1.2.3', clock)
         kept = board.pop('kept', fw.KEPT_SECONDS)
         JtagPort.board.__dict__.update(board)
         info = {'boardId': package.board, 'firmwareVersion': '1.0.0', 'ota': 1, 'protocol': 5}
-        with patch.object(panel_serial, 'serial', types.SimpleNamespace(Serial=JtagPort)), \
+        with patch.object(panel_serial, 'serial', SimpleNamespace(Serial=JtagPort)), \
                 patch.object(panel_serial, 'RESETS_ON_OPEN', True), patch.object(fw, 'KEPT_SECONDS', kept), \
                 patch.object(panel_serial, 'time', clock), patch.object(fw, 'time', clock), \
                 self.assertRaises(fw.InstallError) as caught:
@@ -1000,96 +926,43 @@ class WifiOtaTests(unittest.TestCase):
 
 
 class SerialOtaRetryTests(unittest.TestCase):
-    def test_a_timed_out_upload_is_aborted_and_tried_once_more(self):
-        from unittest import mock
-        import panel_serial
-        panels = []
+    OLD = {'bootId': 7, 'firmwareVersion': '1.0.0'}
 
-        class FakePanel:
-            info = {'bootId': 7, 'firmwareVersion': '1.0.0'}
-
-            def __init__(self, port, log):
-                self.sent = []
-                panels.append(self)
-
-            def ota_upload(self, data, progress):
-                if len(panels) == 1:
-                    raise TimeoutError('The panel did not answer AD_OTA_DATA')
-
-            def resets_on_open(self):
-                return False
-
-            def send_line(self, line):
-                self.sent.append(line)
-
-            def close(self):
-                pass
-        with mock.patch.object(panel_serial, 'PanelSerial', FakePanel), mock.patch.object(fw.time, 'sleep'):
-            fw.serial_ota('COM4', b'app', lambda percent: None)
-        self.assertEqual(len(panels), 2)
-        self.assertEqual(panels[0].sent, ['AD_OTA_ABORT'])
-
-    def lost_end_answer(self, after):
-        """Uploads seen when the answer to AD_OTA_END stays away and the panel then reports `after`."""
-        from unittest import mock
-        import panel_serial
+    def upload(self, missing_answer, after=OLD, timeouts=1, version=None):
+        """Upload while the first `timeouts` connections get no answer to one command. The panel reports OLD on the
+        first connection and `after` on the next ones. Returns the panels of all connections and the progress."""
         panels, percents = [], []
 
-        class FakePanel:
-            def __init__(self, port, log):
-                self.info = after if panels else {'bootId': 7, 'firmwareVersion': '1.0.0'}
-                self.uploads = 0
-                panels.append(self)
+        def connect(port, log):
+            panel = Mock(info=after if panels else self.OLD, **{'resets_on_open.return_value': False})
+            panels.append(panel)
+            if len(panels) <= timeouts:
+                panel.ota_upload.side_effect = TimeoutError(f'The panel did not answer {missing_answer}')
+            return panel
+        with patch.object(panel_serial, 'PanelSerial', connect), patch.object(fw.time, 'sleep'):
+            fw.serial_ota('COM4', b'app', percents.append, version=version)
+        return panels, percents
 
-            def ota_upload(self, data, progress):
-                self.uploads += 1
-                if len(panels) == 1:
-                    raise TimeoutError('The panel did not answer AD_OTA_END')
+    def uploads(self, after):
+        panels, percents = self.upload('AD_OTA_END', after, version='1.2.3')
+        return [panel.ota_upload.call_count for panel in panels], percents
 
-            def resets_on_open(self):
-                return False
-
-            def send_line(self, line):
-                pass
-
-            def close(self):
-                pass
-        with mock.patch.object(panel_serial, 'PanelSerial', FakePanel), mock.patch.object(fw.time, 'sleep'):
-            fw.serial_ota('COM4', b'app', percents.append, version='1.2.3')
-        return [panel.uploads for panel in panels], percents
+    def test_a_timed_out_upload_is_aborted_and_tried_once_more(self):
+        panels, _ = self.upload('AD_OTA_DATA')
+        self.assertEqual(len(panels), 2)
+        self.assertEqual(panels[0].send_line.call_args_list, [call('AD_OTA_ABORT')])
 
     def test_a_lost_last_answer_is_settled_by_asking_the_restarted_panel(self):
-        uploads, percents = self.lost_end_answer({'bootId': 8, 'firmwareVersion': '1.2.3'})
+        uploads, percents = self.uploads({'bootId': 8, 'firmwareVersion': '1.2.3'})
         self.assertEqual(uploads, [1, 0], 'the panel runs the new firmware: nothing is sent twice')
         self.assertEqual(percents, [100])
 
     def test_a_panel_that_did_not_take_the_image_gets_it_again(self):
-        for after in ({'bootId': 7, 'firmwareVersion': '1.0.0'}, {'bootId': 8, 'firmwareVersion': '1.0.0'},
+        for after in (self.OLD, {'bootId': 8, 'firmwareVersion': '1.0.0'},
                       {'bootId': 7, 'firmwareVersion': '1.2.3'}):  # not restarted, restarted into the old one, same version as before
             with self.subTest(after=after):
-                self.assertEqual(self.lost_end_answer(after)[0], [1, 1])
+                self.assertEqual(self.uploads(after)[0], [1, 1])
 
     def test_a_second_timeout_is_reported(self):
-        from unittest import mock
-        import panel_serial
-
-        class FakePanel:
-            info = {'bootId': 7, 'firmwareVersion': '1.0.0'}
-
-            def __init__(self, port, log):
-                pass
-
-            def ota_upload(self, data, progress):
-                raise TimeoutError('The panel did not answer AD_OTA_DATA')
-
-            def resets_on_open(self):
-                return False
-
-            def send_line(self, line):
-                pass
-
-            def close(self):
-                pass
-        with mock.patch.object(panel_serial, 'PanelSerial', FakePanel), mock.patch.object(fw.time, 'sleep'):
-            with self.assertRaises(TimeoutError):
-                fw.serial_ota('COM4', b'app', lambda percent: None)
+        with self.assertRaises(TimeoutError):
+            self.upload('AD_OTA_DATA', timeouts=2)

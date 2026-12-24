@@ -16,8 +16,8 @@ def make_daemon():
     return daemon
 
 
-def button(daemon, button_id=1):
-    return next(b for b in daemon.config['profiles']['main']['pages']['main'] if b['id'] == button_id)
+def button(daemon, button_id=1, page='main'):
+    return next(b for b in daemon.config['profiles']['main']['pages'][page] if b['id'] == button_id)
 
 
 class DimmedFeedbackTests(unittest.TestCase):
@@ -68,40 +68,8 @@ class SlowPressPageTests(unittest.TestCase):
 
 
 class PageChangeDuringWaitTests(unittest.TestCase):
-    def test_a_press_step_after_a_wait_does_not_run_a_key_of_the_new_page(self):
-        """Key 1 is [delay, press 2]. During the delay the page changes: key 2 of the new page must not run."""
-        daemon = make_daemon()
-        button(daemon)['actions'] = [{'type': 'delay', 'ms': 300}, {'type': 'press', 'id': 2}]
-        status_key = next(b for b in daemon.config['profiles']['main']['pages']['status'] if b['id'] == 2)
-        status_key['actions'] = [{'type': 'set', 'variable': 'ran', 'value': 'status key 2'}]
-
-        def change_page():  # the main loop takes the lock the delay released and changes page
-            with daemon.state_lock:
-                daemon.switch_page('status')
-
-        def wait(seconds):
-            other = threading.Thread(target=change_page)
-            other.start()
-            other.join(2)
-            return False
-
-        daemon.stop.wait = wait
-        with daemon.state_lock:
-            ok = daemon.dispatch_press(1)
-        self.assertEqual(daemon.page, 'status')
-        self.assertIsNone(daemon.custom_vars.get('ran'))
-        self.assertFalse(ok)
-        self.assertIn('page changed', daemon.last_action['error'])
-
-    def test_a_press_step_after_a_child_key_that_waits_does_not_run_a_key_of_the_new_page(self):
-        """Key 1 is [press 3, press 2] and key 3 is [delay]. The page changes during key 3's delay: key 2 of the
-        new page must not run."""
-        daemon = make_daemon()
-        button(daemon, 1)['actions'] = [{'type': 'press', 'id': 3}, {'type': 'press', 'id': 2}]
-        button(daemon, 3)['actions'] = [{'type': 'delay', 'ms': 300}]
-        status_key = next(b for b in daemon.config['profiles']['main']['pages']['status'] if b['id'] == 2)
-        status_key['actions'] = [{'type': 'set', 'variable': 'ran', 'value': 'status key 2'}]
-
+    def press_while_the_page_changes(self, daemon):
+        """Press key 1; during each wait of its steps the main loop takes the lock the wait released and changes page."""
         def change_page():
             with daemon.state_lock:
                 daemon.switch_page('status')
@@ -116,6 +84,28 @@ class PageChangeDuringWaitTests(unittest.TestCase):
         with daemon.state_lock:
             ok = daemon.dispatch_press(1)
         self.assertEqual(daemon.page, 'status')
+        return ok
+
+    def test_a_press_step_after_a_wait_does_not_run_a_key_of_the_new_page(self):
+        """Key 1 is [delay, press 2]. During the delay the page changes: key 2 of the new page must not run."""
+        daemon = make_daemon()
+        button(daemon)['actions'] = [{'type': 'delay', 'ms': 300}, {'type': 'press', 'id': 2}]
+        button(daemon, 2, 'status')['actions'] = [{'type': 'set', 'variable': 'ran', 'value': 'status key 2'}]
+
+        ok = self.press_while_the_page_changes(daemon)
+        self.assertIsNone(daemon.custom_vars.get('ran'))
+        self.assertFalse(ok)
+        self.assertIn('page changed', daemon.last_action['error'])
+
+    def test_a_press_step_after_a_child_key_that_waits_does_not_run_a_key_of_the_new_page(self):
+        """Key 1 is [press 3, press 2] and key 3 is [delay]. The page changes during key 3's delay: key 2 of the
+        new page must not run."""
+        daemon = make_daemon()
+        button(daemon, 1)['actions'] = [{'type': 'press', 'id': 3}, {'type': 'press', 'id': 2}]
+        button(daemon, 3)['actions'] = [{'type': 'delay', 'ms': 300}]
+        button(daemon, 2, 'status')['actions'] = [{'type': 'set', 'variable': 'ran', 'value': 'status key 2'}]
+
+        ok = self.press_while_the_page_changes(daemon)
         self.assertIsNone(daemon.custom_vars.get('ran'))
         self.assertFalse(ok)
         self.assertIn('page changed', daemon.last_action['error'])
@@ -126,8 +116,7 @@ class PageChangeDuringWaitTests(unittest.TestCase):
         daemon = make_daemon()
         button(daemon, 1)['actions'] = [{'type': 'press', 'id': 3}, {'type': 'press', 'id': 2}]
         button(daemon, 3)['actions'] = [{'type': 'delay', 'ms': 50}, {'type': 'page', 'page': 'status'}]
-        status_key = next(b for b in daemon.config['profiles']['main']['pages']['status'] if b['id'] == 2)
-        status_key['actions'] = [{'type': 'set', 'variable': 'ran', 'value': 'status key 2'}]
+        button(daemon, 2, 'status')['actions'] = [{'type': 'set', 'variable': 'ran', 'value': 'status key 2'}]
         with daemon.state_lock:
             ok = daemon.dispatch_press(1)
         self.assertIsNone(daemon.last_action['error'])
@@ -141,8 +130,7 @@ class PageChangeDuringWaitTests(unittest.TestCase):
         button(daemon, 1)['actions'] = [{'type': 'set', 'variable': 'started', 'value': 'yes'},
                                         {'type': 'hotkey', 'keys': 'ctrl+c'}, {'type': 'press', 'id': 2},
                                         {'type': 'delay', 'ms': 10}]
-        status_key = next(b for b in daemon.config['profiles']['main']['pages']['status'] if b['id'] == 2)
-        status_key['actions'] = [{'type': 'set', 'variable': 'ran', 'value': 'status key 2'}]
+        button(daemon, 2, 'status')['actions'] = [{'type': 'set', 'variable': 'ran', 'value': 'status key 2'}]
 
         def until(condition):
             for _ in range(200):
@@ -168,20 +156,7 @@ class PageChangeDuringWaitTests(unittest.TestCase):
         daemon = make_daemon()
         button(daemon)['actions'] = [{'type': 'delay', 'ms': 300}, {'type': 'set', 'variable': 'ran', 'value': 'yes'}]
 
-        def change_page():
-            with daemon.state_lock:
-                daemon.switch_page('status')
-
-        def wait(seconds):
-            other = threading.Thread(target=change_page)
-            other.start()
-            other.join(2)
-            return False
-
-        daemon.stop.wait = wait
-        with daemon.state_lock:
-            ok = daemon.dispatch_press(1)
-        self.assertEqual(daemon.page, 'status')
+        ok = self.press_while_the_page_changes(daemon)
         self.assertEqual(daemon.custom_vars.get('ran'), 'yes')
         self.assertTrue(ok)
 

@@ -11,24 +11,12 @@ import time
 import unittest
 import unittest.mock
 
-import repo  # noqa: F401
+from fakes import FakeRun
 import platform_linux
 from platform_linux import BackendUnavailable
 from platform_linux import base, input as linux_input, wayland, x11
 import input_common
 from platform_windows import input as win_input
-
-
-class FakeRun:
-    def __init__(self, answers=None):
-        self.calls, self.answers = [], answers or {}
-
-    def __call__(self, args, **kwargs):
-        self.calls.append(args)
-        for key, value in self.answers.items():
-            if key in args:
-                return value
-        return ''
 
 
 class SessionTests(unittest.TestCase):

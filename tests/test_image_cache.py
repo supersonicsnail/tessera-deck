@@ -1,7 +1,5 @@
 """Images the panel has dropped from its cache are sent again when a page needs them."""
 from collections import OrderedDict
-from pathlib import Path
-import tempfile
 import threading
 import unittest
 from unittest.mock import Mock, patch
@@ -84,18 +82,18 @@ class ImageCacheTests(unittest.TestCase):
         import io
         from PIL import Image
         from key_grid import Grid
-        with tempfile.TemporaryDirectory() as root:
-            assets = deck_assets.Assets(Path(root) / 'profile')
-            output = io.BytesIO()
-            Image.new('RGBA', (200, 200), (255, 0, 0, 129)).save(output, 'PNG')
-            master = assets.import_image(base64.b64encode(output.getvalue()))['id']
-            panel = self.panel({'imgBpp': 3})
-            for cols, rows, size in [(6, 3, 160), (7, 4, 112), (8, 4, 104)]:
-                panel._set_grid(Grid(cols, rows))
-                variant = assets.panel_icon(master, panel.image_size)
-                self.assertEqual(assets.read(variant)[4:7], bytes((size, size, 1)))
-            self.assertEqual(assets.read(master)[4], 160)
-            self.assertEqual(self.panel().image_size, 72)
+        folder = temp_folder(self)
+        assets = deck_assets.Assets(folder / 'profile')
+        output = io.BytesIO()
+        Image.new('RGBA', (200, 200), (255, 0, 0, 129)).save(output, 'PNG')
+        master = assets.import_image(base64.b64encode(output.getvalue()))['id']
+        panel = self.panel({'imgBpp': 3})
+        for cols, rows, size in [(6, 3, 160), (7, 4, 112), (8, 4, 104)]:
+            panel._set_grid(Grid(cols, rows))
+            variant = assets.panel_icon(master, panel.image_size)
+            self.assertEqual(assets.read(variant)[4:7], bytes((size, size, 1)))
+        self.assertEqual(assets.read(master)[4], 160)
+        self.assertEqual(self.panel().image_size, 72)
 
     def test_over_wifi_an_image_goes_in_raw_16_kb_pieces_each_waited_for(self):
         panel, raw = self.panel({'imgAck': 1, 'bin': 16384}), image(12, 40000)

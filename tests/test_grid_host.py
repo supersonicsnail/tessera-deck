@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import Mock
 
 import host_support
+from host_support import idle_editor
 import config_check
 import config_store
 import control_api
@@ -344,9 +345,8 @@ class GridChoiceTests(DaemonCase):
         self.assertEqual(json.loads(self.profiles.with_name('deck-grid.local.json').read_text()), {'grid': [8, 4]})
 
     def test_the_editor_reads_the_last_grid(self):
-        import tessera_app
         key_grid.save_last_grid(self.profiles.with_name(key_grid.LAST_GRID_FILE), G74)
-        editor = tessera_app.Editor(self.profiles, dashboard=lambda: {'running': False, 'device': {}})
+        editor = idle_editor(self.profiles)
         self.assertEqual(editor.read_for_editor()['grid'], [7, 4])
         with self.assertRaises(ValueError):  # no panel that offers it
             editor.command('grid', {'grid': '8x4'})

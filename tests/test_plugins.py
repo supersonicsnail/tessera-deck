@@ -520,27 +520,26 @@ class EndToEndTests(unittest.TestCase):
 class ProcessTreeTests(unittest.TestCase):
     def test_stopping_a_plugin_also_ends_the_programs_it_started(self):
         import psutil
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            folder = write_plugin(root / 'plugins', 'tree')
-            (folder / 'main.py').write_text(
-                "import subprocess, sys, time\n"
-                "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
-                "open('child.pid', 'w').write(str(child.pid))\n"
-                "time.sleep(60)\n", encoding='utf-8')
-            manager = plugins.PluginManager(root / 'plugins', root / 'logs', lambda: 'http://127.0.0.1:1',
-                                            lambda *_: 'token', lambda _: None, log=lambda _: None)
-            manager.sync({'tree': {'enabled': True}})
-            try:
-                deadline = time.monotonic() + 15
-                while not (folder / 'child.pid').exists() and time.monotonic() < deadline:
-                    time.sleep(0.05)
-                time.sleep(0.2)  # the plugin has finished writing the number
-                child = psutil.Process(int((folder / 'child.pid').read_text()))
-            finally:
-                manager.stop('tree')
-            _, alive = psutil.wait_procs([child], timeout=5)
-            self.assertEqual(alive, [], 'the program the plugin started is still running')
+        root = temp_folder(self)
+        folder = write_plugin(root / 'plugins', 'tree')
+        (folder / 'main.py').write_text(
+            "import subprocess, sys, time\n"
+            "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+            "open('child.pid', 'w').write(str(child.pid))\n"
+            "time.sleep(60)\n", encoding='utf-8')
+        manager = plugins.PluginManager(root / 'plugins', root / 'logs', lambda: 'http://127.0.0.1:1',
+                                        lambda *_: 'token', lambda _: None, log=lambda _: None)
+        manager.sync({'tree': {'enabled': True}})
+        try:
+            deadline = time.monotonic() + 15
+            while not (folder / 'child.pid').exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            time.sleep(0.2)  # the plugin has finished writing the number
+            child = psutil.Process(int((folder / 'child.pid').read_text()))
+        finally:
+            manager.stop('tree')
+        _, alive = psutil.wait_procs([child], timeout=5)
+        self.assertEqual(alive, [], 'the program the plugin started is still running')
 
 
 @unittest.skipUnless(os.name == 'nt', 'DPAPI is Windows only')
@@ -569,16 +568,16 @@ class SecretSettingTests(unittest.TestCase):
         self.assertEqual(secrets_store.unprotect(changed['plugins']['demo']['settings']['token']), 'new')
 
     def test_saving_migrates_a_plain_secret_out_of_the_file(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / 'profiles.json'
-            path.write_text(json.dumps(self.config(token='plain-token')), encoding='utf-8')
-            deck_control.save_profiles(json.loads(path.read_text(encoding='utf-8')), path)
-            text = path.read_text(encoding='utf-8')
-            self.assertNotIn('plain-token', text)
-            saved = json.loads(text)['plugins']['demo']['settings']['token']
-            self.assertEqual(secrets_store.unprotect(saved), 'plain-token')
-            deck_control.save_profiles(json.loads(text), path)
-            self.assertEqual(path.read_text(encoding='utf-8'), text)  # saving again changes nothing
+        folder = temp_folder(self)
+        path = folder / 'profiles.json'
+        path.write_text(json.dumps(self.config(token='plain-token')), encoding='utf-8')
+        deck_control.save_profiles(json.loads(path.read_text(encoding='utf-8')), path)
+        text = path.read_text(encoding='utf-8')
+        self.assertNotIn('plain-token', text)
+        saved = json.loads(text)['plugins']['demo']['settings']['token']
+        self.assertEqual(secrets_store.unprotect(saved), 'plain-token')
+        deck_control.save_profiles(json.loads(text), path)
+        self.assertEqual(path.read_text(encoding='utf-8'), text)  # saving again changes nothing
 
 
 class ConsentTests(unittest.TestCase):

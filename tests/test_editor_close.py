@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from repo import ROOT, one_page_config, temp_folder
+from host_support import idle_editor
 import tessera_app
 import test_editor
 from test_editor import run_editor
@@ -143,7 +144,7 @@ class FirmwareInstallTests(unittest.TestCase):
         self.profiles.write_text(json.dumps(one_page_config()))
 
     def test_the_program_update_is_refused_while_the_panel_firmware_is_installing(self):
-        editor = tessera_app.Editor(self.profiles, dashboard=lambda: {'running': False, 'device': {}})
+        editor = idle_editor(self.profiles)
         editor.last_release = {'newer': True, 'latest': '9.9.9'}
         editor.firmware_lock.acquire()
         self.addCleanup(editor.firmware_lock.release)

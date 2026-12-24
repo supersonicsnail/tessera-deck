@@ -1,42 +1,28 @@
 """A port that does not answer as a Tessera panel: what it printed goes into the error, so a report shows why."""
 import sys
-import threading
 import unittest
 from unittest.mock import patch
 
+from fakes import SilentPort, panel_on
 from repo import ROOT
 sys.path.insert(0, str(ROOT / 'tools'))
 import panel_serial
 
 
-class Printing:
-    """A pyserial port whose firmware prints but never answers get_info."""
+class Printing(SilentPort):
+    """Its firmware prints but never answers get_info."""
+    port = 'COM7'
 
-    def __init__(self, output):
-        self.port, self.queue = 'COM7', [output]
-
-    def reset_input_buffer(self):
+    def reset_input_buffer(self):  # it goes on printing
         pass
-
-    def write(self, raw):
-        return len(raw)
-
-    in_waiting = property(lambda self: len(self.queue[0]) if self.queue else 0)
-
-    def read(self, size):
-        return self.queue.pop(0) if self.queue else b''
-
-
-def silent_panel(output):
-    panel = panel_serial.PanelSerial.__new__(panel_serial.PanelSerial)
-    panel.ser, panel.rx, panel.write_lock, panel.log = Printing(output), bytearray(), threading.RLock(), lambda *a: None
-    return panel
 
 
 class SilentPortTests(unittest.TestCase):
     def rejected(self, output):
         with patch.object(panel_serial, 'HANDSHAKE_SECONDS', 0.05), self.assertRaises(panel_serial.DeviceRejected) as raised:
-            silent_panel(output).verify()
+            port = Printing()
+            port.pending.extend(output)
+            panel_on(port).verify()
         self.assertEqual(raised.exception.kind, 'silent')
         return str(raised.exception)
 

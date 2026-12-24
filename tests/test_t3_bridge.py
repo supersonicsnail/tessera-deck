@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import os
-import socket
 import sys
 import tempfile
 import threading
@@ -18,6 +17,7 @@ import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
+from fakes import free_port
 from repo import ROOT, temp_folder
 sys.path[:0] = [str(ROOT / 'host'), str(ROOT / 'docker' / 't3-bridge'), str(Path(__file__).parent)]
 
@@ -32,12 +32,6 @@ else:
     vp = EXE = None
 
 DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-
-
-def free_port():
-    with socket.socket() as probe:
-        probe.bind(('127.0.0.1', 0))
-        return probe.getsockname()[1]
 
 
 def setup_line(panel='192.168.1.40', device_id=None, key=None):

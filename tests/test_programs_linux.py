@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from repo import temp_folder
 from platform_linux import desktop_entries, programs
 
 
@@ -33,10 +34,10 @@ class ScanTests(unittest.TestCase):
         self.assertTrue(found[0]['target'].startswith(home))
 
     def test_a_broken_file_is_skipped(self):
-        with tempfile.TemporaryDirectory() as home:
-            path = write(home, 'bad.desktop', Name='Bad', Exec='bad')
-            path.write_bytes(b'\xff\xfe not a desktop file')
-            self.assertEqual(programs.scan({'XDG_DATA_HOME': home, 'XDG_DATA_DIRS': '/nonexistent'}), [])
+        home = temp_folder(self)
+        path = write(home, 'bad.desktop', Name='Bad', Exec='bad')
+        path.write_bytes(b'\xff\xfe not a desktop file')
+        self.assertEqual(programs.scan({'XDG_DATA_HOME': str(home), 'XDG_DATA_DIRS': '/nonexistent'}), [])
 
     def test_the_name_in_the_users_language_is_used(self):
         with tempfile.TemporaryDirectory() as home, patch.dict('os.environ', {'LANG': 'de_DE.UTF-8'}):
@@ -91,9 +92,9 @@ class LaunchTests(unittest.TestCase):
 
 class DescribeTests(unittest.TestCase):
     def test_a_menu_entry_is_described_by_its_name_and_process(self):
-        with tempfile.TemporaryDirectory() as directory:
-            entry = write(directory, 'fox.desktop', Name='Fox', Exec='/usr/bin/fox %u')
-            self.assertEqual(programs.describe(str(entry)), {'name': 'Fox', 'process': 'fox'})
+        folder = temp_folder(self)
+        entry = write(folder, 'fox.desktop', Name='Fox', Exec='/usr/bin/fox %u')
+        self.assertEqual(programs.describe(str(entry)), {'name': 'Fox', 'process': 'fox'})
 
     def test_anything_else_is_refused(self):
         for target in ('/usr/bin/fox', '/no/such.desktop'):
@@ -112,27 +113,27 @@ class AutostartTests(unittest.TestCase):
 
     def test_the_entry_is_written_found_and_removed(self):
         import deck_control
-        with tempfile.TemporaryDirectory() as directory:
-            root, config = Path(directory, 'tessera'), Path(directory, 'config')
-            python = root / 'host/.venv/bin/python'
-            python.parent.mkdir(parents=True)
-            python.write_text('')
-            with patch.object(deck_control, 'ROOT', root):
-                self.assertFalse(deck_control.autostart_enabled(str(config)))
-                path = deck_control.set_autostart(True, str(config))
-                self.assertEqual(path, config / 'autostart/tessera.desktop')
-                self.assertIn(str(root / 'host/tessera_tray.py'), path.read_text(encoding='utf-8'))
-                self.assertTrue(deck_control.autostart_enabled(str(config)))
-                deck_control.set_autostart(False, str(config))
-                self.assertFalse(deck_control.autostart_enabled(str(config)))
+        folder = temp_folder(self)
+        root, config = folder / 'tessera', folder / 'config'
+        python = root / 'host/.venv/bin/python'
+        python.parent.mkdir(parents=True)
+        python.write_text('')
+        with patch.object(deck_control, 'ROOT', root):
+            self.assertFalse(deck_control.autostart_enabled(str(config)))
+            path = deck_control.set_autostart(True, str(config))
+            self.assertEqual(path, config / 'autostart/tessera.desktop')
+            self.assertIn(str(root / 'host/tessera_tray.py'), path.read_text(encoding='utf-8'))
+            self.assertTrue(deck_control.autostart_enabled(str(config)))
+            deck_control.set_autostart(False, str(config))
+            self.assertFalse(deck_control.autostart_enabled(str(config)))
 
     def test_without_the_virtual_environment_it_says_what_to_run(self):
         import deck_control
-        with tempfile.TemporaryDirectory() as directory:
-            with patch.object(deck_control, 'ROOT', Path(directory, 'tessera')), \
-                    self.assertRaisesRegex(OSError, 'Tessera.sh'):
-                deck_control.set_autostart(True, str(Path(directory, 'config')))
-            self.assertFalse(Path(directory, 'config/autostart/tessera.desktop').exists())
+        folder = temp_folder(self)
+        with patch.object(deck_control, 'ROOT', folder / 'tessera'), \
+                self.assertRaisesRegex(OSError, 'Tessera.sh'):
+            deck_control.set_autostart(True, str(folder / 'config'))
+        self.assertFalse((folder / 'config/autostart/tessera.desktop').exists())
 
 
 class EntryTests(unittest.TestCase):

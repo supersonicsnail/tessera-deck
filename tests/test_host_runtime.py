@@ -1,5 +1,4 @@
 """Host tests, part two: runtime status, sensors, toggle keys, the control API, focus, reloads and triggers."""
-from platform_windows import input as win_input
 import copy
 import json
 from pathlib import Path
@@ -12,50 +11,44 @@ from unittest.mock import Mock, call, patch
 
 from repo import ROOT, default_config, temp_folder
 from platform_marks import windows_only
+from platform_windows import input as win_input
 import psutil
 import tesserad as deck
 from system_stats import select_hwinfo_metrics
 from deck_assets import Assets
 from deck_control import Controller, autostart_enabled, set_autostart, startup_line
-from host_support import HostCase, test_daemon
+from host_support import HostCase, logged_daemon, profiles_file, run_until_stopped, save_and_reload, trigger_clock
 
 
 class HostRuntimeTests(HostCase):
     def test_runtime_file_publishes_live_gauges_for_the_active_page(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'profiles.json'
-            path.write_text((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'), encoding='utf-8')
-            daemon = test_daemon(path)
-            daemon.panel = Mock()
-            daemon.log = Mock()
-            daemon.page = 'status'
-            daemon.stats.raw = {'cpu_load': 42.0, 'cpu_temp': 91.0}
-            daemon.publish_runtime(True, force=True)
-            published = json.loads(daemon.runtime_path.read_text(encoding='utf-8'))
-            self.assertEqual(published['gauges']['1'], {'p': 42, 't': '42%', 'b': 'lc:e038', 'color': '#35D07F'})
-            self.assertEqual(published['gauges']['3']['color'], '#FF7070')
-            self.assertEqual(published['gauges']['8'], {'p': 0, 't': '--', 'b': 'lc:e038', 'color': '#4A5A63'})  # GPU LOAD
-            daemon.page = 'main'
-            daemon.publish_runtime(True, force=True)
-            self.assertEqual(json.loads(daemon.runtime_path.read_text(encoding='utf-8'))['gauges'], {})
+        daemon = logged_daemon(profiles_file(self))
+        daemon.panel = Mock()
+        daemon.page = 'status'
+        daemon.stats.raw = {'cpu_load': 42.0, 'cpu_temp': 91.0}
+        daemon.publish_runtime(True, force=True)
+        published = json.loads(daemon.runtime_path.read_text(encoding='utf-8'))
+        self.assertEqual(published['gauges']['1'], {'p': 42, 't': '42%', 'b': 'lc:e038', 'color': '#35D07F'})
+        self.assertEqual(published['gauges']['3']['color'], '#FF7070')
+        self.assertEqual(published['gauges']['8'], {'p': 0, 't': '--', 'b': 'lc:e038', 'color': '#4A5A63'})  # GPU LOAD
+        daemon.page = 'main'
+        daemon.publish_runtime(True, force=True)
+        self.assertEqual(json.loads(daemon.runtime_path.read_text(encoding='utf-8'))['gauges'], {})
 
     def test_runtime_file_publishes_widget_text_for_the_editor_tile(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'profiles.json'
-            config = default_config()
-            profile = config['default_profile']
-            page = next(iter(config['profiles'][profile]['pages']))
-            config['profiles'][profile]['pages'][page] = [{'id': 1, 'label': 'Clock', 'icon': 'ok', 'span': 2, 'live': 'clock', 'actions': []},
-                                                          {'id': 4, 'label': 'Mute', 'icon': 'ok', 'actions': []}]
-            config['display'] = dict(config.get('display', {}), clock='24h')  # not this PC's own Windows format
-            path.write_text(json.dumps(config), encoding='utf-8')
-            daemon = test_daemon(path)
-            daemon.panel, daemon.log = Mock(), Mock()
-            daemon.profile, daemon.page = profile, page
-            daemon.publish_runtime(True, force=True)
-            widgets = json.loads(daemon.runtime_path.read_text(encoding='utf-8'))['widgets']
-            self.assertEqual(list(widgets), ['1'])  # a normal key is not a widget
-            self.assertRegex(widgets['1']['label'], r'^\d\d:\d\d$')
+        config = default_config()
+        profile = config['default_profile']
+        page = next(iter(config['profiles'][profile]['pages']))
+        config['profiles'][profile]['pages'][page] = [{'id': 1, 'label': 'Clock', 'icon': 'ok', 'span': 2, 'live': 'clock', 'actions': []},
+                                                      {'id': 4, 'label': 'Mute', 'icon': 'ok', 'actions': []}]
+        config['display'] = dict(config.get('display', {}), clock='24h')  # not this PC's own Windows format
+        daemon = logged_daemon(profiles_file(self, config))
+        daemon.panel = Mock()
+        daemon.profile, daemon.page = profile, page
+        daemon.publish_runtime(True, force=True)
+        widgets = json.loads(daemon.runtime_path.read_text(encoding='utf-8'))['widgets']
+        self.assertEqual(list(widgets), ['1'])  # a normal key is not a widget
+        self.assertRegex(widgets['1']['label'], r'^\d\d:\d\d$')
 
     def test_libre_hardware_monitor_tree_maps_to_the_right_cpu_and_gpu_metrics(self):
         from lhm_reader import flatten_sensor_tree
@@ -337,27 +330,27 @@ class HostRuntimeTests(HostCase):
     def test_custom_image_is_normalized_and_content_addressed(self):
         import base64
         from PIL import Image
-        with tempfile.TemporaryDirectory() as directory:
-            profile = Path(directory) / 'profiles.json'
-            output = BytesIO()
-            Image.new('RGBA', (180, 90), '#35D07F').save(output, format='PNG')
-            result = Assets(profile).import_image(base64.b64encode(output.getvalue()).decode())
-            self.assertRegex(result['id'], r'^im:[0-9a-f]{12}$')
-            self.assertEqual((result['width'], result['height'], result['frames']), (160, 160, 1))
-            self.assertTrue(Assets(profile).read(result['id']).startswith(b'ADI1'))
-            # Importing the same picture again (editor and daemon both do) leaves the files alone: the daemon
-            # may be sending them, and an in-place rewrite could hand it a half-written image.
-            with patch('deck_assets.write_atomic') as write:
-                self.assertEqual(Assets(profile).import_image(base64.b64encode(output.getvalue()).decode())['id'], result['id'])
-            write.assert_not_called()
-            self.assertEqual(sorted(file.suffix for file in (Path(directory) / 'assets').iterdir()), ['.adimg', '.png'])
+        folder = temp_folder(self)
+        profile = folder / 'profiles.json'
+        output = BytesIO()
+        Image.new('RGBA', (180, 90), '#35D07F').save(output, format='PNG')
+        result = Assets(profile).import_image(base64.b64encode(output.getvalue()).decode())
+        self.assertRegex(result['id'], r'^im:[0-9a-f]{12}$')
+        self.assertEqual((result['width'], result['height'], result['frames']), (160, 160, 1))
+        self.assertTrue(Assets(profile).read(result['id']).startswith(b'ADI1'))
+        # Importing the same picture again (editor and daemon both do) leaves the files alone: the daemon
+        # may be sending them, and an in-place rewrite could hand it a half-written image.
+        with patch('deck_assets.write_atomic') as write:
+            self.assertEqual(Assets(profile).import_image(base64.b64encode(output.getvalue()).decode())['id'], result['id'])
+        write.assert_not_called()
+        self.assertEqual(sorted(file.suffix for file in (folder / 'assets').iterdir()), ['.adimg', '.png'])
 
     def test_invalid_image_has_a_clean_validation_error(self):
         import base64
-        with tempfile.TemporaryDirectory() as directory:
-            with self.assertRaisesRegex(ValueError, 'could not be read'):
-                Assets(Path(directory) / 'profiles.json').import_image(
-                    base64.b64encode(b'not an image').decode())
+        folder = temp_folder(self)
+        with self.assertRaisesRegex(ValueError, 'could not be read'):
+            Assets(folder / 'profiles.json').import_image(
+                base64.b64encode(b'not an image').decode())
 
     def test_only_png_jpeg_gif_and_webp_reach_a_decoder(self):
         import base64
@@ -541,164 +534,149 @@ class HostRuntimeTests(HostCase):
         self.assertEqual(daemon.substitute('Claude $(agent:claude)'), 'Claude ON')
 
     def test_invalid_profile_reload_preserves_accepted_config(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'profiles.json'
-            original = (ROOT / 'host/profiles.default.json').read_text(encoding='utf-8')
-            path.write_text(original, encoding='utf-8')
-            daemon = test_daemon(path)
-            daemon.log = Mock()
-            accepted = copy.deepcopy(daemon.config)
-            path.write_text('{', encoding='utf-8')
-            daemon.profile_stamp = -1
-            daemon.reload_profiles()
-            self.assertEqual(accepted, daemon.config)
+        path = profiles_file(self)
+        daemon = logged_daemon(path)
+        accepted = copy.deepcopy(daemon.config)
+        path.write_text('{', encoding='utf-8')
+        daemon.profile_stamp = -1
+        daemon.reload_profiles()
+        self.assertEqual(accepted, daemon.config)
 
     def test_saving_only_display_settings_keeps_toggle_states_folder_and_dimming(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'profiles.json'
-            config = default_config()
-            path.write_text(json.dumps(config), encoding='utf-8')
-            daemon = test_daemon(path)
-            daemon.log = Mock()
-            daemon.enqueue = Mock()
-            daemon.button_states[('main', 'main', 1)] = 1
-            daemon.folder_stack.append('main')
-            daemon.dimmed = True
-            config['display'] = dict(config.get('display', {}), brightness=40)  # the panel's brightness slider
-            path.write_text(json.dumps(config), encoding='utf-8')
-            daemon.profile_stamp = -1
-            daemon.reload_profiles()
-            self.assertEqual(daemon.button_states, {('main', 'main', 1): 1})
-            self.assertEqual(daemon.folder_stack, ['main'])
-            self.assertNotIn(call(('brightness',)), daemon.enqueue.call_args_list)
-            config['profiles']['main']['pages']['main'][0]['label'] = 'Changed'
-            path.write_text(json.dumps(config), encoding='utf-8')
-            daemon.profile_stamp = -1
-            daemon.reload_profiles()
-            self.assertEqual((daemon.button_states, daemon.folder_stack), ({}, []))
+        config = default_config()
+        daemon = logged_daemon(profiles_file(self, config))
+        daemon.enqueue = Mock()
+        daemon.button_states[('main', 'main', 1)] = 1
+        daemon.folder_stack.append('main')
+        daemon.dimmed = True
+        config['display'] = dict(config.get('display', {}), brightness=40)  # the panel's brightness slider
+        save_and_reload(daemon, config)
+        self.assertEqual(daemon.button_states, {('main', 'main', 1): 1})
+        self.assertEqual(daemon.folder_stack, ['main'])
+        self.assertNotIn(call(('brightness',)), daemon.enqueue.call_args_list)
+        config['profiles']['main']['pages']['main'][0]['label'] = 'Changed'
+        save_and_reload(daemon, config)
+        self.assertEqual((daemon.button_states, daemon.folder_stack), ({}, []))
 
     def test_missing_profile_file_does_not_stop_daemon(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'profiles.json'
-            path.write_text((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'), encoding='utf-8')
-            daemon = test_daemon(path)
-            daemon.log = Mock()
-            accepted = copy.deepcopy(daemon.config)
-            path.unlink()
-            daemon.reload_profiles()
-            self.assertEqual(accepted, daemon.config)
-            daemon.log.assert_called_once()
+        path = profiles_file(self)
+        daemon = logged_daemon(path)
+        accepted = copy.deepcopy(daemon.config)
+        path.unlink()
+        daemon.reload_profiles()
+        self.assertEqual(accepted, daemon.config)
+        daemon.log.assert_called_once()
 
     def test_windows_venv_launcher_tracks_actual_interpreter(self):
-        with tempfile.TemporaryDirectory() as directory:
-            controller = Controller()
-            controller.pid_path = Path(directory) / 'owner.json'
-            controller.pid_path.write_text(json.dumps({'pid': 10, 'created': 100}))
-            launcher = Mock()
-            launcher.pid = 10
-            launcher.create_time.return_value = 100
-            launcher.cmdline.return_value = ['python.exe', str(ROOT / 'host/tesserad.py')]
-            actual = Mock()
-            actual.pid = 11
-            actual.create_time.return_value = 101
-            actual.cmdline.return_value = launcher.cmdline.return_value
-            launcher.children.return_value = [actual]
-            with patch('deck_control.psutil.Process', return_value=launcher):
-                self.assertEqual(controller.processes(), [actual])
-            self.assertEqual(json.loads(controller.pid_path.read_text())['pid'], 11)
+        folder = temp_folder(self)
+        controller = Controller()
+        controller.pid_path = folder / 'owner.json'
+        controller.pid_path.write_text(json.dumps({'pid': 10, 'created': 100}))
+        launcher = Mock()
+        launcher.pid = 10
+        launcher.create_time.return_value = 100
+        launcher.cmdline.return_value = ['python.exe', str(ROOT / 'host/tesserad.py')]
+        actual = Mock()
+        actual.pid = 11
+        actual.create_time.return_value = 101
+        actual.cmdline.return_value = launcher.cmdline.return_value
+        launcher.children.return_value = [actual]
+        with patch('deck_control.psutil.Process', return_value=launcher):
+            self.assertEqual(controller.processes(), [actual])
+        self.assertEqual(json.loads(controller.pid_path.read_text())['pid'], 11)
 
     def test_reused_process_id_is_not_owned(self):
-        with tempfile.TemporaryDirectory() as directory:
-            controller = Controller()
-            controller.pid_path = Path(directory) / 'owner.json'
-            controller.pid_path.write_text(json.dumps({'pid': 10, 'created': 100}))
-            controller.runtime_path = Path(directory) / 'runtime.json'  # no host reports from here
-            process = Mock()
-            process.create_time.return_value = 200
-            process.cmdline.return_value = ['python.exe', str(ROOT / 'host/tesserad.py')]
-            with patch('deck_control.psutil.Process', return_value=process):
-                self.assertEqual(controller.processes(), [])
+        folder = temp_folder(self)
+        controller = Controller()
+        controller.pid_path = folder / 'owner.json'
+        controller.pid_path.write_text(json.dumps({'pid': 10, 'created': 100}))
+        controller.runtime_path = folder / 'runtime.json'  # no host reports from here
+        process = Mock()
+        process.create_time.return_value = 200
+        process.cmdline.return_value = ['python.exe', str(ROOT / 'host/tesserad.py')]
+        with patch('deck_control.psutil.Process', return_value=process):
+            self.assertEqual(controller.processes(), [])
 
     def test_a_host_started_elsewhere_is_adopted_from_its_runtime_file(self):
-        with tempfile.TemporaryDirectory() as directory:
-            controller = Controller()
-            controller.pid_path = Path(directory) / 'owner.json'
-            controller.runtime_path = Path(directory) / 'runtime.json'
-            controller.runtime_path.write_text(json.dumps({'pid': 42}))
-            process = Mock()
-            process.pid = 42
-            process.create_time.return_value = 300
-            process.cmdline.return_value = ['python.exe', str(ROOT / 'host/tesserad.py')]
-            with patch('deck_control.psutil.Process', return_value=process):
-                self.assertEqual(controller.processes(), [process])
-            self.assertEqual(json.loads(controller.pid_path.read_text()), {'pid': 42, 'created': 300})
-            process.cmdline.return_value = ['python.exe', 'something_else.py']  # the pid now belongs to another program
-            controller.pid_path.unlink()
-            with patch('deck_control.psutil.Process', return_value=process):
-                self.assertEqual(controller.processes(), [])
+        folder = temp_folder(self)
+        controller = Controller()
+        controller.pid_path = folder / 'owner.json'
+        controller.runtime_path = folder / 'runtime.json'
+        controller.runtime_path.write_text(json.dumps({'pid': 42}))
+        process = Mock()
+        process.pid = 42
+        process.create_time.return_value = 300
+        process.cmdline.return_value = ['python.exe', str(ROOT / 'host/tesserad.py')]
+        with patch('deck_control.psutil.Process', return_value=process):
+            self.assertEqual(controller.processes(), [process])
+        self.assertEqual(json.loads(controller.pid_path.read_text()), {'pid': 42, 'created': 300})
+        process.cmdline.return_value = ['python.exe', 'something_else.py']  # the pid now belongs to another program
+        controller.pid_path.unlink()
+        with patch('deck_control.psutil.Process', return_value=process):
+            self.assertEqual(controller.processes(), [])
 
     def test_controller_reports_confirmed_device_context(self):
-        with tempfile.TemporaryDirectory() as directory:
-            controller = Controller()
-            controller.runtime_path = Path(directory) / 'runtime.json'
-            process = Mock(pid=77)
-            controller.processes = Mock(return_value=[process])
-            controller.runtime_path.write_text(json.dumps({
-                'pid': 77, 'updated': __import__('time').time(), 'connected': True,
-                'port': 'COM4', 'profile': 'main', 'page': 'apps', 'buttons': 8, 'board': 'tessera-p4-ws10',
-                'last_action': {'id': 2, 'label': 'ChatGPT', 'ok': True, 'at': 10}, 'stats_max': 12,
-                'vars': {'claude': 'working'}, 'stats': {'cpu_temp': '58'}}))
-            status = controller.status()
-            self.assertTrue(status['device']['connected'])
-            self.assertEqual((status['device']['profile'], status['device']['page']), ('main', 'apps'))
-            self.assertEqual(status['device']['last_action']['label'], 'ChatGPT')
-            self.assertEqual(status['device']['board'], 'tessera-p4-ws10')  # the update check picks its package
-            self.assertEqual(status['device']['stats_max'], 12)  # the editor offers that many readings
-            # The editor previews $(var:…) and $(stat:…) labels with these values.
-            self.assertEqual((status['vars'], status['stats']), ({'claude': 'working'}, {'cpu_temp': '58'}))
+        folder = temp_folder(self)
+        controller = Controller()
+        controller.runtime_path = folder / 'runtime.json'
+        process = Mock(pid=77)
+        controller.processes = Mock(return_value=[process])
+        controller.runtime_path.write_text(json.dumps({
+            'pid': 77, 'updated': __import__('time').time(), 'connected': True,
+            'port': 'COM4', 'profile': 'main', 'page': 'apps', 'buttons': 8, 'board': 'tessera-p4-ws10',
+            'last_action': {'id': 2, 'label': 'ChatGPT', 'ok': True, 'at': 10}, 'stats_max': 12,
+            'vars': {'claude': 'working'}, 'stats': {'cpu_temp': '58'}}))
+        status = controller.status()
+        self.assertTrue(status['device']['connected'])
+        self.assertEqual((status['device']['profile'], status['device']['page']), ('main', 'apps'))
+        self.assertEqual(status['device']['last_action']['label'], 'ChatGPT')
+        self.assertEqual(status['device']['board'], 'tessera-p4-ws10')  # the update check picks its package
+        self.assertEqual(status['device']['stats_max'], 12)  # the editor offers that many readings
+        # The editor previews $(var:…) and $(stat:…) labels with these values.
+        self.assertEqual((status['vars'], status['stats']), ({'claude': 'working'}, {'cpu_temp': '58'}))
 
     def test_controller_rejects_stale_runtime_status(self):
-        with tempfile.TemporaryDirectory() as directory:
-            controller = Controller()
-            controller.runtime_path = Path(directory) / 'runtime.json'
-            controller.processes = Mock(return_value=[Mock(pid=77)])
-            controller.runtime_path.write_text(json.dumps({'pid': 77, 'updated': 1, 'connected': True}))
-            self.assertFalse(controller.status()['device']['connected'])
+        folder = temp_folder(self)
+        controller = Controller()
+        controller.runtime_path = folder / 'runtime.json'
+        controller.processes = Mock(return_value=[Mock(pid=77)])
+        controller.runtime_path.write_text(json.dumps({'pid': 77, 'updated': 1, 'connected': True}))
+        self.assertFalse(controller.status()['device']['connected'])
 
     @windows_only
     def test_windows_autostart_script_can_be_enabled_and_removed(self):
-        with tempfile.TemporaryDirectory() as directory:
-            fake_root = Path(directory) / 'program'
-            (fake_root / 'host/.venv/Scripts').mkdir(parents=True)
-            (fake_root / 'host/.venv/Scripts/pythonw.exe').write_bytes(b'')  # a fresh checkout has no virtual environment
-            with patch('deck_control.os.name', 'nt'), patch('deck_control.ROOT', fake_root):
-                path = set_autostart(True, directory)
-                self.assertTrue(autostart_enabled(directory))
-                self.assertIn('tessera_tray.py', path.read_text(encoding='utf-16'))
-                self.assertIn('pythonw.exe', path.read_text(encoding='utf-16'))
-                set_autostart(False, directory)
-                self.assertFalse(autostart_enabled(directory))
+        folder = temp_folder(self)
+        fake_root = folder / 'program'
+        (fake_root / 'host/.venv/Scripts').mkdir(parents=True)
+        (fake_root / 'host/.venv/Scripts/pythonw.exe').write_bytes(b'')  # a fresh checkout has no virtual environment
+        with patch('deck_control.os.name', 'nt'), patch('deck_control.ROOT', fake_root):
+            path = set_autostart(True, folder)
+            self.assertTrue(autostart_enabled(folder))
+            self.assertIn('tessera_tray.py', path.read_text(encoding='utf-16'))
+            self.assertIn('pythonw.exe', path.read_text(encoding='utf-16'))
+            set_autostart(False, folder)
+            self.assertFalse(autostart_enabled(folder))
 
     @windows_only
     def test_start_with_windows_counts_only_a_script_for_this_folder(self):
-        with tempfile.TemporaryDirectory() as directory:
-            old_root, new_root = Path(directory) / 'tessera-1.0', Path(directory) / 'tessera-1.1'
-            for root in (old_root, new_root):
-                (root / 'host/.venv/Scripts').mkdir(parents=True)
-                (root / 'host/.venv/Scripts/pythonw.exe').write_bytes(b'')
-            with patch('deck_control.os.name', 'nt'):
-                with patch('deck_control.ROOT', old_root):
-                    path = set_autostart(True, directory)
-                    self.assertTrue(autostart_enabled(directory))
-                with patch('deck_control.ROOT', new_root):
-                    self.assertFalse(autostart_enabled(directory))  # the tray menu does not tick a script for the old folder
-                    set_autostart(True, directory)
-                    self.assertTrue(autostart_enabled(directory))
-                    self.assertNotIn(str(old_root / 'host'), path.read_text(encoding='utf-16'))
-                    path.write_bytes(b'\x00')  # an unreadable script counts as off
-                    self.assertFalse(autostart_enabled(directory))
-                    path.write_text(f'{startup_line()}\r\n', encoding='utf-8')  # as 0.5-0.6.1 wrote it
-                    self.assertTrue(autostart_enabled(directory))
+        directory = temp_folder(self)
+        old_root, new_root = directory / 'tessera-1.0', directory / 'tessera-1.1'
+        for root in (old_root, new_root):
+            (root / 'host/.venv/Scripts').mkdir(parents=True)
+            (root / 'host/.venv/Scripts/pythonw.exe').write_bytes(b'')
+        with patch('deck_control.os.name', 'nt'):
+            with patch('deck_control.ROOT', old_root):
+                path = set_autostart(True, directory)
+                self.assertTrue(autostart_enabled(directory))
+            with patch('deck_control.ROOT', new_root):
+                self.assertFalse(autostart_enabled(directory))  # the tray menu does not tick a script for the old folder
+                set_autostart(True, directory)
+                self.assertTrue(autostart_enabled(directory))
+                self.assertNotIn(str(old_root / 'host'), path.read_text(encoding='utf-16'))
+                path.write_bytes(b'\x00')  # an unreadable script counts as off
+                self.assertFalse(autostart_enabled(directory))
+                path.write_text(f'{startup_line()}\r\n', encoding='utf-8')  # as 0.5-0.6.1 wrote it
+                self.assertTrue(autostart_enabled(directory))
 
     @windows_only
     def test_the_tray_asks_before_start_with_windows_moves_from_another_folder(self):
@@ -707,35 +685,35 @@ class HostRuntimeTests(HostCase):
         except ImportError:
             self.skipTest('pystray is not installed')
         from host_support import tray_app
-        with tempfile.TemporaryDirectory() as directory:
-            first_run = Path(directory) / 'tray-first-run.local.json'
-            script = Path(directory) / 'Microsoft/Windows/Start Menu/Programs/Startup/Tessera.vbs'
-            script.parent.mkdir(parents=True)
-            script.write_text('a copy in another folder', encoding='utf-16')
-            box = Mock(return_value=7)  # IDNO
-            app = tray_app(Mock())
-            with patch.object(tessera_tray, 'FIRST_RUN_PATH', first_run), patch('deck_control.os.name', 'nt'), \
-                    patch.dict('os.environ', {'APPDATA': directory}), \
-                    patch('ctypes.windll', Mock(user32=Mock(MessageBoxW=box)), create=True), \
-                    patch.object(tessera_tray, 'set_autostart') as set_autostart:
-                app.ask_about_autostart()
-                app.ask_about_autostart()  # once per folder
-                self.assertEqual(box.call_count, 1)
-                self.assertIn('another folder. Start this copy instead?', box.call_args.args[1])
-                self.assertIn(str(tessera_tray.ROOT), box.call_args.args[1])
-                set_autostart.assert_not_called()
-                self.assertEqual(script.read_text(encoding='utf-16'), 'a copy in another folder')
-                first_run.write_text('{"asked": "autostart"}', encoding='utf-8')  # copied from the folder before
-                app.ask_about_autostart()
-                self.assertEqual(box.call_count, 2)
-                first_run.unlink()
-                box.return_value = 6  # IDYES
-                app.ask_about_autostart()
-                set_autostart.assert_called_once_with(True)
-                first_run.unlink()
-                script.unlink()
-                app.ask_about_autostart()
-                self.assertTrue(box.call_args.args[1].startswith('Start Tessera when you sign in to Windows?'))
+        directory = temp_folder(self)
+        first_run = directory / 'tray-first-run.local.json'
+        script = directory / 'Microsoft/Windows/Start Menu/Programs/Startup/Tessera.vbs'
+        script.parent.mkdir(parents=True)
+        script.write_text('a copy in another folder', encoding='utf-16')
+        box = Mock(return_value=7)  # IDNO
+        app = tray_app(Mock())
+        with patch.object(tessera_tray, 'FIRST_RUN_PATH', first_run), patch('deck_control.os.name', 'nt'), \
+                patch.dict('os.environ', {'APPDATA': str(directory)}), \
+                patch('ctypes.windll', Mock(user32=Mock(MessageBoxW=box)), create=True), \
+                patch.object(tessera_tray, 'set_autostart') as set_autostart:
+            app.ask_about_autostart()
+            app.ask_about_autostart()  # once per folder
+            self.assertEqual(box.call_count, 1)
+            self.assertIn('another folder. Start this copy instead?', box.call_args.args[1])
+            self.assertIn(str(tessera_tray.ROOT), box.call_args.args[1])
+            set_autostart.assert_not_called()
+            self.assertEqual(script.read_text(encoding='utf-16'), 'a copy in another folder')
+            first_run.write_text('{"asked": "autostart"}', encoding='utf-8')  # copied from the folder before
+            app.ask_about_autostart()
+            self.assertEqual(box.call_count, 2)
+            first_run.unlink()
+            box.return_value = 6  # IDYES
+            app.ask_about_autostart()
+            set_autostart.assert_called_once_with(True)
+            first_run.unlink()
+            script.unlink()
+            app.ask_about_autostart()
+            self.assertTrue(box.call_args.args[1].startswith('Start Tessera when you sign in to Windows?'))
 
     def test_the_tray_start_leaves_start_with_windows_alone(self):
         try:
@@ -764,233 +742,167 @@ class HostRuntimeTests(HostCase):
         deck.validate_config(config)  # a value that is text is fine
 
     def test_saving_the_configuration_does_not_rerun_a_daily_trigger(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'profiles.json'
-            config = default_config()
-            config['triggers'] = [{'when': {'type': 'daily', 'at': '09:00'}, 'actions': [{'type': 'back'}]}]
-            path.write_text(json.dumps(config), encoding='utf-8')
-            clock, day = ['08:59'], ['2026-11-13']
-            fake_time = types.SimpleNamespace(time=time.time,  # only the trigger code sees this clock
-                                        strftime=lambda pattern: day[0] if pattern == '%Y-%m-%d' else clock[0])
-            with patch('daemon_ticks.time', fake_time):
-                daemon = test_daemon(path)
-                daemon.log = Mock()
-                daemon.trigger_tick(1)
-                self.assertTrue(daemon.jobs.empty(), 'not yet')
-                clock[0] = '09:00'
-                daemon.trigger_tick(2)
-                self.assertEqual(daemon.jobs.get_nowait()[0], 'actions')
-                config['display'] = {'brightness': 50}  # an unrelated change
-                path.write_text(json.dumps(config), encoding='utf-8')
-                daemon.profile_stamp = 0
-                daemon.reload_profiles()
-                while not daemon.jobs.empty():
-                    daemon.jobs.get_nowait()
-                daemon.trigger_tick(3)
-                self.assertTrue(daemon.jobs.empty(), 'the trigger already ran today')
-                clock[0] = '10:00'
-                restarted = test_daemon(path)
-                restarted.log = Mock()
-                restarted.trigger_tick(4)
-                restarted.trigger_tick(5)
-                self.assertTrue(restarted.jobs.empty(), 'a host started after 09:00 does not run it again')
-                day[0] = '2026-11-14'  # the PC was off at 09:00 and starts at 10:00
-                late = test_daemon(path)
-                late.log = Mock()
-                late.trigger_tick(6)
-                self.assertEqual(late.jobs.get_nowait()[0], 'actions', 'a missed daily run happens once')
-                again = test_daemon(path)
-                again.log = Mock()
-                again.trigger_tick(7)
-                self.assertTrue(again.jobs.empty(), 'and not again on the next restart')
+        config = default_config()
+        config['triggers'] = [{'when': {'type': 'daily', 'at': '09:00'}, 'actions': [{'type': 'back'}]}]
+        path = profiles_file(self, config)
+        now = trigger_clock(self, day='2026-11-13', clock='08:59')
+        daemon = logged_daemon(path)
+        daemon.trigger_tick(1)
+        self.assertTrue(daemon.jobs.empty(), 'not yet')
+        now.clock = '09:00'
+        daemon.trigger_tick(2)
+        self.assertEqual(daemon.jobs.get_nowait()[0], 'actions')
+        config['display'] = {'brightness': 50}  # an unrelated change
+        save_and_reload(daemon, config)
+        while not daemon.jobs.empty():
+            daemon.jobs.get_nowait()
+        daemon.trigger_tick(3)
+        self.assertTrue(daemon.jobs.empty(), 'the trigger already ran today')
+        now.clock = '10:00'
+        restarted = logged_daemon(path)
+        restarted.trigger_tick(4)
+        restarted.trigger_tick(5)
+        self.assertTrue(restarted.jobs.empty(), 'a host started after 09:00 does not run it again')
+        now.day = '2026-11-14'  # the PC was off at 09:00 and starts at 10:00
+        late = logged_daemon(path)
+        late.trigger_tick(6)
+        self.assertEqual(late.jobs.get_nowait()[0], 'actions', 'a missed daily run happens once')
+        again = logged_daemon(path)
+        again.trigger_tick(7)
+        self.assertTrue(again.jobs.empty(), 'and not again on the next restart')
 
     def test_moving_or_removing_a_trigger_does_not_rerun_the_others(self):
         """The editor's Automatic actions dialog moves and removes rules; a rule keeps its state wherever it ends up."""
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'profiles.json'
-            config = default_config()
-            other = {'when': {'type': 'variable', 'name': 'other'}, 'actions': [{'type': 'text', 'text': 'other'}]}
-            waiting = {'when': {'type': 'variable', 'name': 'claude', 'value': 'waiting'}, 'actions': [{'type': 'text', 'text': 'w'}]}
-            config['triggers'] = [other, waiting]
-            path.write_text(json.dumps(config), encoding='utf-8')
-            daemon = test_daemon(path)
-            daemon.log = Mock()
-            daemon.custom_vars['claude'] = 'waiting'
-            daemon.trigger_tick(1)
-            self.assertEqual(daemon.jobs.get_nowait()[1][0]['text'], 'w')
-            for triggers in ([waiting, other], [waiting]):
-                config['triggers'] = triggers
-                path.write_text(json.dumps(config), encoding='utf-8')
-                daemon.profile_stamp = 0
-                daemon.reload_profiles()
-                while not daemon.jobs.empty():
-                    job = daemon.jobs.get_nowait()
-                    self.assertNotEqual(job[0], 'actions', job)
-                daemon.trigger_tick(2)
-                self.assertTrue(daemon.jobs.empty(), triggers)
+        config = default_config()
+        other = {'when': {'type': 'variable', 'name': 'other'}, 'actions': [{'type': 'text', 'text': 'other'}]}
+        waiting = {'when': {'type': 'variable', 'name': 'claude', 'value': 'waiting'}, 'actions': [{'type': 'text', 'text': 'w'}]}
+        config['triggers'] = [other, waiting]
+        daemon = logged_daemon(profiles_file(self, config))
+        daemon.custom_vars['claude'] = 'waiting'
+        daemon.trigger_tick(1)
+        self.assertEqual(daemon.jobs.get_nowait()[1][0]['text'], 'w')
+        for triggers in ([waiting, other], [waiting]):
+            config['triggers'] = triggers
+            save_and_reload(daemon, config)
+            while not daemon.jobs.empty():
+                job = daemon.jobs.get_nowait()
+                self.assertNotEqual(job[0], 'actions', job)
+            daemon.trigger_tick(2)
+            self.assertTrue(daemon.jobs.empty(), triggers)
 
     def test_a_daily_run_a_full_queue_dropped_is_tried_again(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'profiles.json'
-            config = default_config()
-            config['triggers'] = [{'when': {'type': 'daily', 'at': '08:30'}, 'actions': [{'type': 'back'}]}]
-            path.write_text(json.dumps(config), encoding='utf-8')
-            clock = ['08:29']
-            fake_time = types.SimpleNamespace(time=time.time,
-                                              strftime=lambda pattern: '2026-11-16' if pattern == '%Y-%m-%d' else clock[0])
-            with patch('daemon_ticks.time', fake_time):
-                daemon = test_daemon(path)
-                daemon.log = Mock()
-                daemon.trigger_tick(1)
-                clock[0] = '08:30'
-                with patch.object(daemon, 'submit', side_effect=deck.Busy('The host is busy: the action queue is full')):
-                    daemon.trigger_tick(2)
-                self.assertNotIn('0:08:30', daemon.daily_runs(), 'a dropped run is not saved as done')
-                daemon.trigger_tick(3)
-                self.assertEqual(daemon.jobs.get_nowait()[0], 'actions')
-                daemon.trigger_tick(4)
-                self.assertTrue(daemon.jobs.empty(), 'and it runs once')
-                self.assertEqual(daemon.daily_runs()['0:08:30'], '2026-11-16')
+        config = default_config()
+        config['triggers'] = [{'when': {'type': 'daily', 'at': '08:30'}, 'actions': [{'type': 'back'}]}]
+        path = profiles_file(self, config)
+        now = trigger_clock(self, day='2026-11-16', clock='08:29')
+        daemon = logged_daemon(path)
+        daemon.trigger_tick(1)
+        now.clock = '08:30'
+        with patch.object(daemon, 'submit', side_effect=deck.Busy('The host is busy: the action queue is full')):
+            daemon.trigger_tick(2)
+        self.assertNotIn('0:08:30', daemon.daily_runs(), 'a dropped run is not saved as done')
+        daemon.trigger_tick(3)
+        self.assertEqual(daemon.jobs.get_nowait()[0], 'actions')
+        daemon.trigger_tick(4)
+        self.assertTrue(daemon.jobs.empty(), 'and it runs once')
+        self.assertEqual(daemon.daily_runs()['0:08:30'], '2026-11-16')
 
     def test_a_file_trigger_fires_when_its_file_first_appears(self):
-        with tempfile.TemporaryDirectory() as directory:
-            created, existing = Path(directory) / 'out.txt', Path(directory) / 'old.txt'
-            existing.write_text('here before the host', encoding='utf-8')
-            daemon = self.daemon()
-            daemon.config['triggers'] = [{'when': {'type': 'file', 'path': str(name)}, 'actions': [{'type': 'text', 'text': name.name}]}
-                                         for name in (created, existing)]
-            daemon.trigger_tick(1)
-            daemon.trigger_tick(2)
-            self.assertTrue(daemon.jobs.empty())
-            created.write_text('built', encoding='utf-8')
-            daemon.trigger_tick(3)
-            self.assertEqual(daemon.jobs.get_nowait()[1][0]['text'], 'out.txt')
-            daemon.trigger_tick(4)
-            self.assertTrue(daemon.jobs.empty())
+        folder = temp_folder(self)
+        created, existing = folder / 'out.txt', folder / 'old.txt'
+        existing.write_text('here before the host', encoding='utf-8')
+        daemon = self.daemon()
+        daemon.config['triggers'] = [{'when': {'type': 'file', 'path': str(name)}, 'actions': [{'type': 'text', 'text': name.name}]}
+                                     for name in (created, existing)]
+        daemon.trigger_tick(1)
+        daemon.trigger_tick(2)
+        self.assertTrue(daemon.jobs.empty())
+        created.write_text('built', encoding='utf-8')
+        daemon.trigger_tick(3)
+        self.assertEqual(daemon.jobs.get_nowait()[1][0]['text'], 'out.txt')
+        daemon.trigger_tick(4)
+        self.assertTrue(daemon.jobs.empty())
 
     def test_a_save_whose_first_read_fails_is_read_again(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'profiles.json'
-            config = default_config()
-            path.write_text(json.dumps(config), encoding='utf-8')
-            daemon = test_daemon(path)
-            daemon.log = Mock()
-            config['profiles']['main']['pages']['main'][0]['label'] = 'Saved'
-            path.write_text(json.dumps(config), encoding='utf-8')
-            daemon.profile_stamp = -1
-            load = daemon.load_profiles
-            daemon.load_profiles = Mock(side_effect=PermissionError(13, 'The file is in use'))  # a scanner has it open
-            daemon.reload_profiles()
-            daemon.load_profiles = load
-            daemon.reload_profiles()
-            self.assertEqual(daemon.config['profiles']['main']['pages']['main'][0]['label'], 'Saved')
+        config = default_config()
+        daemon = logged_daemon(profiles_file(self, config))
+        config['profiles']['main']['pages']['main'][0]['label'] = 'Saved'
+        in_use = PermissionError(13, 'The file is in use')  # a scanner has it open
+        with patch.object(daemon, 'load_profiles', side_effect=in_use):
+            save_and_reload(daemon, config)
+        daemon.reload_profiles()
+        self.assertEqual(daemon.config['profiles']['main']['pages']['main'][0]['label'], 'Saved')
 
     def test_startup_triggers_run_without_a_panel(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'profiles.json'
-            path.write_text((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'), encoding='utf-8')
-            daemon = test_daemon(path)
-            daemon.log, daemon.pc.start, daemon.pc.stop = Mock(), Mock(), Mock()
-            daemon.agent_scan_at = daemon.stats_scan_at = float('inf')
-            daemon.open_panel = Mock(side_effect=OSError('No USB port found'))
-            fired = []
+        daemon = logged_daemon(profiles_file(self))
+        daemon.open_panel = Mock(side_effect=OSError('No USB port found'))
+        fired = []
 
-            def fire(when):
-                fired.append(when)
-                daemon.stop.set()
-            daemon.fire_trigger = fire
-            timer = threading.Timer(5, daemon.stop.set)  # the loop would otherwise wait for a panel
-            timer.start()
-            self.addCleanup(timer.cancel)
-            # the host's own files (stop and command) are looked for in the temporary folder
-            with patch.object(deck, '__file__', str(Path(directory) / 'tesserad.py')), \
-                    patch.object(deck, 'ControlServer'), \
-                    patch.object(deck, 'PluginManager', return_value=Mock(**{'status.return_value': []})):
-                daemon.run()
-            self.assertEqual(fired, [{'type': 'startup'}])
+        def fire(when):
+            fired.append(when)
+            daemon.stop.set()
+        daemon.fire_trigger = fire
+        run_until_stopped(self, daemon)
+        self.assertEqual(fired, [{'type': 'startup'}])
 
     def test_an_unexpected_error_while_connecting_is_logged_and_retried_not_fatal(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'profiles.json'
-            path.write_text((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'), encoding='utf-8')
-            daemon = test_daemon(path)
-            daemon.log, daemon.pc.start, daemon.pc.stop = Mock(), Mock(), Mock()
-            daemon.agent_scan_at = daemon.stats_scan_at = float('inf')
-            daemon.open_panel = Mock(side_effect=RuntimeError('Install host/requirements.txt first'))
-            publish = daemon.publish_runtime
-            # the report of the failure fails too: that must not end the loop either
-            daemon.publish_runtime = lambda *given, **named: (_ for _ in ()).throw(KeyError('page')) if len(given) > 1 and isinstance(given[1], Exception) else publish(*given, **named)
-            daemon.fire_trigger = lambda when: daemon.stop.set()
-            timer = threading.Timer(5, daemon.stop.set)
-            timer.start()
-            self.addCleanup(timer.cancel)
-            with patch.object(deck, '__file__', str(Path(directory) / 'tesserad.py')), \
-                    patch.object(deck, 'ControlServer'), \
-                    patch.object(deck, 'PluginManager', return_value=Mock(**{'status.return_value': []})):
-                daemon.run()  # before: the RuntimeError ended the host
-            self.assertTrue(any('RuntimeError: Install host/requirements.txt first' in str(entry) for entry in daemon.log.call_args_list))
-            self.assertTrue(any('could not be published' in str(entry) for entry in daemon.log.call_args_list))
+        daemon = logged_daemon(profiles_file(self))
+        daemon.open_panel = Mock(side_effect=RuntimeError('Install host/requirements.txt first'))
+        publish = daemon.publish_runtime
+        # the report of the failure fails too: that must not end the loop either
+        daemon.publish_runtime = lambda *given, **named: (_ for _ in ()).throw(KeyError('page')) if len(given) > 1 and isinstance(given[1], Exception) else publish(*given, **named)
+        daemon.fire_trigger = lambda when: daemon.stop.set()
+        run_until_stopped(self, daemon)  # before: the RuntimeError ended the host
+        self.assertTrue(any('RuntimeError: Install host/requirements.txt first' in str(entry) for entry in daemon.log.call_args_list))
+        self.assertTrue(any('could not be published' in str(entry) for entry in daemon.log.call_args_list))
 
     def test_a_press_taken_just_after_the_panel_connects_is_not_dropped_as_old(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'profiles.json'
-            path.write_text((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'), encoding='utf-8')
-            daemon = test_daemon(path)
-            daemon.log, daemon.pc.start, daemon.pc.stop = Mock(), Mock(), Mock()
-            daemon.agent_scan_at = daemon.stats_scan_at = float('inf')
-            daemon.device_state_path, daemon.runtime_path = Path(directory) / 'device.json', Path(directory) / 'runtime.json'
-            daemon.open_panel = Mock(return_value=(Mock(info={'bootId': 1, 'protocol': 3}), 'COM4'))
-            daemon.worker_loop = daemon.reader_loop = daemon.heartbeat_loop = Mock()  # the jobs stay in the queue
-            daemon.submit(('api-press', 1))  # queued while the panel was away
-            clear = daemon.connection_failed.clear
+        daemon = logged_daemon(profiles_file(self))
+        folder = temp_folder(self)
+        daemon.device_state_path, daemon.runtime_path = folder / 'device.json', folder / 'runtime.json'
+        daemon.open_panel = Mock(return_value=(Mock(info={'bootId': 1, 'protocol': 3}), 'COM4'))
+        daemon.worker_loop = daemon.reader_loop = daemon.heartbeat_loop = Mock()  # the jobs stay in the queue
+        daemon.submit(('api-press', 1))  # queued while the panel was away
+        clear = daemon.connection_failed.clear
 
-            def connected():
-                clear()
-                daemon.submit(('api-press', 2))  # the API takes a press as soon as the panel counts as connected
-            daemon.connection_failed.clear = connected
-            daemon.fire_trigger = lambda when: daemon.stop.set()
-            timer = threading.Timer(5, daemon.stop.set)
-            timer.start()
-            self.addCleanup(timer.cancel)
-            with patch.object(deck, '__file__', str(Path(directory) / 'tesserad.py')), \
-                    patch.object(deck, 'ControlServer'), \
-                    patch.object(deck, 'PluginManager', return_value=Mock(**{'status.return_value': []})):
-                daemon.run()
-            queued = [daemon.jobs.get_nowait() for _ in range(daemon.jobs.qsize())]
-            self.assertIn(('api-press', 2), queued, 'the API answered OK for it')
-            self.assertNotIn(('api-press', 1), queued)
+        def connected():
+            clear()
+            daemon.submit(('api-press', 2))  # the API takes a press as soon as the panel counts as connected
+        daemon.connection_failed.clear = connected
+        daemon.fire_trigger = lambda when: daemon.stop.set()
+        run_until_stopped(self, daemon)
+        queued = [daemon.jobs.get_nowait() for _ in range(daemon.jobs.qsize())]
+        self.assertIn(('api-press', 2), queued, 'the API answered OK for it')
+        self.assertNotIn(('api-press', 1), queued)
 
     def test_a_command_file_held_open_by_a_scanner_waits_for_the_next_second(self):
-        with tempfile.TemporaryDirectory() as directory:
-            daemon = self.daemon()
-            command = Path(directory) / 'deck-command.local.json'
-            command.write_text(json.dumps({'profile': 'main', 'page': 'status'}), encoding='utf-8')
-            with patch.object(deck.os, 'replace', side_effect=PermissionError(13, 'The file is in use')):
-                daemon.take_command(command)  # the host goes on
-            self.assertTrue(command.exists(), 'kept for the next try')
-            self.assertTrue(daemon.jobs.empty())
-            daemon.take_command(command)
-            self.assertEqual([daemon.jobs.get_nowait() for _ in range(2)], [('wake',), ('show', 'main', 'status')])
-            self.assertEqual(list(Path(directory).iterdir()), [])
-            command.write_text('{', encoding='utf-8')
-            daemon.take_command(command)
-            self.assertTrue(daemon.jobs.empty(), 'an unreadable command is dropped')
-            self.assertEqual(list(Path(directory).iterdir()), [])
+        folder = temp_folder(self)
+        daemon = self.daemon()
+        command = folder / 'deck-command.local.json'
+        command.write_text(json.dumps({'profile': 'main', 'page': 'status'}), encoding='utf-8')
+        with patch.object(deck.os, 'replace', side_effect=PermissionError(13, 'The file is in use')):
+            daemon.take_command(command)  # the host goes on
+        self.assertTrue(command.exists(), 'kept for the next try')
+        self.assertTrue(daemon.jobs.empty())
+        daemon.take_command(command)
+        self.assertEqual([daemon.jobs.get_nowait() for _ in range(2)], [('wake',), ('show', 'main', 'status')])
+        self.assertEqual(list(folder.iterdir()), [])
+        command.write_text('{', encoding='utf-8')
+        daemon.take_command(command)
+        self.assertTrue(daemon.jobs.empty(), 'an unreadable command is dropped')
+        self.assertEqual(list(folder.iterdir()), [])
 
     def test_a_lone_surrogate_from_the_api_cannot_stop_the_runtime_file(self):
         """Text a script cut in the middle of an emoji: the runtime file and the labels keep working."""
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'profiles.json'
-            config = default_config()
-            config['profiles']['main']['pages']['main'][0]['label'] = 'Now $(var:plugin.np)'
-            path.write_text(json.dumps(config), encoding='utf-8')
-            daemon = test_daemon(path)
-            daemon.panel, daemon.log = Mock(), Mock()
-            daemon.profile, daemon.page = 'main', 'main'
-            daemon.handle_job(('var', 'plugin.np', 'ab\udc00'))
-            daemon.publish_runtime(True, force=True)
-            self.assertEqual(json.loads(daemon.runtime_path.read_text(encoding='utf-8'))['vars']['plugin.np'], 'ab?')
-            self.assertEqual(daemon.current_buttons()[0]['label'], 'Now ab?')
+        config = default_config()
+        config['profiles']['main']['pages']['main'][0]['label'] = 'Now $(var:plugin.np)'
+        daemon = logged_daemon(profiles_file(self, config))
+        daemon.panel = Mock()
+        daemon.profile, daemon.page = 'main', 'main'
+        daemon.handle_job(('var', 'plugin.np', 'ab\udc00'))
+        daemon.publish_runtime(True, force=True)
+        self.assertEqual(json.loads(daemon.runtime_path.read_text(encoding='utf-8'))['vars']['plugin.np'], 'ab?')
+        self.assertEqual(daemon.current_buttons()[0]['label'], 'Now ab?')
 
     def test_a_profile_picked_through_the_api_is_not_undone_by_the_focus_rules(self):
         daemon = self.daemon()

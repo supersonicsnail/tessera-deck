@@ -4,14 +4,17 @@ A test daemon works on a copy of the default profiles in a temporary folder, so 
 writes land there and not in host/, and it reads no real Claude Code or Codex sessions.
 """
 import atexit
+import json
 from pathlib import Path
 import shutil
 import tempfile
+import threading
+import time
 import types
 import unittest
 from unittest.mock import Mock, patch
 
-from repo import ROOT
+from repo import ROOT, default_config, temp_folder
 import remote_devices
 import tesserad as deck
 
@@ -66,6 +69,55 @@ def mock_daemon(path=PROFILES, **kwargs):
     daemon = test_daemon(path, **kwargs)
     daemon.panel, daemon.log, daemon.publish_runtime = Mock(), Mock(), Mock()
     return daemon
+
+
+def profiles_file(test, config=None):
+    """A profiles.json in a folder of its own: `config`, or the default profiles."""
+    path = temp_folder(test) / 'profiles.json'
+    path.write_text(json.dumps(config or default_config()), encoding='utf-8')
+    return path
+
+
+def idle_editor(path):
+    """The editor of these profiles while no host runs."""
+    import tessera_app
+    return tessera_app.Editor(path, dashboard=lambda: {'running': False, 'device': {}})
+
+
+def logged_daemon(path):
+    """A test daemon of these profiles with a Mock for its log."""
+    daemon = test_daemon(path)
+    daemon.log = Mock()
+    return daemon
+
+
+def save_and_reload(daemon, config):
+    """What the host does when the editor saves `config`."""
+    Path(daemon.args.profiles).write_text(json.dumps(config), encoding='utf-8')
+    daemon.profile_stamp = -1
+    daemon.reload_profiles()
+
+
+def trigger_clock(test, day, clock):
+    """The day and the time (`day` and `clock` of the result) that daily triggers see during the test."""
+    now = types.SimpleNamespace(day=day, clock=clock)
+    test.enterContext(patch('daemon_ticks.time', types.SimpleNamespace(
+        time=time.time, strftime=lambda pattern: now.day if pattern == '%Y-%m-%d' else now.clock)))
+    return now
+
+
+def run_until_stopped(test, daemon):
+    """The main loop of the host, without its threads for the PC's state, its API and its plugins. Its own files (stop
+    and command) are looked for next to the profiles; after five seconds it is stopped, as it would wait for a panel."""
+    daemon.pc.start, daemon.pc.stop = Mock(), Mock()
+    daemon.agent_scan_at = daemon.stats_scan_at = float('inf')
+    timer = threading.Timer(5, daemon.stop.set)
+    timer.start()
+    test.addCleanup(timer.cancel)
+    with patch.object(deck, '__file__', str(Path(daemon.args.profiles).with_name('tesserad.py'))), \
+            patch.object(deck, 'ControlServer'), \
+            patch.object(deck, 'PluginManager', return_value=Mock(**{'status.return_value': []})):
+        daemon.run()
 
 
 class HostCase(unittest.TestCase):

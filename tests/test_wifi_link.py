@@ -11,7 +11,6 @@ from pathlib import Path
 import socket
 import struct
 import sys
-import tempfile
 import threading
 import time
 import unittest
@@ -20,6 +19,7 @@ from unittest.mock import patch
 
 from cryptography.exceptions import InvalidTag
 
+from fakes import free_port
 from repo import ROOT, temp_folder
 import daemon_wifi
 import noise_link
@@ -176,21 +176,21 @@ class PanelLinkTests(unittest.TestCase):
         self.assertIn('pair it again', str(caught.exception))
 
     def test_settings_keep_the_key_sealed_and_try_the_last_address_first(self):
-        with tempfile.TemporaryDirectory() as folder:
-            settings = panel_link.LinkSettings(Path(folder))
-            with patch.object(panel_link.secrets_store, 'protect', side_effect=lambda text: f'$(sealed:{text[::-1]})'), \
-                    patch.object(panel_link.secrets_store, 'unprotect', side_effect=lambda text: text[9:-1][::-1]):
-                device_id, key, sealed = settings.new_pairing()
-                self.assertFalse(settings.paired())  # stored only once the panel took it
-                settings.keep(device_id, sealed)
-                self.assertNotIn(key.hex(), (Path(folder) / panel_link.FILE_NAME).read_text())
-                self.assertEqual(settings.credentials(), (device_id, key))
-                settings.remember('192.168.1.40')
-                settings.set_manual('10.0.0.9')
-                with patch.object(panel_link, 'mdns_lookup', return_value='192.168.1.41'):
-                    self.assertEqual(settings.addresses(), ['192.168.1.40', '192.168.1.41', '10.0.0.9'])
-                settings.forget()
-                self.assertIsNone(settings.credentials())
+        folder = temp_folder(self)
+        settings = panel_link.LinkSettings(folder)
+        with patch.object(panel_link.secrets_store, 'protect', side_effect=lambda text: f'$(sealed:{text[::-1]})'), \
+                patch.object(panel_link.secrets_store, 'unprotect', side_effect=lambda text: text[9:-1][::-1]):
+            device_id, key, sealed = settings.new_pairing()
+            self.assertFalse(settings.paired())  # stored only once the panel took it
+            settings.keep(device_id, sealed)
+            self.assertNotIn(key.hex(), (folder / panel_link.FILE_NAME).read_text())
+            self.assertEqual(settings.credentials(), (device_id, key))
+            settings.remember('192.168.1.40')
+            settings.set_manual('10.0.0.9')
+            with patch.object(panel_link, 'mdns_lookup', return_value='192.168.1.41'):
+                self.assertEqual(settings.addresses(), ['192.168.1.40', '192.168.1.41', '10.0.0.9'])
+            settings.forget()
+            self.assertIsNone(settings.credentials())
 
     def test_an_mdns_answer_is_read(self):
         labels = b'\x07tessera\x05local\x00'
@@ -289,12 +289,6 @@ class WifiPairing(unittest.TestCase):
         daemon.device_info = {}
         with self.assertRaisesRegex(OSError, 'update the firmware'):
             daemon.wifi_pair('Home', 'secret-pass')
-
-
-def free_port():
-    with socket.socket() as probe:
-        probe.bind(('127.0.0.1', 0))
-        return probe.getsockname()[1]
 
 
 @unittest.skipUnless(EXE, 'build/sim/virtual_panel is missing (run `.local/devenv/dev sim-build`)')

@@ -4,12 +4,12 @@ import json
 import unittest
 
 from repo import temp_folder
+from host_support import idle_editor
 import config_store
 import host_support
 import import_review
 import tesserad as deck
 from action_preview import preview
-from tessera_app import Editor
 from test_editor import run_editor
 
 HA = {'type': 'homeassistant', 'action': 'light.toggle', 'entity_id': 'light.kitchen', 'data': {'brightness': 80}}
@@ -86,7 +86,7 @@ class BetaFileTests(unittest.TestCase):
 
     def test_saves_from_the_editor_and_the_tray_keep_the_beta_fields(self):
         from tessera_tray import set_brightness
-        editor = Editor(self.path, dashboard=lambda: {'running': False, 'device': {}})
+        editor = idle_editor(self.path)
         state = editor.read()
         changed = json.loads(json.dumps(state['config']))
         lamp(changed)['label'] = 'Lamp 2'

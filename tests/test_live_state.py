@@ -2,24 +2,17 @@
 import json
 import unittest
 
+from fakes import Clock
 from repo import default_config, temp_folder
 import tesserad as deck
 import host_support
 from live_state import LiveState, clock_text
 
 
-class Clock:
-    def __init__(self, now=1_000_000.0):
-        self.now = now
-
-    def __call__(self):
-        return self.now
-
-
 class StateCase(unittest.TestCase):
     def setUp(self):
         self.path = temp_folder(self) / 'state.local.json'
-        self.clock = Clock()
+        self.clock = Clock(1_000_000.0)
         self.state = LiveState(self.path, self.clock)
 
     def restart(self):

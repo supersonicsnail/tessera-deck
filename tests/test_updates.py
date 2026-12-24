@@ -7,30 +7,14 @@ import urllib.request
 import zipfile
 from unittest.mock import patch
 
-from repo import temp_folder
+from fakes import Reply
+from repo import one_page_config, temp_folder
+from host_support import idle_editor, profiles_file
 import diagnostics
 import updates
-from tessera_app import Editor
 
 FIRMWARE = b'PK-pretend-firmware-zip'
 NAME = 'tessera-firmware-0.6.0.zip'
-
-
-class Reply:
-    def __init__(self, body, url='https://github.com/x'):
-        self.body, self.url = body if isinstance(body, bytes) else body.encode(), url
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_):
-        return False
-
-    def geturl(self):
-        return self.url
-
-    def read(self, limit):
-        return self.body[:limit]
 
 
 def release(tag='v0.6.0', assets=None):
@@ -185,10 +169,7 @@ class DiagnosticsTests(unittest.TestCase):
 class EditorTests(unittest.TestCase):
     def setUp(self):
         self.temp = temp_folder(self)
-        path = self.temp / 'profiles.json'
-        path.write_text(json.dumps({'default_profile': 'Main',
-                                    'profiles': {'Main': {'match': [], 'pages': {'First': []}}}}))
-        self.editor = Editor(path, dashboard=lambda: {'running': False, 'device': {}})
+        self.editor = idle_editor(profiles_file(self, one_page_config()))
 
     def test_downloads_use_the_release_found_by_the_check_never_client_supplied_urls(self):
         with self.assertRaises(ValueError):

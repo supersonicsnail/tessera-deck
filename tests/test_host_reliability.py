@@ -3,10 +3,10 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import tempfile
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
+from fakes import replying
 from repo import ROOT, temp_folder
 import config_store
 import diagnostics
@@ -24,51 +24,51 @@ def config(label='Copy'):
 
 class LogTests(unittest.TestCase):
     def test_three_older_logs_are_kept_while_the_host_runs(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / 'deck.local.log'
-            for round_ in range(5):
-                with path.open('w', encoding='utf-8') as log:
-                    log.write(f'round {round_} ' * 5)
-                    log.flush()
-                    with patch.object(tesserad, 'LOG_PATH', path), patch.object(tesserad, 'LOG_KEEP_BYTES', 10), \
-                            patch.object(tesserad.sys, 'stdout', log):
-                        tesserad.rotate_log()
-            names = sorted(file.name for file in Path(folder).iterdir())
-            self.assertEqual(names, ['deck.local.log', 'deck.local.log.1', 'deck.local.log.2', 'deck.local.log.3'])
-            self.assertTrue(path.with_name('deck.local.log.1').read_text(encoding='utf-8').startswith('round 4'))
-            self.assertTrue(path.with_name('deck.local.log.3').read_text(encoding='utf-8').startswith('round 2'))
+        folder = temp_folder(self)
+        path = folder / 'deck.local.log'
+        for round_ in range(5):
+            with path.open('w', encoding='utf-8') as log:
+                log.write(f'round {round_} ' * 5)
+                log.flush()
+                with patch.object(tesserad, 'LOG_PATH', path), patch.object(tesserad, 'LOG_KEEP_BYTES', 10), \
+                        patch.object(tesserad.sys, 'stdout', log):
+                    tesserad.rotate_log()
+        names = sorted(file.name for file in folder.iterdir())
+        self.assertEqual(names, ['deck.local.log', 'deck.local.log.1', 'deck.local.log.2', 'deck.local.log.3'])
+        self.assertTrue(path.with_name('deck.local.log.1').read_text(encoding='utf-8').startswith('round 4'))
+        self.assertTrue(path.with_name('deck.local.log.3').read_text(encoding='utf-8').startswith('round 2'))
 
     def test_recent_problems_are_the_last_failures_from_both_logs_and_go_into_diagnostics(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / 'deck.local.log'
-            path.with_name('deck.local.log.1').write_text('[1] Action failed: old\n[2] fine\n', encoding='utf-8')
-            lines = [f'[{n}] Action failed: C:\\Users\\Someone\\x {n}' for n in range(30)] + ['[99] Panel connected']
-            path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
-            problems = diagnostics.recent_problems(path)
-            self.assertEqual(len(problems), 20)
-            self.assertTrue(problems[-1].startswith('[29]'))
-            self.assertNotIn('Someone', '\n'.join(problems))
-            self.assertEqual(diagnostics.recent_problems(path, 40)[0], '[1] Action failed: old')
-            self.assertEqual(diagnostics.recent_problems(Path(folder) / 'missing.log'), [])
-            target = diagnostics.build(Path(folder) / 'out', config(), {}, '0.6.3', path)
-            import zipfile
-            with zipfile.ZipFile(target) as archive:
-                report = json.loads(archive.read('report.json'))
-            self.assertEqual(len(report['recent_problems']), 20)
+        folder = temp_folder(self)
+        path = folder / 'deck.local.log'
+        path.with_name('deck.local.log.1').write_text('[1] Action failed: old\n[2] fine\n', encoding='utf-8')
+        lines = [f'[{n}] Action failed: C:\\Users\\Someone\\x {n}' for n in range(30)] + ['[99] Panel connected']
+        path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        problems = diagnostics.recent_problems(path)
+        self.assertEqual(len(problems), 20)
+        self.assertTrue(problems[-1].startswith('[29]'))
+        self.assertNotIn('Someone', '\n'.join(problems))
+        self.assertEqual(diagnostics.recent_problems(path, 40)[0], '[1] Action failed: old')
+        self.assertEqual(diagnostics.recent_problems(folder / 'missing.log'), [])
+        target = diagnostics.build(folder / 'out', config(), {}, '0.6.3', path)
+        import zipfile
+        with zipfile.ZipFile(target) as archive:
+            report = json.loads(archive.read('report.json'))
+        self.assertEqual(len(report['recent_problems']), 20)
 
 
     def test_the_diagnostics_bundle_masks_key_labels_from_press_lines(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / 'deck.local.log'
-            path.write_text('[1] Button 3: Therapy zoom link (hold)\n[2] Button 4: Payroll plan failed\n', encoding='utf-8')
-            target = diagnostics.build(Path(folder) / 'out', config(), {}, '0.8.0', path)
-            import zipfile
-            with zipfile.ZipFile(target) as archive:
-                log, report = archive.read('host.log').decode(), archive.read('report.json').decode()
-            self.assertIn('[1] Button 3: <label> (hold)', log)
-            self.assertNotIn('Therapy', log + report)
-            self.assertNotIn('Payroll plan', log + report)
-            self.assertIn('Therapy', diagnostics.log_tail(path), 'the live log view on this PC keeps the labels')
+        folder = temp_folder(self)
+        path = folder / 'deck.local.log'
+        path.write_text('[1] Button 3: Therapy zoom link (hold)\n[2] Button 4: Payroll plan failed\n', encoding='utf-8')
+        target = diagnostics.build(folder / 'out', config(), {}, '0.8.0', path)
+        import zipfile
+        with zipfile.ZipFile(target) as archive:
+            log, report = archive.read('host.log').decode(), archive.read('report.json').decode()
+        self.assertIn('[1] Button 3: <label> (hold)', log)
+        self.assertNotIn('Therapy', log + report)
+        self.assertNotIn('Payroll plan', log + report)
+        self.assertIn('Therapy', diagnostics.log_tail(path), 'the live log view on this PC keeps the labels')
 
 class HttpTests(unittest.TestCase):
     def test_an_error_status_fails_the_action_with_its_code(self):
@@ -166,18 +166,7 @@ class BackupTests(unittest.TestCase):
 class UpdateNotesTests(unittest.TestCase):
     def test_the_check_returns_the_first_lines_of_the_release_notes(self):
         body = '## Tessera 0.7.0\r\n\r\n' + '\n'.join(f'- change {n}' for n in range(20))
-        reply = json.dumps({'tag_name': 'v0.7.0', 'body': body, 'assets': []}).encode()
-
-        class Reply:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *_):
-                return False
-
-            def read(self, limit):
-                return reply[:limit]
-        info = updates.check('0.6.3', lambda request, timeout: Reply())
+        info = updates.check('0.6.3', replying({'tag_name': 'v0.7.0', 'body': body, 'assets': []}))
         lines = info['notes'].splitlines()
         self.assertEqual((len(lines), lines[0], lines[-1]), (10, '## Tessera 0.7.0', '- change 8'))
         self.assertEqual(updates.notes_excerpt(None), '')

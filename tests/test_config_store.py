@@ -1,14 +1,14 @@
 """Schema versioning, migration and rotating backups with restore."""
+import copy
 import json
 import os
-from pathlib import Path
-import tempfile
 import unittest
 
+from fakes import Clock
 from repo import default_config, temp_folder
+from host_support import idle_editor
 import config_store
 import tesserad as deck
-from tessera_app import Editor
 
 
 def config(label='Copy'):
@@ -16,12 +16,14 @@ def config(label='Copy'):
         'First': [{'id': 1, 'label': label, 'icon': 'ok', 'actions': [{'type': 'hotkey', 'keys': 'ctrl+c'}]}]}}}}
 
 
-class Clock:
-    def __init__(self, now=1_800_000_000.0):
-        self.now = now
+def label(config):
+    return config['profiles']['Main']['pages']['First'][0]['label']
 
-    def __call__(self):
-        return self.now
+
+def renamed(config, text):
+    changed = copy.deepcopy(config)
+    changed['profiles']['Main']['pages']['First'][0]['label'] = text
+    return changed
 
 
 class VersionTests(unittest.TestCase):
@@ -45,10 +47,10 @@ class VersionTests(unittest.TestCase):
                 config_store.migrate(dict(config(), version=bad))
 
     def test_the_host_loads_an_unversioned_file(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / 'profiles.json'
-            path.write_text(json.dumps(config()))
-            self.assertEqual(deck.Daemon.load_profiles(path)['version'], config_store.PLAIN_VERSION)
+        folder = temp_folder(self)
+        path = folder / 'profiles.json'
+        path.write_text(json.dumps(config()))
+        self.assertEqual(deck.Daemon.load_profiles(path)['version'], config_store.PLAIN_VERSION)
 
     def test_the_bundled_default_profiles_migrate_and_validate(self):
         defaults = default_config()
@@ -58,7 +60,7 @@ class VersionTests(unittest.TestCase):
 class BackupTests(unittest.TestCase):
     def setUp(self):
         self.path = temp_folder(self) / 'profiles.json'
-        self.clock = Clock()
+        self.clock = Clock(1_800_000_000.0)
 
     def write(self, label):
         self.path.write_text(json.dumps(config(label)))
@@ -137,9 +139,9 @@ class BackupTests(unittest.TestCase):
         for name, raw in (('utf-8 with BOM', '﻿'.encode('utf-8') + text.encode('utf-8')), ('utf-16', text.encode('utf-16'))):
             with self.subTest(name):
                 self.path.write_bytes(raw)
-                self.assertEqual(config_store.check(raw)['profiles']['Main']['pages']['First'][0]['label'], 'Edited')
-                self.assertEqual(deck.Daemon.load_profiles(self.path)['profiles']['Main']['pages']['First'][0]['label'], 'Edited')
-                self.assertEqual(load_config(self.path)['profiles']['Main']['pages']['First'][0]['label'], 'Edited')
+                self.assertEqual(label(config_store.check(raw)), 'Edited')
+                self.assertEqual(label(deck.Daemon.load_profiles(self.path)), 'Edited')
+                self.assertEqual(label(load_config(self.path)), 'Edited')
                 self.assertIsNone(config_store.recover(self.path), 'the edits are not replaced by an older backup')
                 self.assertEqual(self.path.read_bytes(), raw)
                 backup = config_store.backups_dir(self.path)
@@ -207,7 +209,16 @@ class EditorTests(unittest.TestCase):
         self.temp = temp_folder(self)
         self.path = self.temp / 'profiles.json'
         self.path.write_text(json.dumps(config('original')))
-        self.editor = Editor(self.path, dashboard=lambda: {'running': False, 'device': {}})
+        self.editor = idle_editor(self.path)
+
+    def open_and_rename(self):
+        """The profile as the editor opened it, and the edit it is about to save."""
+        state = self.editor.read()
+        return state, renamed(state['config'], 'changed')
+
+    def rename_on_disk(self, text):
+        on_disk = json.loads(self.path.read_text(encoding='utf-8'))
+        self.path.write_text(json.dumps(renamed(on_disk, text)), encoding='utf-8')
 
     def test_setup_flags_keep_only_known_keys_of_the_right_type(self):
         self.editor.command('setup-done', {'firmware_hint_dismissed': '0.7.0'})
@@ -219,26 +230,22 @@ class EditorTests(unittest.TestCase):
         self.assertNotIn('firmware_hint_dismissed', self.editor.command('setup-state', {}))
 
     def test_saving_backs_up_the_previous_file_and_a_backup_can_be_restored(self):
-        state = self.editor.read()
-        changed = json.loads(json.dumps(state['config']))
-        changed['profiles']['Main']['pages']['First'][0]['label'] = 'changed'
+        state, changed = self.open_and_rename()
         saved = self.editor.save({'config': changed, 'revision': state['revision']})
         listing = self.editor.command('backups', {})['backups']
         self.assertEqual(len(listing), 1)
         restored = self.editor.command('restore-backup', {'name': listing[0]['name']})
-        self.assertEqual(restored['config']['profiles']['Main']['pages']['First'][0]['label'], 'original')
+        self.assertEqual(label(restored['config']), 'original')
         self.assertNotEqual(restored['revision'], saved['revision'])
         again = self.editor.command('backups', {})['backups']
         self.assertEqual(len(again), 2, 'restoring keeps the configuration it replaced')
 
     def test_the_tray_notification_switch_does_not_conflict_with_the_editor(self):
         from tessera_tray import set_notifications
-        state = self.editor.read()
-        changed = json.loads(json.dumps(state['config']))
-        changed['profiles']['Main']['pages']['First'][0]['label'] = 'changed'
+        state, changed = self.open_and_rename()
         set_notifications(False, self.path)  # the tray menu, while the editor is open
         saved = self.editor.save({'config': changed, 'revision': state['revision']})
-        self.assertEqual(saved['config']['profiles']['Main']['pages']['First'][0]['label'], 'changed')
+        self.assertEqual(label(saved['config']), 'changed')
         self.assertIs(saved['config']['notifications'], False, 'the tray switch stays')
         mine = json.loads(json.dumps(saved['config']))
         mine['notifications'] = True  # switched back on in Program settings: the editor's choice wins
@@ -248,16 +255,12 @@ class EditorTests(unittest.TestCase):
     def test_a_tray_brightness_change_does_not_conflict_with_the_editor(self):
         from tessera_app import Conflict
         from tessera_tray import set_brightness
-        state = self.editor.read()
-        changed = json.loads(json.dumps(state['config']))
-        changed['profiles']['Main']['pages']['First'][0]['label'] = 'changed'
+        state, changed = self.open_and_rename()
         set_brightness(40, self.path)  # the tray's Brightness menu, while the editor is open
         saved = self.editor.save({'config': changed, 'revision': state['revision']})
-        self.assertEqual(saved['config']['profiles']['Main']['pages']['First'][0]['label'], 'changed')
+        self.assertEqual(label(saved['config']), 'changed')
         self.assertEqual(saved['config']['display']['brightness'], 40, 'the tray level stays')
-        on_disk = json.loads(self.path.read_text(encoding='utf-8'))
-        on_disk['profiles']['Main']['pages']['First'][0]['label'] = 'elsewhere'
-        self.path.write_text(json.dumps(on_disk), encoding='utf-8')  # any other change still conflicts
+        self.rename_on_disk('elsewhere')  # any other change still conflicts
         with self.assertRaises(Conflict):
             self.editor.save({'config': changed, 'revision': saved['revision']})
 
@@ -281,30 +284,20 @@ class EditorTests(unittest.TestCase):
                     change.pop()()
                 return backup(*args, **kwargs)
             return run
-        state = self.editor.read()
-        changed = json.loads(json.dumps(state['config']))
-        changed['profiles']['Main']['pages']['First'][0]['label'] = 'changed'
+        state, changed = self.open_and_rename()
         with patch('config_store.backup', side_effect=tray_writes_once([lambda: set_brightness(30, self.path)])):
             saved = self.editor.save({'config': changed, 'revision': state['revision']})
-        self.assertEqual(saved['config']['profiles']['Main']['pages']['First'][0]['label'], 'changed')
+        self.assertEqual(label(saved['config']), 'changed')
         self.assertEqual(saved['config']['display']['brightness'], 30, 'the tray level is not overwritten')
-
-        def other_edit():
-            on_disk = json.loads(self.path.read_text(encoding='utf-8'))
-            on_disk['profiles']['Main']['pages']['First'][0]['label'] = 'elsewhere'
-            self.path.write_text(json.dumps(on_disk), encoding='utf-8')
-        again = json.loads(json.dumps(saved['config']))
-        again['profiles']['Main']['pages']['First'][0]['label'] = 'mine'
-        with patch('config_store.backup', side_effect=tray_writes_once([other_edit])):
+        again = renamed(saved['config'], 'mine')
+        with patch('config_store.backup', side_effect=tray_writes_once([lambda: self.rename_on_disk('elsewhere')])):
             with self.assertRaises(Conflict):
                 self.editor.save({'config': again, 'revision': saved['revision']})
         on_disk = json.loads(self.path.read_text(encoding='utf-8'))
-        self.assertEqual(on_disk['profiles']['Main']['pages']['First'][0]['label'], 'elsewhere')
+        self.assertEqual(label(on_disk), 'elsewhere')
 
     def test_a_backup_can_be_restored_over_a_broken_file_which_is_kept(self):
-        state = self.editor.read()
-        changed = json.loads(json.dumps(state['config']))
-        changed['profiles']['Main']['pages']['First'][0]['label'] = 'changed'
+        state, changed = self.open_and_rename()
         self.editor.save({'config': changed, 'revision': state['revision']})
         name = self.editor.command('backups', {})['backups'][0]['name']
         for broken in (b'{"profiles": ', json.dumps(dict(config(), version=99)).encode()):
@@ -317,7 +310,7 @@ class EditorTests(unittest.TestCase):
                     self.editor.save({'config': opened['config'], 'revision': opened['revision']})
                 self.assertEqual(self.path.read_bytes(), broken)
                 restored = self.editor.command('restore-backup', {'name': name})
-                self.assertEqual(restored['config']['profiles']['Main']['pages']['First'][0]['label'], 'original')
+                self.assertEqual(label(restored['config']), 'original')
                 self.assertEqual(self.path.with_name('profiles-previous.local.json').read_bytes(), broken)
 
     def test_restoring_something_invalid_changes_nothing(self):
