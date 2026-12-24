@@ -191,106 +191,129 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
     def __init__(self, args, panel_factory=PanelSerial):
         self.args = args
         self.config = self.load_profiles(args.profiles)
+        self.profile_stamp = Path(args.profiles).stat().st_mtime_ns
+        self.stop = threading.Event()
+        self._init_view()
+        self._init_jobs()
+        self._init_link(panel_factory)
+        self._init_display()
+        self._init_runtime_file()
+        self._init_services()
+        self.restore_place()
+
+    def _init_view(self):
+        """The profile, page and folder on show, and what was sent of them."""
         self.profile = home_profile(self.config)
         self.page = first_page(self.config, self.profile)
+        self.folder_stack = []
         self.auto_profile = None
         self.profile_locked = False
-        self.panel_locked = False  # panel_lock: the panel ignores taps until a 2 s hold on its lock badge
         self.profile_before_auto = None  # restored when the program behind an auto switch loses focus
         self.view_before_auto = None  # (profile, page, folder stack) shown when the automatic switch happened
         self.resume_view = None  # that view, handed back to switch_profile once when the switch is undone
         # A profile chosen from a physical button stays selected while the same
         # foreground app remains active. Focus automation resumes on app change.
         self.manual_focus_exe = ''
+        self.foreground = {'exe': '', 'title': '', 'processes': []}
+        self.before_shortcut = None  # (profile, page) the first rail shortcut left; Keys goes back there
+        self.rail_moving = False  # a rail shortcut is switching the page, which must not clear before_shortcut
         self.last_push = None
         self.ahead_for = None  # (profile, page, folders, grid) the pages kept ahead on the panel were sent for
         # Labels of the last two acknowledged pushes of the shown page: a press
         # carries the label the panel showed, which a dynamic label may have
         # changed since. Another page's labels never match.
         self.pushed_labels = []
-        self.last_action = None
+        self.row_profile = None, None  # the stored profile display_profile last converted, and the result
+        self.button_states = {}
         self.custom_vars = {}
-        self.trigger_state = {}
-        self.file_stats = {}  # path -> the last os.stat of a file trigger, see file_mtime
-        self.stop = threading.Event()
+        self.place_path = Path(self.args.profiles).with_suffix('.place.local.json')
+        self.saved_place = None
+
+    def _init_jobs(self):
+        """Queued work, running presses and triggers."""
         self.jobs = queue.Queue(maxsize=JOB_QUEUE_SIZE)
+        self.dropped_jobs = 0
         self.enqueue_lock = threading.Lock()
         self.state_lock = SuspendableRLock()
         self.input_lock = threading.Lock()  # keyboard and mouse sequences never interleave
+        self.local = threading.local()
         self.worker_ident = None  # set by worker_loop
         self.slow_slots = threading.BoundedSemaphore(SLOW_LANE_LIMIT)
-        self.reconnect = ReconnectBackoff()
-        self.sent_brightness = None  # the brightness last sent to the panel, to notice when quiet hours begin or end
-        self.night_sent, self.rotation_sent = None, None  # what apply_brightness last sent on this link
-        self.ambient_requested = False  # the clock was asked for by a screen action rather than by being idle
-        self.pending_single = {}  # (profile, page, button) -> token of a first tap that may still become a double tap
-        self.single_tokens = itertools.count(1)
         self.slow_running = set()
         self.slow_lock = threading.Lock()
-        self.local = threading.local()
-        self.dropped_jobs = 0
+        self.pending_single = {}  # (profile, page, button) -> token of a first tap that may still become a double tap
+        self.single_tokens = itertools.count(1)
+        self.last_action = None
         self.beta_steps_logged = set()  # the keys whose skipped Home Assistant step was logged
-        self.device_info = {}
-        self.weather = Weather()
-        self.ambient_active = False
-        self.ambient_sent = ''
+        self.trigger_state = {}
+        self.file_stats = {}  # path -> the last os.stat of a file trigger, see file_mtime
+
+    def _init_link(self, panel_factory):
+        """The panel and the way to it."""
         self.panel_factory = panel_factory
         self.panel = None
+        self.port = self.args.port
+        self.device_info = {}
         self.connection_failed = threading.Event()
         self.link_lock = threading.Lock()  # take_link and fail_link: which panel is connected, and whether it failed
-        self.runtime_lock = threading.Lock()  # publish_runtime runs on the main, reader and worker threads: one file
+        self.reconnect = ReconnectBackoff()
+        self.retry_at, self.connect_error = 0.0, None  # the next attempt to connect, and why the last one failed
         self.passed_over = {}  # port -> [its USB serial number, why it is not the panel, silent answers so far]
-        self.folder_stack = []
-        self.row_profile = None, None  # the stored profile display_profile last converted, and the result
-        self.button_states = {}
-        self.profile_stamp = Path(args.profiles).stat().st_mtime_ns
-        self.runtime_path = Path(args.profiles).with_name('deck-runtime.local.json')
-        self.runtime_written, self.runtime_body = 0.0, None
-        self.logged = 0
-        self.problems = {}  # topic -> the message log_problem wrote last
-        self.foreground = {'exe': '', 'title': '', 'processes': []}
-        self.agents = dict.fromkeys(('codex', 'claude', 'zcode'), False)
-        self.agent_scan_at = 0.0
-        self.stats = SystemStats()
-        self.pc = PcState(audio=self.page_audio, media=MediaReader(),
-                          remote=lambda: remote_devices.poll(self.config))
-        self.calendar = calendar_feed.Feed()
-        self.events = EventLog()
-        self.plugins = None
-        self.plugins_checked = 0.0
-        self.live = LiveState(Path(args.profiles).with_name('state.local.json'))
-        self.cockpit_sent, self.cockpit_at = {}, 0.0
-        self.panel_view, self.mixer_at, self.discord_at = None, 0.0, 0.0  # the panel's screen (2 = mixer, 5 = discord), when the panel says
-        self.cockpit_mixer = []
-        self.rail_items = []
-        self.before_shortcut = None  # (profile, page) the first rail shortcut left; Keys goes back there
-        self.rail_moving = False  # a rail shortcut is switching the page, which must not clear before_shortcut
+        self.usb_ports_seen, self.usb_checked_at = None, float('-inf')
+        self.device_state_path = Path(self.args.profiles).with_name('deck-device.local.json')
+        # the grid of the panel, or of the last panel seen: what typed key numbers count in without a panel
+        self.grid_path = Path(self.args.profiles).with_name(key_grid.LAST_GRID_FILE)
+        self.grid = key_grid.load_last_grid(self.grid_path)
+        self.clock_sent_at, self.clock_hours_sent = float('-inf'), None
+        self.boot_asked_at = float('-inf')
         self.images_asked = {}  # image -> when the panel last asked for it again
-        self.notices = collections.deque(maxlen=5)
-        # The T3 screen: T3 Code's threads, read on their own thread so a slow server never delays a key
-        self.t3 = T3Service(Path(args.profiles).parent, log=self.log, notify=self.notify)
-        # The to-do screen: Google Tasks, read on its own thread too
-        self.discord = Discord(Path(args.profiles).parent)
-        self.todo = TodoService(Path(args.profiles).parent, log=self.log)
-        self.spotify = SpotifyService(Path(args.profiles).parent, log=self.log)
-        self.stats_scan_at = 0.0
-        self.assets = Assets(args.profiles)
-        self.port = args.port
+
+    def _init_display(self):
+        """The backlight, the lock, the ambient clock and the cockpit screens."""
+        self.panel_locked = False  # panel_lock: the panel ignores taps until a 2 s hold on its lock badge
         self.dimmed = False
         self.locked = False
         self.last_activity = time.monotonic()
-        self.clock_sent_at = float('-inf')
-        self.clock_hours_sent = None
-        self.boot_asked_at = float('-inf')
-        self.retry_at, self.connect_error = 0.0, None  # the next attempt to connect, and why the last one failed
-        self.usb_ports_seen, self.usb_checked_at = None, float('-inf')
-        self.device_state_path = Path(args.profiles).with_name('deck-device.local.json')
-        # the grid of the panel, or of the last panel seen: what typed key numbers count in without a panel
-        self.grid_path = Path(args.profiles).with_name(key_grid.LAST_GRID_FILE)
-        self.grid = key_grid.load_last_grid(self.grid_path)
-        self.place_path = Path(args.profiles).with_suffix('.place.local.json')
-        self.saved_place = None
-        self.restore_place()
+        self.sent_brightness = None  # the brightness last sent to the panel, to notice when quiet hours begin or end
+        self.night_sent, self.rotation_sent = None, None  # what apply_brightness last sent on this link
+        self.weather = Weather()
+        self.ambient_active = False
+        self.ambient_requested = False  # the clock was asked for by a screen action rather than by being idle
+        self.ambient_sent = ''
+        self.panel_view = None  # the number of the panel's screen, when the panel says (daemon_messages.py)
+        self.cockpit_sent, self.cockpit_at, self.mixer_at, self.discord_at = {}, 0.0, 0.0, 0.0
+        self.cockpit_mixer = []
+        self.rail_items = []
+
+    def _init_runtime_file(self):
+        """What publish_runtime writes for the editor, the tray and the terminal UI, and the log."""
+        self.runtime_path = Path(self.args.profiles).with_name('deck-runtime.local.json')
+        self.runtime_lock = threading.Lock()  # publish_runtime runs on the main, reader and worker threads: one file
+        self.runtime_written, self.runtime_body = 0.0, None
+        self.notices = collections.deque(maxlen=5)
+        self.logged = 0
+        self.problems = {}  # topic -> the message log_problem wrote last
+
+    def _init_services(self):
+        """Where live values come from. T3, to-do, Discord and Spotify run on their own threads, so a slow server never
+        delays a key."""
+        folder = Path(self.args.profiles).parent
+        self.agents = dict.fromkeys(('codex', 'claude', 'zcode'), False)
+        self.agent_scan_at = 0.0
+        self.stats = SystemStats()
+        self.stats_scan_at = 0.0
+        self.pc = PcState(audio=self.page_audio, media=MediaReader(),
+                          remote=lambda: remote_devices.poll(self.config))
+        self.calendar = calendar_feed.Feed()
+        self.live = LiveState(folder / 'state.local.json')
+        self.assets = Assets(self.args.profiles)
+        self.events = EventLog()
+        self.plugins = None
+        self.plugins_checked = 0.0
+        self.t3 = T3Service(folder, log=self.log, notify=self.notify)
+        self.discord = Discord(folder)
+        self.todo = TodoService(folder, log=self.log)
+        self.spotify = SpotifyService(folder, log=self.log)
 
     def restore_place(self):
         """Start on the page shown when the host last ran, if it still exists."""
