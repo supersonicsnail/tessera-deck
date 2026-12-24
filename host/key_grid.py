@@ -26,16 +26,16 @@ The spec is docs/GRID.md; tests/fixtures/grid_cases.json holds its worked exampl
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
-import os
 import re
 from typing import Iterable, NamedTuple
 
 MAX_COLS = 8
 MAX_ROWS = 4
 MAX_KEYS = 32
-MAX_SPAN = 3
+ACTION_LISTS = ('actions', 'hold_actions', 'double_actions')  # the step lists a key can have
 
 # Why a key is hidden on the panel.
 OUTSIDE = 'outside'    # its first slot is past the panel's last column or row
@@ -302,7 +302,7 @@ def shared_row(profile: dict) -> dict:
         for key in pins:
             key['id'] = move(key['id'])
             for holder in [key, *key.get('states', [])]:
-                for field in ('actions', 'hold_actions', 'double_actions'):
+                for field in ACTION_LISTS:
                     for action in holder.get(field, []):
                         target = {'press': 'id', 'state': 'button'}.get(action.get('type'))
                         if target and target in action:
@@ -388,12 +388,7 @@ def load_last_grid(path) -> Grid:
 
 def save_last_grid(path, grid: Grid) -> None:
     """Remember the panel grid for the editor, the CLI and new pages while no panel is connected."""
-    if load_last_grid(path) == grid:
-        return
-    temporary = f'{path}.tmp'
-    try:
-        with open(temporary, 'w', encoding='utf-8') as handle:
-            json.dump({'grid': stamp(grid)}, handle)
-        os.replace(temporary, path)
-    except OSError:
-        pass
+    from config_store import write_atomic  # config_store imports this module
+    if load_last_grid(path) != grid:
+        with contextlib.suppress(OSError):
+            write_atomic(path, json.dumps({'grid': stamp(grid)}).encode('utf-8'))

@@ -64,25 +64,12 @@ def version_of(config: dict) -> int:
     return version
 
 
-def _v1_to_v2(config: dict) -> dict:
-    # Version 2 added counters, timers, key colors, the ambient screen and long-press actions.
-    # They are all optional fields, so an older file needs no structural change.
-    return config
-
-
-def _v2_to_v3(config: dict) -> dict:
-    # Version 3 added the "grids" and "pinned_grid" stamps of a profile. A page without one is 6 x 3, as before.
-    return config
-
-
-MIGRATIONS: dict[int, Callable[[dict], dict]] = {1: _v1_to_v2, 2: _v2_to_v3}
-
-
 def migrate(config: dict) -> dict:
     """A copy of `config` brought up to date; refuses files from the future.
 
-    The copy says version 3 only when a page or pinned list is stamped with a grid other than 6 x 3, and version 2
-    otherwise; 6 x 3 stamps are dropped, since a page without a stamp is 6 x 3.
+    No version so far needs a structural change: 2 added counters, timers, key colors, the ambient screen and long-press
+    actions, 3 the grid stamps, all optional fields. The copy says version 3 only when a page or pinned list is stamped
+    with a grid other than 6 x 3, and version 2 otherwise; 6 x 3 stamps are dropped, since a page without a stamp is 6 x 3.
     """
     if not isinstance(config, dict):
         raise ValueError('The configuration must be a JSON object')
@@ -91,9 +78,6 @@ def migrate(config: dict) -> dict:
         raise FutureConfig(f'This configuration was saved by a newer Tessera (version {version}); '
                            f'this one understands up to {CONFIG_VERSION}. Update Tessera to open it.')
     result = copy.deepcopy(config)
-    while version < CONFIG_VERSION:
-        result = MIGRATIONS[version](result)
-        version += 1
     key_grid.drop_default_stamps(result)
     result['version'] = CONFIG_VERSION if key_grid.uses_other_grids(result) else PLAIN_VERSION
     return result
@@ -126,6 +110,15 @@ def check(data: bytes) -> dict:
         raise ValueError(f'The configuration cannot be read: {exc}') from exc
 
 
+def _free_name(name: Callable[[str], Path]) -> Path:
+    """The first of name(''), name('-1'), name('-2') ... that does not exist yet."""
+    counter, target = 0, name('')
+    while target.exists():
+        counter += 1
+        target = name(f'-{counter}')
+    return target
+
+
 def backup(path: Path, force: bool = False, keep: int = BACKUP_KEEP, interval: int = BACKUP_INTERVAL_SECONDS,
            now: Callable[[], float] = time.time) -> Path | None:
     """Copy the current file into backups/ unless a recent copy exists (or `force`); prune old copies.
@@ -147,11 +140,7 @@ def backup(path: Path, force: bool = False, keep: int = BACKUP_KEEP, interval: i
         if now() - newest.stat().st_mtime < interval or newest.read_bytes() == current:
             return None
     stamp = time.strftime('%Y%m%d-%H%M%S', time.localtime(now()))
-    target = folder / f'profiles-{stamp}.json'
-    counter = 1
-    while target.exists():
-        target = folder / f'profiles-{stamp}-{counter}.json'
-        counter += 1
+    target = _free_name(lambda suffix: folder / f'profiles-{stamp}{suffix}.json')
     shutil.copyfile(path, target)
     moment = now()
     os.utime(target, (moment, moment))  # the order of backups is this time, so it matches the name's stamp
@@ -243,13 +232,12 @@ def recover(path: Path) -> str | None:
             check(good)
         except (OSError, ValueError):
             continue
-        kept = path.with_name(path.stem + '-unreadable.local.json')
+        def unreadable(suffix):
+            return path.with_name(f'{path.stem}-unreadable{suffix}.local.json')
+        kept = unreadable('')
         if kept.is_file() and kept.read_bytes() != data:
             # an earlier broken file may still hold edits the user wants back, so it moves aside
-            counter = 1
-            while (older := path.with_name(f'{path.stem}-unreadable-{counter}.local.json')).exists():
-                counter += 1
-            kept.replace(older)
+            kept.replace(_free_name(unreadable))
         kept.write_bytes(data)
         write_atomic(path, good)
         return file.name
