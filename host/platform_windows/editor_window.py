@@ -12,30 +12,11 @@ def activate_window(pid):
     if os.name != 'nt':
         return False
     try:
-        import ctypes
-        from ctypes import wintypes
-        user32 = ctypes.WinDLL('user32', use_last_error=True)
-        found = []
-        callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-
-        @callback_type
-        def visit(hwnd, _):
-            owner = wintypes.DWORD()
-            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
-            if owner.value == pid and user32.IsWindowVisible(hwnd):
-                length = user32.GetWindowTextLengthW(hwnd)
-                title = ctypes.create_unicode_buffer(length + 1)
-                user32.GetWindowTextW(hwnd, title, length + 1)
-                if title.value == 'Tessera':
-                    found.append(hwnd)
-                    return False
-            return True
-
-        user32.EnumWindows(visit, 0)
-        if not found:
+        from platform_windows.input import bring_to_front, first_window, user32, window_owner, window_title
+        hwnd = first_window(lambda hwnd: window_owner(hwnd) == pid and user32.IsWindowVisible(hwnd) and window_title(hwnd) == 'Tessera')
+        if not hwnd:
             return False
-        from platform_windows.input import bring_to_front
-        bring_to_front(user32, found[0])
+        bring_to_front(user32, hwnd)
         return True
     except (AttributeError, OSError, ValueError):
         return False

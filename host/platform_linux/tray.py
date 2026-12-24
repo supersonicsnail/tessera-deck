@@ -97,13 +97,13 @@ def choose_backend(environ=None) -> str:
     the end of the search path, so nothing of the environment is replaced) and a desktop that shows such icons.
     Without `gi` or the library the X11 icon is named outright (it shows through XWayland): left to itself, pystray
     would try appindicator again and stop on the missing library, or pick its GTK icon, which Wayland does not show."""
-    from platform_linux import session_type
+    from platform_linux import desktop_is, session_type
     environ = os.environ if environ is None else environ
     if environ.get('PYSTRAY_BACKEND'):
         return environ['PYSTRAY_BACKEND']
     if session_type(environ) != 'wayland':
         return 'default'
-    if 'KDE' in environ.get('XDG_CURRENT_DESKTOP', '').upper().split(':'):
+    if desktop_is('KDE', environ):
         return _x11_icon(environ)  # Plasma shows it through xembedsniproxy, and its left click opens the editor
     if not wait_for_watcher():
         log.warning(NO_TRAY)

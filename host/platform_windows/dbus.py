@@ -11,16 +11,17 @@ whose SID is the identity sent. Nothing is started: without KDE Connect running 
 from __future__ import annotations
 
 import binascii
+import ctypes
 import hashlib
 import os
 import socket
 
-from dbus_client import TIMEOUT, Bus, NotRunning, open_connection
+from dbus_client import Bus, NotRunning, open_connection
+from platform_windows.hwinfo import shared_memory
 
 DAEMON = 'dbus-daemon.exe'
 KDECONNECT = 'kdeconnectd.exe'  # a dbus-daemon of another KDE program is not the one
 ADDRESS_INFO = 'DBusDaemonAddressInfo-'
-FILE_MAP_READ = 0x0004
 
 
 def daemon_roots() -> list[tuple[str, int]]:
@@ -49,28 +50,8 @@ def address_name(root: str) -> str:
 
 def read_shared_text(name: str) -> str | None:
     """The text a named shared memory block holds, or None when there is none."""
-    import ctypes
-    from ctypes import wintypes
-    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-    kernel32.OpenFileMappingW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
-    kernel32.OpenFileMappingW.restype = wintypes.HANDLE
-    kernel32.MapViewOfFile.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_size_t]
-    kernel32.MapViewOfFile.restype = ctypes.c_void_p
-    kernel32.UnmapViewOfFile.argtypes = [ctypes.c_void_p]
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    handle = kernel32.OpenFileMappingW(FILE_MAP_READ, False, name)
-    if not handle:
-        return None
-    try:
-        view = kernel32.MapViewOfFile(handle, FILE_MAP_READ, 0, 0, 0)
-        if not view:
-            return None
-        try:
-            return ctypes.string_at(view).decode('ascii', errors='replace')
-        finally:
-            kernel32.UnmapViewOfFile(view)
-    finally:
-        kernel32.CloseHandle(handle)
+    with shared_memory(name) as view:
+        return ctypes.string_at(view).decode('ascii', errors='replace') if view else None
 
 
 def tcp_endpoint(address: str) -> tuple[str, int] | None:
@@ -145,9 +126,6 @@ def authenticate(sock: socket.socket, sid: str) -> None:
 class KdeConnectBus(Bus):
     """The bus of the running KDE Connect. Each connection looks the daemon up again, so a restarted KDE Connect (a new
     port) is found on the next call after the back-off."""
-
-    def __init__(self, timeout: float = TIMEOUT):
-        super().__init__(timeout)
 
     def _open(self):
         host, port = find_endpoint()

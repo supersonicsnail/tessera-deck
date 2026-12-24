@@ -7,8 +7,6 @@ from __future__ import annotations
 
 from platform_linux import BackendUnavailable
 
-MOUSE_OPERATIONS = ('left', 'right', 'middle', 'double', 'scroll', 'move', 'moveto')
-
 
 class DesktopBackend:
     name = 'none'

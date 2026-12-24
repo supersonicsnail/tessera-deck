@@ -22,10 +22,9 @@ import subprocess
 import unicodedata
 from pathlib import Path
 
-from platform_linux import BackendUnavailable
+from platform_linux import BackendUnavailable, desktop_is
 
 EVDEV_OFFSET = 8  # an XKB key code is the kernel's code plus 8
-SHIFT, ALTGR = 'shift', 'altgr'
 # Dead keys a layout uses for characters it has no key of their own for ("~" and "^" on Nordic keyboards):
 # the dead key followed by Space gives the character alone, followed by a letter the accented letter.
 DEAD_SPACING = {0xfe50: '`', 0xfe51: '´', 0xfe52: '^', 0xfe53: '~', 0xfe57: '¨'}
@@ -222,7 +221,7 @@ def layout_names(run=subprocess.run, environ=None) -> dict | None:
     fields = ('rules', 'model', 'layout', 'variant', 'options')
     if environ.get('XKB_DEFAULT_LAYOUT'):
         return {f: environ.get(f'XKB_DEFAULT_{f.upper()}', '') for f in fields}
-    if 'KDE' not in environ.get('XDG_CURRENT_DESKTOP', '').upper().split(':'):
+    if not desktop_is('KDE', environ):
         return None
     settings = configparser.RawConfigParser(strict=False)
     settings.optionxform = str
@@ -252,7 +251,7 @@ def active_group(run=subprocess.run, environ=None) -> int | None:
     sway and Hyprland (since September 2025) tell; GNOME and the others have nothing to ask."""
     environ = os.environ if environ is None else environ
     try:
-        if 'KDE' in environ.get('XDG_CURRENT_DESKTOP', '').upper().split(':') and shutil.which('gdbus'):
+        if desktop_is('KDE', environ) and shutil.which('gdbus'):
             done = run(['gdbus', 'call', '--session', '--dest', 'org.kde.keyboard', '--object-path', '/Layouts',
                         '--method', 'org.kde.KeyboardLayouts.getLayout'], capture_output=True, text=True, timeout=2, check=False)
             found = re.search(r'(\d+),?\)', done.stdout) if done.returncode == 0 else None  # "(uint32 1,)"

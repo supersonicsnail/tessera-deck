@@ -11,22 +11,5 @@ from platform_linux.dbus import SessionBus
 
 client = KdeConnect(SessionBus(TIMEOUT))
 
-
-def list_devices() -> list[dict]:
-    return client.list_devices()
-
-
-def read_device(device: str) -> dict:
-    return client.read_device(device)
-
-
-def write_volume(device: str, level: int) -> None:
-    client.write_volume(device, level)
-
-
-def send_action(device: str, action: str) -> None:
-    client.send_action(device, action)
-
-
-def reset() -> None:
-    client.reset()
+list_devices, read_device = client.list_devices, client.read_device
+write_volume, send_action, reset = client.write_volume, client.send_action, client.reset
