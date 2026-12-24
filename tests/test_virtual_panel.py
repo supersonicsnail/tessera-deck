@@ -74,7 +74,7 @@ class Link:
 
     def heartbeat(self):
         """What the host sends every second: without it the panel refuses key presses (red flash, nothing sent)."""
-        self.send('{"cmd":"get_info","heartbeat":true}')
+        self.send(vp.HEARTBEAT)
         self.json('info')
 
     def layout(self, buttons, grid=(7, 4), page=None, step=0, of=None):
@@ -82,11 +82,8 @@ class Link:
         body = {'none': True} if buttons is None else dict({'grid': list(grid), 'buttons': buttons}, **({'page': page} if page else {}))
         if of:
             body['of'] = of
-        payload = json.dumps(body, separators=(',', ':'))
-        self.send(f'AD_CFG_BEGIN {step:+d}' if step else 'AD_CFG_BEGIN')
-        for i in range(0, len(payload), 380):
-            self.send('AD_CFG_DATA ' + payload[i:i + 380])
-        self.send('AD_CFG_END')
+        for line in vp.layout_lines(body, step):
+            self.send(line)
         return self.wait('AD_CFG_END', 5, 'layout answer')
 
 

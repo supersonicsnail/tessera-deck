@@ -23,6 +23,7 @@ import cockpit  # noqa: E402  the host's own payload builders, so the screens ge
 import t3_link  # noqa: E402
 import virtual_panel as vp  # noqa: E402
 
+
 def host_label(text):
     """What host/tesserad.py's panel_label does to a label: control characters to spaces, never empty, 24 bytes."""
     text = ''.join(c if ord(c) >= 32 else ' ' for c in text) or ' '
@@ -52,25 +53,31 @@ def send(link, line, wait=None, seconds=3):
     return ''
 
 
-def layout(link, body):
-    payload = json.dumps(body, separators=(',', ':'))
-    send(link, 'AD_CFG_BEGIN')
-    for i in range(0, len(payload), 380):
-        send(link, 'AD_CFG_DATA ' + payload[i:i + 380])
-    return send(link, 'AD_CFG_END', wait='AD_CFG_END')
+def layout(link, body, step=0):
+    *lines, end = vp.layout_lines(body, step)
+    for line in lines:
+        send(link, line)
+    return send(link, end, wait='AD_CFG_END')
+
+
+def icon_page(label, offset=0):
+    """A page of 28 keys with icons, as when a folder key opens one; the offset moves the icons and colors along."""
+    icons = ['lc:e038', 'lc:e0e8', 'lc:e10b', 'lc:e1d2', 'lc:e22b', 'lc:e35f', 'lc:e4a8']
+    return {'grid': [7, 4], 'buttons': [
+        {'id': i, 'label': f'{label} {i}', 'icon': icons[(i + offset) % len(icons)],
+         'color': '#35D07F' if (i + offset) % 2 else '#4DA3FF'} for i in range(1, 29)]}
 
 
 def scenes(panel, link):
     """(name, what it shows): each step sets the screen up; the photo is taken after it settles."""
-    heartbeat = '{"cmd":"get_info","heartbeat":true}'
     yield 'deck', 'the default page with no PC connected'
-    send(link, heartbeat)
+    send(link, vp.HEARTBEAT)
     send(link, f'AD_TIME {time.strftime("%Y-%m-%dT%H:%M:%S")} 0')
     send(link, 'AD_CONTEXT ' + json.dumps({'profile': 'Work', 'page': 'Main', 'canBack': True}), wait='AD_CONTEXT')
     yield 'deck-linked', 'a PC connected: clock, profile and page names, back key'
     box = panel.find('Build')
     if box:
-        panel.touch(((box[0] + box[2]) / 2, (box[1] + box[3]) / 2))
+        panel.touch(vp.center(box))
         panel.sleep(60)
         yield 'key-held', 'a finger on Build (pressed state)'
         panel.touch()
@@ -80,7 +87,7 @@ def scenes(panel, link):
         panel.sleep(150)
         yield 'key-ok', 'the PC answered OK'
     answer = layout(link, WIDE_LAYOUT)
-    send(link, heartbeat)
+    send(link, vp.HEARTBEAT)
     yield 'labels-hard', '28 keys with long, empty, two-line and non-ASCII labels' + (
         '' if answer.startswith('AD_CFG_END OK') else f' — REFUSED: {answer or "no answer"}')
     send(link, 'AD_NOTIFY info 6 Build finished in 42 s', wait='AD_NOTIFY')
@@ -88,11 +95,11 @@ def scenes(panel, link):
     send(link, 'AD_NOTIFY error 6 ' + 'Deploy failed: ' + 'x' * 120, wait='AD_NOTIFY')
     yield 'notice-error-long', 'an error notice with a very long text'
     panel.advance(7000)  # let the notice time out, or it covers the next scenes
-    send(link, heartbeat)
+    send(link, vp.HEARTBEAT)
     send(link, 'AD_PANEL_LOCK 1', wait='AD_PANEL_LOCK')
     yield 'locked', 'the panel locked'
     send(link, 'AD_PANEL_LOCK 0', wait='AD_PANEL_LOCK')
-    yield from t3_scenes(panel, link, heartbeat)
+    yield from t3_scenes(panel, link)
     faders = [{'id': 'speaker', 'name': 'Speakers', 'level': 64, 'color': '#58E09B'},
               {'id': 'spotify', 'name': 'Spotify', 'level': 30, 'color': '#B388FF'},
               {'id': 'firefox', 'name': 'Firefox', 'level': 100, 'muted': True, 'color': '#F2B94B'},
@@ -123,7 +130,7 @@ def scenes(panel, link):
     send(link, 'AD_DISCORD ' + discord_payload, wait='AD_DISCORD')
     send(link, 'AD_VIEW discord', wait='AD_VIEW')
     yield 'discord', 'Discord voice with six participants, two speaking, paging and quick-join channels'
-    yield from spotify_scenes(panel, link, heartbeat)
+    yield from spotify_scenes(panel, link)
     send(link, 'AD_VIEW keys')
     send(link, 'AD_SCREEN ambient')
     yield 'ambient', 'the ambient clock'
@@ -137,11 +144,10 @@ def scenes(panel, link):
     yield 'host-lost', 'the PC stopped answering'
 
 
-
-def spotify_scenes(panel, link, heartbeat):
+def spotify_scenes(panel, link):
     """The Spotify screen: playlists, an opened one, the search with its letters, and signed out."""
     def show(name, body):
-        send(link, heartbeat)
+        send(link, vp.HEARTBEAT)
         answer = send(link, f'{name} ' + json.dumps(body, ensure_ascii=False, separators=(',', ':')), wait=name)
         if not answer.endswith(' OK'):
             raise RuntimeError(f'{name} refused: {answer!r}')
@@ -221,7 +227,7 @@ def six_long_rows(link):
         raise RuntimeError(f'six T3 rows refused: {answer!r}')
 
 
-def t3_scenes(panel, link, heartbeat):
+def t3_scenes(panel, link):
     """The T3 Code screen: the list of threads, an opened question, scrolling, a sent answer and T3's suggestion."""
     def lanes(threads, **extra):
         line = t3_link.lanes_payload(threads, T3_PROJECTS, T3_ACTIVITY)
@@ -235,7 +241,7 @@ def t3_scenes(panel, link, heartbeat):
             send(link, 'AD_T3_TEXT ' + line, wait='AD_T3_TEXT')
         panel.sleep(60)
 
-    send(link, heartbeat)
+    send(link, vp.HEARTBEAT)
     lanes([])
     send(link, 'AD_VIEW t3', wait='AD_VIEW')
     yield 't3-empty', 'the T3 screen with no active threads'
@@ -248,11 +254,11 @@ def t3_scenes(panel, link, heartbeat):
     send(link, 'AD_VIEW keys', wait='AD_VIEW')
     yield 't3-rail-dot', 'the keys, with the dot on the T3 rail button: a thread waits'
     send(link, 'AD_VIEW t3', wait='AD_VIEW')
-    send(link, heartbeat)
+    send(link, vp.HEARTBEAT)
     panel.sleep(100)  # the clock is frozen: let the UI take the view request
     box = panel.find(T3_THREADS[0]['title'])
     if box:
-        panel.tap((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+        panel.tap(*vp.center(box))
         panel.sleep(60)
         yield 't3-loading', 'the waiting thread just opened, before the host answered'
         opened(T3_THREADS[0], T3_QUESTION, T3_MESSAGE)
@@ -260,10 +266,10 @@ def t3_scenes(panel, link, heartbeat):
         panel.swipe(420, 650, 420, 250, ms=300)
         panel.sleep(600)  # let the throw settle
         yield 't3-scrolled', 'the message scrolled up by a finger (an image moves, no text is drawn)'
-        send(link, heartbeat)
+        send(link, vp.HEARTBEAT)
         option = panel.find('Snapshot image (Recommended)')
         if option:
-            panel.tap((option[0] + option[2]) / 2, (option[1] + option[3]) / 2)
+            panel.tap(*vp.center(option))
             panel.sleep(60)
         yield 't3-sent', 'the option tapped: the column says what was sent'
         panel.tap(*_back_button(panel))
@@ -271,19 +277,19 @@ def t3_scenes(panel, link, heartbeat):
     panel.sleep(100)
     box = panel.find(T3_THREADS[1]['title'])
     if box:
-        send(link, heartbeat)
-        panel.tap((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+        send(link, vp.HEARTBEAT)
+        panel.tap(*vp.center(box))
         opened(T3_THREADS[1], None, 'Running the touch tests now. 12 of 40 pass; the rest wait for the GT9271 '
                'register map, which I am reading from the Goodix datasheet.')
         yield 't3-working', 'a working thread: nothing offered on the right, only Stop'
         panel.tap(*_back_button(panel))
         panel.sleep(60)
     panel.sleep(100)
-    done = next((t for t in T3_THREADS if t.get('_state') == 'done'), None)
-    box = panel.find(done['title']) if done else None
+    done = next(t for t in T3_THREADS if t['_state'] == 'done')
+    box = panel.find(done['title'])
     if box:
-        send(link, heartbeat)
-        panel.tap((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+        send(link, vp.HEARTBEAT)
+        panel.tap(*vp.center(box))
         opened(done, None, 'Merged the nightly build fix. CI is green on Windows and Linux.',
                suggestion='Now tag a release candidate and run the release dry run')
         yield 't3-suggested', "a finished thread: T3's suggested next message and Send"
@@ -294,10 +300,11 @@ def t3_scenes(panel, link, heartbeat):
 def _back_button(panel):
     """Where the opened thread's Back button is: the first clickable box right of the rail, in the header."""
     for item in panel.ui_tree():
-        x1, y1, x2, y2 = item['box']
+        x1, _, x2, y2 = item['box']
         if item.get('clickable') and 104 < x1 < 200 and y2 < 80 and x2 - x1 < 120:
-            return (x1 + x2) / 2, (y1 + y2) / 2
+            return vp.center(item['box'])
     return 160, 46
+
 
 def diff(current, golden_path, out_path):
     from PIL import Image, ImageChops
@@ -353,9 +360,7 @@ def main(argv=None):
         panel.wait_booted()
         link = panel.serial(timeout=0.05)
         for name, what in scenes(panel, link):
-            try:
-                panel.wait_idle(quiet_ms=400, timeout=5)
-            except TimeoutError:
+            if not panel.settled():
                 what += ' (still animating)'
             image = panel.screenshot(out / f'{name}.png')
             row = {'name': name, 'what': what}
