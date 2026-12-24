@@ -2,16 +2,12 @@
 import importlib.util
 import json
 import os
-from pathlib import Path
-import sys
-import tempfile
 import time
 import unittest
 from unittest.mock import Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
-import host_support  # noqa: E402
+import host_support
+from repo import temp_folder
 
 HAS_TEXTUAL = importlib.util.find_spec('textual') is not None
 if HAS_TEXTUAL:
@@ -43,16 +39,12 @@ def risky():
 @unittest.skipIf(not HAS_TEXTUAL, 'textual is not installed')
 class TerminalAppTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.folder = Path(folder.name)
+        self.folder = temp_folder(self)
         self.path = self.folder / 'profiles.json'
         self.write(config())
         # the app reads the host log and writes commands next to ROOT: keep them in the test folder
         for name, value in (('ROOT', self.folder), ('STOPPED_PATH', self.folder / 'deck-stopped.local.json')):
-            patcher = patch.object(tessera_terminal, name, value, create=True)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+            self.enterContext(patch.object(tessera_terminal, name, value, create=True))
 
     def write(self, data, path=None):
         (path or self.path).write_text(json.dumps(data), encoding='utf-8')
@@ -247,14 +239,11 @@ class TrayTerminalStopTests(unittest.TestCase):
     def setUp(self):
         import tessera_tray
         self.tray = tessera_tray
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.marker = Path(folder.name) / 'deck-stopped.local.json'
-        for name, value in (('STOPPED_PATH', self.marker), ('PROFILES_PATH', Path(folder.name) / 'profiles.json'),
+        folder = temp_folder(self)
+        self.marker = folder / 'deck-stopped.local.json'
+        for name, value in (('STOPPED_PATH', self.marker), ('PROFILES_PATH', folder / 'profiles.json'),
                             ('notifications_enabled', Mock(return_value=True)), ('firmware_installing', Mock(return_value=False))):
-            patcher = patch.object(tessera_tray, name, value, create=True)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+            self.enterContext(patch.object(tessera_tray, name, value, create=True))
         self.app = host_support.tray_app(Mock())
         self.app.icon, self.app.host, self.app.asked_autostart = Mock(), Mock(), True
 
@@ -282,7 +271,3 @@ class TrayTerminalStopTests(unittest.TestCase):
         self.host_stops(-60)
         self.app.host.assert_called()
         self.assertIn('stopped unexpectedly', self.app.icon.notify.call_args_list[0].args[0])
-
-
-if __name__ == '__main__':
-    unittest.main()

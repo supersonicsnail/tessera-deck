@@ -4,14 +4,11 @@ The worked examples live in fixtures/grid_cases.json, which the editor and the f
 """
 import copy
 import json
-from pathlib import Path
 import random
-import sys
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
-import key_grid as grid  # noqa: E402
+from repo import ROOT
+import key_grid as grid
 
 CASES = json.loads((ROOT / 'tests/fixtures/grid_cases.json').read_text(encoding='utf-8'))
 GRIDS = [grid.Grid(6, 3), grid.Grid(7, 4), grid.Grid(8, 4)]
@@ -223,7 +220,7 @@ class ConvertRuleTests(unittest.TestCase):
                             continue
                         before = by_id[stored]
                         after = next(b for b in placed.buttons if b['id'] == shown_id)
-                        rest = lambda b: {k: v for k, v in b.items() if k not in ('id', 'span')}  # noqa: E731
+                        rest = lambda b: {k: v for k, v in b.items() if k not in ('id', 'span')}
                         self.assertEqual(rest(after), rest(before))
                         self.assertLessEqual(after.get('span', 1), before.get('span', 1))
                         self.assertGreaterEqual(after.get('span', 1), grid.min_span(before))
@@ -379,6 +376,3 @@ class ShippedPagesTests(unittest.TestCase):
                     self.assertEqual(grid.grid_of_page(profile, page_name), grid.PANEL_DEFAULT, f'{name} {profile_name}/{page_name}')
                     self.assertFalse(grid.place_profile_page(profile, page_name, grid.PANEL_DEFAULT).hidden,
                                      f'{name} {profile_name}/{page_name}')
-
-if __name__ == '__main__':
-    unittest.main()

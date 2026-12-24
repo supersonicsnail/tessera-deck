@@ -2,19 +2,14 @@
 import copy
 import json
 import os
-from pathlib import Path
-import sys
-import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import default_config
 import tesserad as deck
-import host_support  # noqa: E402
+from host_support import mock_daemon, idle_editor, profiles_file
 from platform_marks import linux_only, windows_only
 from import_review import export_left_out, redact_secrets, review, strip_executable
-from tessera_app import Editor
 
 
 def bundle():
@@ -55,7 +50,7 @@ class ReviewTests(unittest.TestCase):
         self.assertIn('sends $(env:GITHUB_TOKEN)', finding['detail'])
 
     def test_the_bundled_default_profiles_have_no_web_calls_no_automatic_rules_and_only_launch_commands(self):
-        config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+        config = default_config()
         findings = review(config)
         self.assertFalse([f for f in findings if f['kind'] == 'http' or f['automatic']])
         self.assertTrue(all(f['detail'].startswith('runs the command: start ""')
@@ -159,29 +154,23 @@ class ReviewTests(unittest.TestCase):
 
 class EditorCommandTests(unittest.TestCase):
     def test_editor_reviews_and_sanitizes_a_bundle(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / 'profiles.json'
-            path.write_text(json.dumps(bundle()))
-            editor = Editor(path, dashboard=lambda: {'running': False, 'device': {}})
-            findings = editor.command('review', {'config': bundle()})['findings']
-            self.assertGreaterEqual(len(findings), 5)
-            safe = editor.command('sanitize', {'config': bundle()})['config']
-            self.assertEqual(review(safe), [])
-            with self.assertRaises(ValueError):
-                editor.command('review', {'config': {'profiles': {}}})
+        editor = idle_editor(profiles_file(self, bundle()))
+        findings = editor.command('review', {'config': bundle()})['findings']
+        self.assertGreaterEqual(len(findings), 5)
+        safe = editor.command('sanitize', {'config': bundle()})['config']
+        self.assertEqual(review(safe), [])
+        with self.assertRaises(ValueError):
+            editor.command('review', {'config': {'profiles': {}}})
 
     @linux_only
     def test_a_file_from_windows_imports_here_with_its_windows_script_dropped(self):
         config = {'default_profile': 'Main', 'profiles': {'Main': {'match': [], 'pages': {'First': [
             {'id': 1, 'label': 'Ps', 'actions': [{'type': 'script', 'path': 'C:\\Users\\me\\x.ps1'}, {'type': 'hotkey', 'keys': 'ctrl+c'}]}]}}}}
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / 'profiles.json'
-            path.write_text(json.dumps(bundle()))
-            editor = Editor(path, dashboard=lambda: {'running': False, 'device': {}})
-            result = editor.command('review', {'config': config})
-            deck.validate_config(result['config'])
-            self.assertEqual(result['config']['profiles']['Main']['pages']['First'][0]['actions'], [{'type': 'hotkey', 'keys': 'ctrl+c'}])
-            self.assertEqual(result['adjusted'], ["Profile 'Main' / page 'First' / button 1 'Ps'"])
+        editor = idle_editor(profiles_file(self, bundle()))
+        result = editor.command('review', {'config': config})
+        deck.validate_config(result['config'])
+        self.assertEqual(result['config']['profiles']['Main']['pages']['First'][0]['actions'], [{'type': 'hotkey', 'keys': 'ctrl+c'}])
+        self.assertEqual(result['adjusted'], ["Profile 'Main' / page 'First' / button 1 'Ps'"])
 
     @windows_only
     def test_a_file_from_the_other_system_imports_with_its_system_specific_steps_adjusted(self):
@@ -189,32 +178,26 @@ class EditorCommandTests(unittest.TestCase):
         config = {'default_profile': 'Main', 'panel': {'apps': ['firefox']}, 'profiles': {'Main': {'match': [], 'pages': {'First': [
             {'id': 1, 'label': 'Sh', 'actions': [{'type': 'script', 'path': '/home/me/x.sh'}, {'type': 'hotkey', 'keys': 'ctrl+c'}]},
             {'id': 2, 'label': 'Mute', 'actions': [{'type': 'audio', 'target': 'app:firefox', 'op': 'toggle'}]}]}}}}
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / 'profiles.json'
-            path.write_text(json.dumps(bundle()))
-            editor = Editor(path, dashboard=lambda: {'running': False, 'device': {}})
-            result = editor.command('review', {'config': config})
-            adapted = result['config']
-            deck.validate_config(adapted)
-            keys = adapted['profiles']['Main']['pages']['First']
-            self.assertEqual(keys[0]['actions'], [{'type': 'hotkey', 'keys': 'ctrl+c'}], 'the script that cannot run here is dropped')
-            self.assertEqual(keys[1]['actions'][0]['target'], 'app:firefox.exe')
-            self.assertEqual(adapted['panel']['apps'], ['firefox.exe'])
-            self.assertEqual(sorted(result['adjusted']), ["Profile 'Main' / page 'First' / button 1 'Sh'",
-                                                          "Profile 'Main' / page 'First' / button 2 'Mute'", 'panel apps'])
-            self.assertEqual(review(editor.command('sanitize', {'config': config})['config']), [])
+        editor = idle_editor(profiles_file(self, bundle()))
+        result = editor.command('review', {'config': config})
+        adapted = result['config']
+        deck.validate_config(adapted)
+        keys = adapted['profiles']['Main']['pages']['First']
+        self.assertEqual(keys[0]['actions'], [{'type': 'hotkey', 'keys': 'ctrl+c'}], 'the script that cannot run here is dropped')
+        self.assertEqual(keys[1]['actions'][0]['target'], 'app:firefox.exe')
+        self.assertEqual(adapted['panel']['apps'], ['firefox.exe'])
+        self.assertEqual(sorted(result['adjusted']), ["Profile 'Main' / page 'First' / button 1 'Sh'",
+                                                      "Profile 'Main' / page 'First' / button 2 'Mute'", 'panel apps'])
+        self.assertEqual(review(editor.command('sanitize', {'config': config})['config']), [])
 
     @windows_only
     def test_a_long_panel_app_name_from_the_other_system_gets_exe_like_a_short_one(self):
         name = 'a' * 35  # the longest name panel.apps accepts before .exe
         config = {'default_profile': 'Main', 'panel': {'apps': [name]}, 'profiles': {'Main': {'match': [], 'pages': {'First': []}}}}
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / 'profiles.json'
-            path.write_text(json.dumps(bundle()))
-            editor = Editor(path, dashboard=lambda: {'running': False, 'device': {}})
-            result = editor.command('review', {'config': config})
-            deck.validate_config(result['config'])
-            self.assertEqual(result['config']['panel']['apps'], [name + '.exe'])
+        editor = idle_editor(profiles_file(self, bundle()))
+        result = editor.command('review', {'config': config})
+        deck.validate_config(result['config'])
+        self.assertEqual(result['config']['panel']['apps'], [name + '.exe'])
 
     @windows_only
     def test_a_rail_shortcut_left_without_steps_here_is_dropped_and_the_file_still_imports(self):
@@ -223,37 +206,26 @@ class EditorCommandTests(unittest.TestCase):
                   'panel': {'shortcuts': [
                       {'type': 'actions', 'label': 'Backup', 'actions': [{'type': 'script', 'path': '/home/me/backup.sh'}]},
                       {'type': 'actions', 'label': 'Copy', 'actions': [{'type': 'script', 'path': '/home/me/x.sh'}, {'type': 'hotkey', 'keys': 'ctrl+c'}]}]}}
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / 'profiles.json'
-            path.write_text(json.dumps(bundle()))
-            editor = Editor(path, dashboard=lambda: {'running': False, 'device': {}})
-            result = editor.command('review', {'config': config})
-            deck.validate_config(result['config'])
-            self.assertEqual(result['config']['panel']['shortcuts'],
-                             [{'type': 'actions', 'label': 'Copy', 'actions': [{'type': 'hotkey', 'keys': 'ctrl+c'}]}])
-            self.assertEqual(result['adjusted'], ["Rail shortcut 1 'Backup'", "Rail shortcut 2 'Copy'"])
-            self.assertEqual(review(editor.command('sanitize', {'config': config})['config']), [])
-            config['panel']['shortcuts'][1]['actions'] = []
-            with self.assertRaises(ValueError, msg='a shortcut that was empty in the file is still refused'):
-                editor.command('review', {'config': config})
+        editor = idle_editor(profiles_file(self, bundle()))
+        result = editor.command('review', {'config': config})
+        deck.validate_config(result['config'])
+        self.assertEqual(result['config']['panel']['shortcuts'],
+                         [{'type': 'actions', 'label': 'Copy', 'actions': [{'type': 'hotkey', 'keys': 'ctrl+c'}]}])
+        self.assertEqual(result['adjusted'], ["Rail shortcut 1 'Backup'", "Rail shortcut 2 'Copy'"])
+        self.assertEqual(review(editor.command('sanitize', {'config': config})['config']), [])
+        config['panel']['shortcuts'][1]['actions'] = []
+        with self.assertRaises(ValueError, msg='a shortcut that was empty in the file is still refused'):
+            editor.command('review', {'config': config})
 
     def test_the_plugin_list_names_the_program_the_consent_dialog_shows(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / 'profiles.json'
-            path.write_text(json.dumps(bundle()))
-            editor = Editor(path, dashboard=lambda: {'running': False, 'device': {}})
-            rows = {row['id']: row for row in editor.command('plugins', {})['plugins']}
-            self.assertEqual(rows['obs']['command'], ['python', 'main.py'])
+        editor = idle_editor(profiles_file(self, bundle()))
+        rows = {row['id']: row for row in editor.command('plugins', {})['plugins']}
+        self.assertEqual(rows['obs']['command'], ['python', 'main.py'])
 
 
 class SubstitutionTests(unittest.TestCase):
-    def daemon(self):
-        daemon = host_support.test_daemon(port='TEST', no_focus=True)
-        daemon.panel, daemon.log, daemon.publish_runtime = Mock(), Mock(), Mock()
-        return daemon
-
     def test_shell_commands_refuse_values_that_could_change_the_command(self):
-        daemon = self.daemon()
+        daemon = mock_daemon()
         daemon.custom_vars['name'] = 'build & del *'
         with self.assertRaises(ValueError):
             daemon.substitute('echo $(var:name)', 'shell')
@@ -264,14 +236,14 @@ class SubstitutionTests(unittest.TestCase):
             daemon.run_action({'type': 'shell', 'command': 'echo $(var:bad)'})
 
     def test_urls_percent_encode_variable_values_but_text_labels_stay_plain(self):
-        daemon = self.daemon()
+        daemon = mock_daemon()
         daemon.custom_vars['q'] = 'a b&c=d/é'
         self.assertEqual(daemon.substitute('https://x.test/?q=$(var:q)', 'url'),
                          'https://x.test/?q=a%20b%26c%3Dd%2F%C3%A9')
         self.assertEqual(daemon.substitute('Hello $(var:q)'), 'Hello a b&c=d/é')
 
     def test_http_headers_and_body_expand_environment_credentials_at_run_time(self):
-        daemon = self.daemon()
+        daemon = mock_daemon()
         seen = {}
 
         def fake_urlopen(request, timeout):
@@ -289,7 +261,3 @@ class SubstitutionTests(unittest.TestCase):
                                'body': '{"k":"$(env:TESSERA_TOKEN)","missing":"$(env:NOPE_NOT_SET)"}'})
         self.assertEqual(seen['headers']['Authorization'], 'Bearer tok-1')
         self.assertEqual(seen['body'], b'{"k":"tok-1","missing":""}')
-
-
-if __name__ == '__main__':
-    unittest.main()

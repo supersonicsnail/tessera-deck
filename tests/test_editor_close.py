@@ -5,15 +5,13 @@ from ctypes import wintypes
 import json
 import os
 import sys
-import tempfile
 import threading
 import types
 import unittest
-from pathlib import Path
 from unittest.mock import Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import ROOT, one_page_config, temp_folder
+from host_support import idle_editor
 import tessera_app
 import test_editor
 from test_editor import run_editor
@@ -187,13 +185,12 @@ class WindowHandleTests(unittest.TestCase):
 
 class FirmwareInstallTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.profiles = Path(self.temp.name) / 'profiles.json'
-        self.profiles.write_text(json.dumps({'default_profile': 'Main', 'profiles': {'Main': {'match': [], 'pages': {'First': []}}}}))
+        self.temp = temp_folder(self)
+        self.profiles = self.temp / 'profiles.json'
+        self.profiles.write_text(json.dumps(one_page_config()))
 
     def test_the_program_update_is_refused_while_the_panel_firmware_is_installing(self):
-        editor = tessera_app.Editor(self.profiles, dashboard=lambda: {'running': False, 'device': {}})
+        editor = idle_editor(self.profiles)
         editor.last_release = {'newer': True, 'latest': '9.9.9'}
         editor.firmware_lock.acquire()
         self.addCleanup(editor.firmware_lock.release)
@@ -207,7 +204,7 @@ class FirmwareInstallTests(unittest.TestCase):
     def test_a_firmware_install_is_refused_while_the_program_update_runs(self):
         import firmware_update
         from test_firmware_update import fake_build
-        folder = Path(self.temp.name)
+        folder = self.temp
         package = firmware_update.build_package(fake_build(folder), folder / 'dist', '1.2.3', 5)
         editor = tessera_app.Editor(self.profiles, Mock(**{'processes.return_value': []}),
                                     dashboard=lambda: {'running': False, 'device': {}})
@@ -268,7 +265,3 @@ return {during, after: $('#host-update').disabled};
         with patch.object(sys, 'argv', ['tessera_app.py', '--profiles', str(self.profiles)]),                 patch.object(tessera_app, 'make_server', make_server), patch.object(tessera_app, 'open_window', window):
             tessera_app.main()
         self.assertFalse(install['lock'].locked(), 'the editor ended while the install still ran')
-
-
-if __name__ == '__main__':
-    unittest.main()

@@ -20,16 +20,13 @@ import hashlib
 import json
 from pathlib import Path
 import statistics
+import subprocess
 import sys
 import tempfile
 import time
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'tests'))
-sys.path.insert(0, str(ROOT / 'host'))
-sys.path.insert(0, str(ROOT / 'tools'))
-import virtual_panel as vp  # noqa: E402
-import vp_shots  # noqa: E402
+import vp_shots
+from vp_shots import ROOT, icon_page, layout, send, vp
 
 SCOREBOARD = ROOT / '.local' / 'scoreboard'
 
@@ -91,58 +88,38 @@ def instr(panel):
     return panel.ctl('instr')['instr']
 
 
-def page(label, offset):
-    icons = ['lc:e038', 'lc:e0e8', 'lc:e10b', 'lc:e1d2', 'lc:e22b', 'lc:e35f', 'lc:e4a8']
-    buttons = [{'id': i, 'label': f'{label} {i}', 'icon': icons[(i + offset) % len(icons)],
-                'color': '#35D07F' if (i + offset) % 2 else '#4DA3FF'} for i in range(1, 29)]
-    return json.dumps({'grid': [7, 4], 'buttons': buttons}, separators=(',', ':'))
-
-
 def flips(panel, link, metrics):
     """A new page of 28 keys arrives: same shapes (labels, icons and colors change in place) and a page of other
     shapes (every key made again). Instructions from AD_CFG_END to the end of drawing, all threads."""
-    other = json.loads(page('Wide', 3))
+    other = icon_page('Wide', 3)
     for b in other['buttons'][::3]:
         b['hold'] = 'x'  # a hold mark: another shape, so these keys are made again
-    other = json.dumps(other, separators=(',', ':'))
-    for name, pages in (('flip_same', [page('Key', 0), page('Page', 1)]), ('flip_rebuild', [page('Key', 0), other])):
+    for name, pages in (('flip_same', [icon_page('Key'), icon_page('Page', 1)]), ('flip_rebuild', [icon_page('Key'), other])):
         counts = []
         for n in range(6):
-            payload = pages[n % 2]
-            vp_shots.send(link, 'AD_CFG_BEGIN')
-            for i in range(0, len(payload), 380):
-                vp_shots.send(link, 'AD_CFG_DATA ' + payload[i:i + 380])
+            *lines, end = vp.layout_lines(pages[n % 2])
+            for line in lines:
+                send(link, line)
             panel.wait_idle(quiet_ms=600)  # what follows the page before (its picture for a swipe) is done
             idle_start = instr(panel)
             panel.wait_idle(quiet_ms=200)  # the same waiting as below, nothing drawn: the idle cost to take off
             idle = instr(panel) - idle_start
             before = instr(panel)
-            vp_shots.send(link, 'AD_CFG_END', wait='AD_CFG_END')
+            send(link, end, wait='AD_CFG_END')
             panel.wait_idle(quiet_ms=200)
             if n >= 2:
                 counts.append(instr(panel) - before - idle)
         metrics[name] = int(statistics.median(counts))
 
 
-def send_layout(link, payload, step=0):
-    vp_shots.send(link, f'AD_CFG_BEGIN {step:+d}' if step else 'AD_CFG_BEGIN')
-    for i in range(0, len(payload), 380):
-        vp_shots.send(link, 'AD_CFG_DATA ' + payload[i:i + 380])
-    vp_shots.send(link, 'AD_CFG_END', wait='AD_CFG_END')
-
-
-def named(payload, name):
-    return json.dumps(dict(json.loads(payload), page=name), separators=(',', ':'))
-
-
 def swipes(panel, link, metrics):
     """Pages kept ahead (28 keys each side): what building and drawing one ahead costs (`ahead_build`, off the glass,
     while nothing happens), and each frame of a swipe that slides the next page in (`swipe_frame_*`), against
     `flip_same` / `flip_rebuild`, the frame a page from the host costs."""
-    send_layout(link, named(page('Key', 0), 'two'))
-    vp_shots.send(link, 'AD_CONTEXT ' + json.dumps({'profile': 'main', 'page': 'two', 'canBack': False, 'pageNo': 2,
-                                                    'pages': 3, 'profileNo': 1, 'profiles': 1}), wait='AD_CONTEXT')
-    send_layout(link, named(page('Page', 1), 'one'), -1)
+    layout(link, dict(icon_page('Key'), page='two'))
+    send(link, 'AD_CONTEXT ' + json.dumps({'profile': 'main', 'page': 'two', 'canBack': False, 'pageNo': 2,
+                                           'pages': 3, 'profileNo': 1, 'profiles': 1}), wait='AD_CONTEXT')
+    layout(link, dict(icon_page('Page', 1), page='one'), -1)
     counts = []
     for n in range(4):
         panel.wait_idle(quiet_ms=800)
@@ -150,13 +127,13 @@ def swipes(panel, link, metrics):
         panel.wait_idle(quiet_ms=800)
         idle = instr(panel) - idle_start
         before = instr(panel)
-        send_layout(link, named(page('Next', n + 2), 'three'), 1)
+        layout(link, dict(icon_page('Next', n + 2), page='three'), 1)
         panel.wait_idle(quiet_ms=800)
         counts.append(instr(panel) - before - idle)
     metrics['ahead_build'] = int(statistics.median(counts[1:]))
     frames = []
     for step in (1, -1, 1, -1):
-        vp_shots.send(link, '{"cmd":"get_info","heartbeat":true}')
+        send(link, vp.HEARTBEAT)
         panel.wait_idle(quiet_ms=800)
         panel.stats(reset=True)
         if step > 0:
@@ -174,15 +151,14 @@ def press(panel, link, metrics):
     box = panel.find('Key 5') or panel.find('Build')
     if not box:
         return
-    x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
     panel.wait_idle(quiet_ms=200)
     panel.stats(reset=True)
     for _ in range(4):
-        panel.touch((x, y))
+        panel.touch(vp.center(box))
         panel.sleep(80)
         panel.touch()
         panel.sleep(200)
-        vp_shots.send(link, 'AD_FEEDBACK ok 5')
+        send(link, 'AD_FEEDBACK ok 5')
         panel.wait_idle(quiet_ms=200)
     stats = panel.stats()
     metrics['press_frame_p50'] = stats['instr']['p50']
@@ -197,16 +173,13 @@ def run(only):
             raise SystemExit('no instruction counts: run with DEV_PERF=1 (perf events in the container)')
         link = panel.serial(timeout=0.05)
         for name, _what in vp_shots.scenes(panel, link):
-            try:
-                panel.wait_idle(quiet_ms=400, timeout=5)
-            except TimeoutError:
-                pass
+            panel.settled()
             pixels[name] = raw_hash(panel)
             if only and name not in only:
                 continue
             metrics[f'redraw_{name}'] = redraw(panel)
-        vp_shots.send(link, 'AD_SCREEN deck')
-        vp_shots.send(link, 'AD_VIEW keys', wait='AD_VIEW')
+        send(link, 'AD_SCREEN deck')
+        send(link, 'AD_VIEW keys', wait='AD_VIEW')
         if not only or 'flip' in only:
             flips(panel, link, metrics)
         if not only or 'press' in only:
@@ -218,7 +191,6 @@ def run(only):
 
 
 def git_state():
-    import subprocess
     def git(*a):
         return subprocess.run(['git', *a], cwd=ROOT, capture_output=True, text=True).stdout.strip()
     return git('rev-parse', '--short', 'HEAD'), bool(git('status', '--porcelain', '--untracked-files=no'))

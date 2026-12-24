@@ -1,17 +1,11 @@
 """Portable defaults: program discovery when install paths differ, and vendor-neutral GPU selection."""
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from platform_marks import windows_only_module
 windows_only_module(__name__)
 import json
 from pathlib import Path
-import sys
-import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import ROOT, temp_folder
 from platform_windows.programs import locate, program_roots
 from system_stats import gpu_discrete_bonus, select_hwinfo_metrics
 
@@ -24,9 +18,7 @@ def touch(path: Path) -> str:
 
 class LocatorTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.base = Path(self.temp.name)
+        self.base = temp_folder(self)
         self.env = {'ProgramFiles': str(self.base / 'PF'), 'ProgramFiles(x86)': str(self.base / 'PF86'),
                     'LOCALAPPDATA': str(self.base / 'Local')}
 
@@ -163,7 +155,3 @@ class VoltageAndHotSpotTests(unittest.TestCase):
         for label in ('GPU Hotspot Temperature', 'GPU Hot Spot Temperature'):  # HWiNFO
             chosen = select_hwinfo_metrics([reading('GPU [#0]: AMD Radeon RX 9070', label, 81, 'C')])
             self.assertEqual((chosen['gpu_hotspot'], chosen['gpu_temp']), (81, 81), label)
-
-
-if __name__ == '__main__':
-    unittest.main()
