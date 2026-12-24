@@ -1,13 +1,12 @@
 import json
 import socket
 import struct
-import tempfile
 import threading
 import time
-from pathlib import Path
 from unittest.mock import Mock, call, patch
 
 from host_support import HostCase
+from repo import temp_folder
 import discord_rpc as dc
 import cockpit
 
@@ -15,9 +14,7 @@ import cockpit
 class VoiceTests(HostCase):
     def setUp(self):
         super().setUp()
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.folder = Path(folder.name)
+        self.folder = temp_folder(self)
         self.voice = dc.Discord(self.folder)
         self.voice.settings = dict(client_id='123', secret='$(dpapi:test)', channels=['Lobby 456'], generation='abc')
         self.voice.channel = dict(id='123', name='Games', voice_states=[

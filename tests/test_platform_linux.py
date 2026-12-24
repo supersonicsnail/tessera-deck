@@ -1,7 +1,4 @@
 """The Linux desktop backends: session choice, the key vocabulary, the commands they build, and X11 for real."""
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from platform_marks import linux_only_module
 linux_only_module(__name__)
 import os
@@ -14,25 +11,12 @@ import time
 import unittest
 import unittest.mock
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from fakes import FakeRun
 import platform_linux
 from platform_linux import BackendUnavailable
 from platform_linux import base, input as linux_input, wayland, x11
 import input_common
 from platform_windows import input as win_input
-
-
-class FakeRun:
-    def __init__(self, answers=None):
-        self.calls, self.answers = [], answers or {}
-
-    def __call__(self, args, **kwargs):
-        self.calls.append(args)
-        for key, value in self.answers.items():
-            if key in args:
-                return value
-        return ''
 
 
 class SessionTests(unittest.TestCase):
@@ -307,7 +291,3 @@ class ProcessNameTests(unittest.TestCase):
         # -x: the exact name, as killall matches it; the child ends because it was sent SIGTERM
         self.assertEqual(subprocess.run(['pkill', '-x', '-P', str(os.getpid()), 'TesseraTest']).returncode, 0)
         self.assertEqual(child.wait(timeout=10), -15)
-
-
-if __name__ == '__main__':
-    unittest.main()

@@ -1,10 +1,7 @@
 """Editor features that can be reached without a page: config rewrites, drafts and what a function writes into `config`."""
 import json
-from pathlib import Path
-import sys
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_editor import host_takes, run_editor
 
 
@@ -493,7 +490,3 @@ followDevice();
 return {typing, after: page};
 """)
         self.assertEqual(found, {'typing': 'First', 'after': 'Second'})
-
-
-if __name__ == '__main__':
-    unittest.main()

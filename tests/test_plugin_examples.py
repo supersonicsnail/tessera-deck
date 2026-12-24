@@ -5,18 +5,15 @@ import importlib.util
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 import socket
 import struct
-import sys
 import threading
 import time
 import unittest
 from unittest.mock import MagicMock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
-import plugins  # noqa: E402
+from repo import ROOT
+import plugins
 
 
 def load(name, settings):
@@ -93,7 +90,7 @@ class HomeAssistantTests(unittest.TestCase):
     def test_a_refused_service_call_is_not_reported_as_unreachable(self):
         import urllib.error
         module = load('home-assistant', {'url': 'http://127.0.0.1:9/', 'token': 'secret'})
-        error = lambda code: urllib.error.HTTPError('http://ha/api', code, 'x', {}, None)  # noqa: E731
+        error = lambda code: urllib.error.HTTPError('http://ha/api', code, 'x', {}, None)
         self.assertEqual(module.reason(error(401)), 'wrong token')
         self.assertEqual(module.reason(error(404)), 'HA error 404')
         self.assertEqual(module.reason(urllib.error.URLError('refused')), 'not reachable')
@@ -250,9 +247,7 @@ class ObsKeyTests(unittest.TestCase):
         self.obs.send = self.sent.append
         for name, fake in (('show', lambda **values: self.shown.append(values)),
                            ('warn', lambda reason, buttons: self.warned.append((reason, list(buttons))))):
-            patcher = patch.object(self.module, name, fake)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+            self.enterContext(patch.object(self.module, name, fake))
 
     def requests(self):
         return [(m['d']['requestType'], m['d']['requestData']) for m in self.sent]
@@ -573,7 +568,3 @@ class ObsAwayTests(unittest.TestCase):
     def test_the_manifest_asks_for_the_banner_and_the_flash(self):
         manifest = plugins.load_manifest(ROOT / 'plugins' / 'obs')
         self.assertLessEqual({'notify', 'feedback'}, manifest.routes())
-
-
-if __name__ == '__main__':
-    unittest.main()

@@ -4,12 +4,11 @@ import json
 from pathlib import Path
 import re
 import sys
-import tempfile
 import unittest
 import unittest.mock
 from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'host'))
+from repo import default_config, temp_folder
 import cockpit
 import tesserad as deck
 import host_support
@@ -85,7 +84,7 @@ class PanelChoiceTests(unittest.TestCase):
         self.assertEqual(len(json.loads(cockpit.stats_payload({}, {}, ['disk']))['stats']), 1)
 
     def test_the_panel_block_is_validated(self):
-        config = json.loads((Path(__file__).resolve().parents[1] / 'host/profiles.default.json').read_text(encoding='utf-8'))
+        config = default_config()
         good = {'agents': ['claude'], 'apps': ['spotify.exe'], 'mic': False, 'stats': ['ram', 'net_down']}
         deck.validate_config(dict(config, panel=good))  # agents: the old agents screen's lanes, kept and not used
         for bad in ({'agents': 'claude'}, {'apps': ['a.exe'] * (cockpit.MAX_APPS + 1)}, {'apps': ['not a program!']}, {'mic': 'yes'},
@@ -107,13 +106,13 @@ class RailTests(HostCase):
         self.assertLessEqual(len(cockpit.rail_payload(items)), cockpit.MAX_LINE)
 
     def test_a_saved_agents_screen_becomes_the_t3_screen_in_its_place(self):
-        config = json.loads((Path(__file__).resolve().parents[1] / 'host/profiles.default.json').read_text(encoding='utf-8'))
+        config = default_config()
         deck.validate_config(dict(config, panel={'screens': ['keys', 'mixer', 'agents']}))
         items = cockpit.rail_items({'screens': ['mixer', 'agents', 't3']}, {})
         self.assertEqual([item['k'] for item in items], ['keys', 'mixer', 't3'])
 
     def test_the_panel_block_checks_screens_and_shortcuts(self):
-        config = json.loads((Path(__file__).resolve().parents[1] / 'host/profiles.default.json').read_text(encoding='utf-8'))
+        config = default_config()
         deck.validate_config(dict(config, panel={'screens': ['keys', 'mixer'], 'shortcuts': [{'profile': 'main', 'page': 'main', 'icon': 'lc:e0e8'}]}))
         for bad in ({'screens': ['keys', 'keys']}, {'screens': ['weather']}, {'shortcuts': [{'profile': 'a', 'page': 'b'}] * 4},
                     {'shortcuts': [{'profile': 'a'}]}, {'shortcuts': [{'profile': 'a', 'page': 'b', 'icon': 'globe'}]}, {'shortcuts': 'x'}):
@@ -154,13 +153,13 @@ class RailTests(HostCase):
     def test_the_editor_learns_how_many_readings_the_panel_shows(self):
         daemon = host_support.test_daemon()
         daemon.log, daemon.panel = Mock(), Mock()
-        with tempfile.TemporaryDirectory() as folder:
-            daemon.runtime_path = Path(folder) / 'runtime.json'
-            # None until a panel has answered in this run: the editor then keeps the saved readings as they are.
-            for info, count in (({'protocol': 4, 'statsMax': 12}, 12), ({'protocol': 4}, 8), ({}, None)):
-                daemon.device_info = info
-                daemon.publish_runtime(True, force=True)
-                self.assertEqual(json.loads(daemon.runtime_path.read_text(encoding='utf-8'))['stats_max'], count)
+        folder = temp_folder(self)
+        daemon.runtime_path = folder / 'runtime.json'
+        # None until a panel has answered in this run: the editor then keeps the saved readings as they are.
+        for info, count in (({'protocol': 4, 'statsMax': 12}, 12), ({'protocol': 4}, 8), ({}, None)):
+            daemon.device_info = info
+            daemon.publish_runtime(True, force=True)
+            self.assertEqual(json.loads(daemon.runtime_path.read_text(encoding='utf-8'))['stats_max'], count)
 
     def test_a_shortcut_on_the_panel_goes_to_that_page_and_nonsense_does_nothing(self):
         daemon = self.daemon()
@@ -315,7 +314,3 @@ class CockpitDaemonTests(HostCase):
         self.assertIs(daemon.t3.send_line, daemon.panel.send_line)
         daemon.fail_link(daemon.panel)
         self.assertIsNone(daemon.t3.send_line)
-
-
-if __name__ == '__main__':
-    unittest.main()

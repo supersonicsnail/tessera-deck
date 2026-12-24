@@ -22,10 +22,7 @@ import subprocess
 import sys
 import time
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'tests'))
-sys.path.insert(0, str(ROOT / 'host'))
-import virtual_panel as vp  # noqa: E402
+from vp_shots import ROOT, icon_page, vp
 
 SCOREBOARD = ROOT / '.local' / 'scoreboard'
 # metric -> True when bigger is better
@@ -93,13 +90,12 @@ def run(args):
         m['boot_to_backlight_ms'] = round(lit[-1] / 1000) if lit else None
         m['boot_to_console_ms'] = round(console[0] / 1000) if console else None
         link = Link(panel)
-        heartbeat = '{"cmd":"get_info","heartbeat":true}'
 
         # get_info round trip over the paced UART
         rtts = []
         for _ in range(30):
             start = time.monotonic()
-            link.send(heartbeat)
+            link.send(vp.HEARTBEAT)
             info = json.loads(link.wait(lambda t: t.startswith('{"type":"info"')))
             rtts.append((time.monotonic() - start) * 1000)
         m['get_info_rtt_ms_p50'] = round(statistics.median(rtts), 2)
@@ -121,16 +117,14 @@ def run(args):
             m['full_redraw_wall_us_p50'] = frames['wall_us']['p50']
         m['redraw_px_max'] = frames['pixels']['max']
 
-
         # a key press: finger down -> pressed frame, finger up -> deck_event on the link
-        box = panel.find('Build')
-        x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        build_key = vp.center(panel.find('Build'))
         panel.wait_idle()
         panel.stats(reset=True)
         to_event = []
         for _ in range(20):
-            link.send(heartbeat)
-            panel.touch((x, y))
+            link.send(vp.HEARTBEAT)
+            panel.touch(build_key)
             panel.sleep(60)
             start = time.monotonic()
             panel.touch()
@@ -146,37 +140,29 @@ def run(args):
 
         # a full 28-key layout
         buttons = [{'id': i, 'label': f'Key {i}', 'icon': 'ok', 'color': '#35D07F'} for i in range(1, 29)]
-        payload = json.dumps({'grid': [7, 4], 'buttons': buttons}, separators=(',', ':'))
+        body = {'grid': [7, 4], 'buttons': buttons}
         times = []
         for _ in range(5):
             start = time.monotonic()
-            link.send('AD_CFG_BEGIN')
-            for i in range(0, len(payload), 380):
-                link.send('AD_CFG_DATA ' + payload[i:i + 380])
-            link.send('AD_CFG_END')
+            for line in vp.layout_lines(body):
+                link.send(line)
             link.wait(lambda t: t.startswith('AD_CFG_END'))
             times.append((time.monotonic() - start) * 1000)
         m['layout28_push_ms_p50'] = round(statistics.median(times), 1)
-        m['layout28_bytes'] = len(payload)
+        m['layout28_bytes'] = len(json.dumps(body, separators=(',', ':')))
 
         # page flips: a new page of 28 keys with icons arrives, as when a folder key opens one
-        icons = ['lc:e038', 'lc:e0e8', 'lc:e10b', 'lc:e1d2', 'lc:e22b', 'lc:e35f', 'lc:e4a8']
-        pages = []
-        for page in range(2):
-            buttons = [{'id': i, 'label': f'{"Page" if page else "Key"} {i}', 'icon': icons[(i + page) % len(icons)],
-                        'color': '#35D07F' if (i + page) % 2 else '#4DA3FF'} for i in range(1, 29)]
-            pages.append(json.dumps({'grid': [7, 4], 'buttons': buttons}, separators=(',', ':')))
+        pages = [icon_page('Key'), icon_page('Page', 1)]
         panel.wait_idle()
         panel.stats(reset=True)
         flip_ms = []
         for n in range(8):
-            payload = pages[n % 2]
-            link.send('AD_CFG_BEGIN')
-            for i in range(0, len(payload), 380):
-                link.send('AD_CFG_DATA ' + payload[i:i + 380])
+            *lines, end = vp.layout_lines(pages[n % 2])
+            for line in lines:
+                link.send(line)
             before = panel.stats()['frames_total']
             start = time.monotonic()
-            link.send('AD_CFG_END')
+            link.send(end)
             link.wait(lambda t: t.startswith('AD_CFG_END'))
             while panel.stats()['frames_total'] == before and time.monotonic() - start < 2:
                 time.sleep(0.002)

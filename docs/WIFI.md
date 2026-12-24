@@ -107,8 +107,8 @@ Up to **4 devices**. Roles:
   ```
 
   - Pattern: **`Noise_NNpsk0_25519_ChaChaPoly_SHA512`**, with the prologue `"tessera-link 1"` followed by the device id.
-  - The crypto is Monocypher 4 (X25519, ChaCha20-Poly1305 per RFC 8439, SHA-512), vendored under
-    `esp/components/tessera_link`. The firmware and the virtual panel share the same code. On the host it's the
+  - The crypto is Monocypher 4 (X25519, ChaCha20-Poly1305 per RFC 8439, SHA-512), vendored in
+    `esp/main/link`. The firmware and the virtual panel share the same code. On the host it's the
     `cryptography` package.
   - An unknown id, or a handshake that doesn't verify, closes the connection with no answer.
 - After the handshake, every message is `u16 length | ciphertext` (Noise transport messages, 64-bit nonce counters,

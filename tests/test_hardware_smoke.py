@@ -1,13 +1,10 @@
 """tests/hardware_smoke.py opens the board at the speed the host uses, not a fixed one."""
-from pathlib import Path
-import sys
 import unittest
 from unittest.mock import MagicMock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'host'))
-import hardware_smoke  # noqa: E402
-import host_runtime  # noqa: E402
+import repo  # noqa: F401
+import hardware_smoke
+import host_runtime
 
 
 class SmokeSpeedTest(unittest.TestCase):
@@ -26,7 +23,3 @@ class SmokeSpeedTest(unittest.TestCase):
 
     def test_a_speed_given_by_hand_wins(self):
         self.assertEqual(self.opened_at(host_runtime.CH340_VID, 115200), 115200)
-
-
-if __name__ == '__main__':
-    unittest.main()
