@@ -487,7 +487,7 @@ class McpClientTest(unittest.TestCase):
 
     def test_an_answer_without_end_is_refused(self):
         with patch.object(t3_link, 'MAX_ANSWER', 1000), self.assertRaisesRegex(t3_link.T3Error, 'sent more than'):
-            t3_link.McpClient('http://t3/mcp', 'tok', opener=lambda request, timeout: FakeReply('x' * 2000)).call('t3_thread_list', {})
+            t3_link.McpClient('http://t3/mcp', 'tok', opener=lambda request, timeout: Reply('x' * 2000)).call('t3_thread_list', {})
 
     def test_login_checks_the_state(self):
         def opener(request, timeout):
