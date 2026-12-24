@@ -64,7 +64,8 @@ class T3DesktopTest(unittest.TestCase):
         stack.enter_context(patch('urllib.request.urlopen', DIRECT.open))
         self.t3 = FakeT3Server().start()
         self.addCleanup(self.t3.stop)
-        # The host's own T3 Code thread, as tesserad runs it
+        # The host's own T3 Code thread, as tesserad runs it, but it looks at its file and its stop flag more often
+        stack.enter_context(patch.object(t3_service, 'TICK_SECONDS', 0.05))
         self.host = t3_service.T3Service(self.folder, log=lambda text: None)
         self.host.start()
         self.addCleanup(self.host.stop, wait=10)
