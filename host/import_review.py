@@ -19,6 +19,7 @@ WEB_TARGET = re.compile(r'(?i)^(https?://|mailto:|ms-settings:|steam://|spotify:
 EXECUTABLE_KINDS = ('shell', 'script', 'http', 'plugin', 'homeassistant')
 SECRET_SETTING = re.compile(r'(?i)token|secret|password|api.?key')
 MAX_LISTED = 200
+PROGRAM = re.compile(rf'[A-Za-z0-9_.-]{{1,35}}{SUFFIX}')  # a name in panel.apps, as config_check
 # The data of a Home Assistant step (kept from the Wi-Fi beta) named like a code or a password, such as an alarm code
 HA_SECRET_DATA = re.compile(r'(?i)(^|_)(code|pin|password|passcode|passwd|token|secret)($|_)')
 TYPED = ('text', 'clipboard')  # after a hotkey (Win+R, a terminal) typed text is a command
@@ -161,10 +162,10 @@ def adapt_to_this_system(config: dict):
     panel = adapted.get('panel')
     if isinstance(panel, dict) and isinstance(panel.get('shortcuts'), list):  # a rail shortcut needs a step; a key may be empty
         panel['shortcuts'] = [item for item in panel['shortcuts'] if not any(item is gone for gone in emptied)]
-    apps =panel.get('apps') if isinstance(panel, dict) else None
+    apps = panel.get('apps') if isinstance(panel, dict) else None
     if isinstance(apps, list):
-        fixed = [f'{app}.exe' if isinstance(app, str) and not re.fullmatch(rf'[A-Za-z0-9_.-]{{1,35}}{SUFFIX}', app)
-                 and re.fullmatch(rf'[A-Za-z0-9_.-]{{1,35}}{SUFFIX}', app + '.exe') else app for app in apps]
+        fixed = [f'{app}.exe' if isinstance(app, str) and not PROGRAM.fullmatch(app) and PROGRAM.fullmatch(app + '.exe') else app
+                 for app in apps]
         if fixed != apps:
             panel['apps'] = fixed
             where.append('panel apps')
