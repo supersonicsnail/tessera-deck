@@ -1,15 +1,10 @@
 """GPU load and video memory from Windows performance counters, without reading any real counter."""
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from platform_marks import windows_only_module
 windows_only_module(__name__)
-from pathlib import Path
-import sys
 import unittest
 from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'host'))
+import repo  # noqa: F401
 from platform_windows import sensors
 
 GIB = 1024 ** 3
@@ -147,7 +142,3 @@ class LocalizedWindowsTests(unittest.TestCase):
             counters.sample()  # the first call only lists the counters
             values = counters.sample()
         self.assertEqual((values['gpu_load'], values['vram']), (40.0, 50.0))
-
-
-if __name__ == '__main__':
-    unittest.main()

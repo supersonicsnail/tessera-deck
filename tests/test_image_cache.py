@@ -1,16 +1,13 @@
 """Images the panel has dropped from its cache are sent again when a page needs them."""
 from collections import OrderedDict
-from pathlib import Path
-import sys
-import tempfile
 import threading
 import unittest
 from unittest.mock import Mock, patch
 import zlib
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'host'))
-import deck_assets  # noqa: E402
-import panel_serial  # noqa: E402
+from repo import temp_folder
+import deck_assets
+import panel_serial
 
 
 def image(frames, size=15):
@@ -85,18 +82,18 @@ class ImageCacheTests(unittest.TestCase):
         import io
         from PIL import Image
         from key_grid import Grid
-        with tempfile.TemporaryDirectory() as root:
-            assets = deck_assets.Assets(Path(root) / 'profile')
-            output = io.BytesIO()
-            Image.new('RGBA', (200, 200), (255, 0, 0, 129)).save(output, 'PNG')
-            master = assets.import_image(base64.b64encode(output.getvalue()))['id']
-            panel = self.panel({'imgBpp': 3})
-            for cols, rows, size in [(6, 3, 160), (7, 4, 112), (8, 4, 104)]:
-                panel._set_grid(Grid(cols, rows))
-                variant = assets.panel_icon(master, panel.image_size)
-                self.assertEqual(assets.read(variant)[4:7], bytes((size, size, 1)))
-            self.assertEqual(assets.read(master)[4], 160)
-            self.assertEqual(self.panel().image_size, 72)
+        folder = temp_folder(self)
+        assets = deck_assets.Assets(folder / 'profile')
+        output = io.BytesIO()
+        Image.new('RGBA', (200, 200), (255, 0, 0, 129)).save(output, 'PNG')
+        master = assets.import_image(base64.b64encode(output.getvalue()))['id']
+        panel = self.panel({'imgBpp': 3})
+        for cols, rows, size in [(6, 3, 160), (7, 4, 112), (8, 4, 104)]:
+            panel._set_grid(Grid(cols, rows))
+            variant = assets.panel_icon(master, panel.image_size)
+            self.assertEqual(assets.read(variant)[4:7], bytes((size, size, 1)))
+        self.assertEqual(assets.read(master)[4], 160)
+        self.assertEqual(self.panel().image_size, 72)
 
     def test_over_wifi_an_image_goes_in_raw_16_kb_pieces_each_waited_for(self):
         panel, raw = self.panel({'imgAck': 1, 'bin': 16384}), image(12, 40000)
@@ -158,7 +155,7 @@ class ImageCacheTests(unittest.TestCase):
 
     def test_an_image_the_panel_dropped_is_uploaded_again(self):
         panel, assets = self.panel(), Mock(read=lambda name: image(12))
-        keys = lambda *names: [{'icon': name} for name in names]  # noqa: E731
+        keys = lambda *names: [{'icon': name} for name in names]
         with patch.object(panel_serial, 'PANEL_CACHE_BYTES', 2 * 72 * 72 * 4 * 12), patch.object(panel_serial.time, 'sleep'):
             panel.push_assets(keys('im:a', 'im:b'), assets)
             panel.push_assets(keys('im:a', 'im:b'), assets)
@@ -171,8 +168,7 @@ class ImageCacheTests(unittest.TestCase):
 class PanelAsksTests(unittest.TestCase):
     def test_an_image_the_panel_asks_for_is_sent_again_once_a_minute(self):
         import host_support
-        daemon = host_support.test_daemon()
-        daemon.panel, daemon.log, daemon.publish_runtime = Mock(), Mock(), Mock()
+        daemon = host_support.mock_daemon()
         daemon.panel.assets_sent = OrderedDict({'im:a': 1})
         with patch.object(daemon, 'push_page') as push:
             daemon.handle_job(('image-missing', 'im:a'))
@@ -190,15 +186,10 @@ class PanelAsksTests(unittest.TestCase):
         self.assertEqual(panel.asset_reply, 'AD_IMG_DATA OK 2048')
         panel.asset_done.set.assert_called_once_with()
 
-if __name__ == '__main__':
-    unittest.main()
-
 
 class AssetsTests(unittest.TestCase):
     def setUp(self):
-        self.folder = tempfile.TemporaryDirectory()
-        self.addCleanup(self.folder.cleanup)
-        self.assets = deck_assets.Assets(Path(self.folder.name) / 'profiles.json')
+        self.assets = deck_assets.Assets(temp_folder(self) / 'profiles.json')
 
     def test_export_skips_an_image_that_has_no_file(self):
         self.assets.root.mkdir()

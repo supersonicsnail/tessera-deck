@@ -5,15 +5,13 @@ import io
 import json
 import os
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from unittest.mock import Mock
 import zipfile
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+from repo import one_page_config, temp_folder
+from host_support import idle_editor
 import updates
 from tessera_app import Editor
 from test_updates import router
@@ -40,9 +38,7 @@ def release(package):
 
 class Case(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name) / 'tessera'
+        self.root = temp_folder(self) / 'tessera'
         (self.root / 'host').mkdir(parents=True)
         self.package = host_zip()
         self.info = updates.check('1.0.0', router({updates.RELEASE_API: json.dumps(release(self.package))}))
@@ -165,8 +161,8 @@ class HalfwayTests(Case):
 class EditorTests(Case):
     def editor(self):
         path = self.root / 'host/profiles.json'
-        path.write_text(json.dumps({'default_profile': 'Main', 'profiles': {'Main': {'match': [], 'pages': {'First': []}}}}))
-        return Editor(path, dashboard=lambda: {'running': False, 'device': {}})
+        path.write_text(json.dumps(one_page_config()))
+        return idle_editor(path)
 
     def test_the_update_needs_a_check_that_found_a_newer_version(self):
         editor = self.editor()
@@ -251,7 +247,3 @@ class RestartTests(unittest.TestCase):
         with patch.object(setup_tool, 'IS_LINUX', False):
             self.assertEqual(setup_tool.restart_command(Path('folder'))[:2], ['cmd', '/c'])
             self.assertEqual(len(setup_tool.restart_command(Path('folder'))), 3)
-
-
-if __name__ == '__main__':
-    unittest.main()

@@ -14,8 +14,8 @@ import urllib.error
 import urllib.request
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import ROOT
+from host_support import idle_editor
 import tessera_app
 from tessera_app import Editor, make_server
 
@@ -71,7 +71,7 @@ class EditorTests(unittest.TestCase):
             'First': [{'id': 1, 'label': 'Copy', 'icon': 'ok', 'actions': [{'type': 'hotkey', 'keys': 'ctrl+c'}]}],
             'Empty': []}}}}
         self.path.write_text(json.dumps(self.config))
-        self.editor = Editor(self.path, dashboard=lambda: {'running': False, 'device': {}})
+        self.editor = idle_editor(self.path)
         self.server = make_server(self.editor, token='test-session-only')
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -711,6 +711,3 @@ return result;
         self.assertIn('JSON', found['toasts'][0])
         self.assertIn('object', found['toasts'][1])
         self.assertIn('1024', found['toasts'][2])
-
-if __name__ == '__main__':
-    unittest.main()

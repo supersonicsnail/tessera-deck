@@ -2,18 +2,15 @@
 import os
 import copy
 import importlib.util
-import json
-from pathlib import Path
 import sys
 import unittest
 from unittest.mock import Mock, PropertyMock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import default_config
 import pc_state
 from platform_windows import audio as win_audio, media as win_media
 import tesserad as deck
-import host_support  # noqa: E402
+import host_support
 
 
 def audio(volume=40, speaker=False, mic=False):
@@ -161,8 +158,7 @@ class AudioControlTests(unittest.TestCase):
 
 class DaemonBindingTests(unittest.TestCase):
     def daemon(self, audio_reader=None, media_reader=None):
-        daemon = host_support.test_daemon(port='TEST', no_focus=True)
-        daemon.panel, daemon.log, daemon.publish_runtime = Mock(), Mock(), Mock()
+        daemon = host_support.mock_daemon()
         daemon.pc = pc_state.PcState(audio_reader or audio(), media_reader or media())
         daemon.pc.poll()
         daemon.profile, daemon.page = 'main', 'audio'
@@ -191,7 +187,7 @@ class DaemonBindingTests(unittest.TestCase):
         self.assertEqual(labels[23], 'Vol 30%')
 
     def test_validation_of_bind_and_audio_actions(self):
-        config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+        config = default_config()
         broken = (lambda b: b.update(bind='nonsense'),
                   lambda b: b.pop('states'),
                   lambda b: b['states'][0]['actions'].__setitem__(0, dict(type='audio', target='tv')))
@@ -314,7 +310,7 @@ class MediaOptionTests(unittest.TestCase):
         self.assertFalse(state.flag('media_repeat'))
 
     def test_the_action_is_validated_and_bindable(self):
-        config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+        config = default_config()
         page = config['profiles']['main']['pages']['main']
         page[0]['actions'] = [{'type': 'media', 'op': 'shuffle'}, {'type': 'media', 'op': 'repeat'}]
         deck.validate_config(config)
@@ -325,12 +321,7 @@ class MediaOptionTests(unittest.TestCase):
         self.assertIn('media_shuffle', pc_state.FLAG_SOURCES)
 
     def test_the_daemon_runs_the_action(self):
-        daemon = host_support.test_daemon(port='TEST', no_focus=True)
-        daemon.panel, daemon.log, daemon.publish_runtime = Mock(), Mock(), Mock()
+        daemon = host_support.mock_daemon()
         with patch.object(deck, 'control_media') as control:
             daemon.run_action({'type': 'media', 'op': 'repeat'})
         control.assert_called_once_with('repeat')
-
-
-if __name__ == '__main__':
-    unittest.main()

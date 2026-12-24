@@ -3,14 +3,10 @@ import json
 from datetime import datetime
 import os
 from pathlib import Path
-import sys
-import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+from repo import temp_folder
 import calendar_feed
 import config_store
 import control_api
@@ -69,12 +65,12 @@ class EventLogTests(unittest.TestCase):
 
 class TokenFileTests(unittest.TestCase):
     def test_the_file_is_private_before_the_token_is_in_it(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path, seen = Path(folder) / 'deck-api.local.tmp', []
-            with patch.object(control_api, 'make_private', lambda target: seen.append(Path(target).read_text(encoding='utf-8'))):
-                control_api.write_private(path, '{"token": "secret"}')
-            self.assertEqual(seen, [''])
-            self.assertEqual(path.read_text(encoding='utf-8'), '{"token": "secret"}')
+        folder = temp_folder(self)
+        path, seen = folder / 'deck-api.local.tmp', []
+        with patch.object(control_api, 'make_private', lambda target: seen.append(Path(target).read_text(encoding='utf-8'))):
+            control_api.write_private(path, '{"token": "secret"}')
+        self.assertEqual(seen, [''])
+        self.assertEqual(path.read_text(encoding='utf-8'), '{"token": "secret"}')
 
 
 class LinuxSideTests(unittest.TestCase):
@@ -105,51 +101,51 @@ class LinuxSideTests(unittest.TestCase):
         self.assertIsInstance(linux_session.idle_seconds(), float)  # the idle clock asks every second
 
     def test_an_autostart_entry_for_another_folder_does_not_count(self):
-        with tempfile.TemporaryDirectory() as folder:
-            here, elsewhere = Path(folder) / 'tessera-new', Path(folder) / 'tessera-old'
-            entry = Path(folder) / 'tessera.desktop'
-            entry.write_text(f'[Desktop Entry]\nExec=python "{elsewhere / "host/tessera_tray.py"}"\n', encoding='utf-8')
-            self.assertFalse(linux_autostart.is_enabled(entry, here))
-            self.assertTrue(linux_autostart.is_enabled(entry, elsewhere))
-            self.assertFalse(linux_autostart.is_enabled(Path(folder) / 'missing.desktop', here))
+        folder = temp_folder(self)
+        here, elsewhere = folder / 'tessera-new', folder / 'tessera-old'
+        entry = folder / 'tessera.desktop'
+        entry.write_text(f'[Desktop Entry]\nExec=python "{elsewhere / "host/tessera_tray.py"}"\n', encoding='utf-8')
+        self.assertFalse(linux_autostart.is_enabled(entry, here))
+        self.assertTrue(linux_autostart.is_enabled(entry, elsewhere))
+        self.assertFalse(linux_autostart.is_enabled(folder / 'missing.desktop', here))
 
 
     def test_with_the_arch_package_the_entry_starts_the_wrapper_and_is_found_again(self):
         # /usr/bin/tessera syncs the copy after a package update and sets TESSERA_PACKAGED; the copy's own python does neither
-        with tempfile.TemporaryDirectory() as folder:
-            data, entry = Path(folder) / 'data', Path(folder) / 'tessera.desktop'
-            with patch.dict('os.environ', {'TESSERA_PACKAGED': '1'}):
-                linux_autostart.enable(entry, data)
-                self.assertIn('Exec="tessera" "--tray"', entry.read_text(encoding='utf-8'))
-                self.assertTrue(linux_autostart.is_enabled(entry, data))
+        folder = temp_folder(self)
+        data, entry = folder / 'data', folder / 'tessera.desktop'
+        with patch.dict('os.environ', {'TESSERA_PACKAGED': '1'}):
+            linux_autostart.enable(entry, data)
+            self.assertIn('Exec="tessera" "--tray"', entry.read_text(encoding='utf-8'))
+            self.assertTrue(linux_autostart.is_enabled(entry, data))
 
     def test_an_arch_entry_from_before_the_wrapper_counts_and_is_rewritten_to_it(self):
         # an entry written by 1.2.11 or older starts the copy's python, so the tray it starts has no TESSERA_PACKAGED
-        with tempfile.TemporaryDirectory() as folder:
-            data, entry = Path(folder) / 'data', Path(folder) / 'tessera.desktop'
-            data.mkdir()
-            (data / '.pkgrel').write_text('1\n', encoding='utf-8')  # the launcher copies it in with the package
-            old = f'[Desktop Entry]\nExec="{data / "host/.venv/bin/python"}" "{data / "host/tessera_tray.py"}"\n'
-            for packaged in ({'TESSERA_PACKAGED': '1'}, {}):
-                entry.write_text(old, encoding='utf-8')
-                with patch.dict('os.environ', packaged):
-                    if not packaged:
-                        os.environ.pop('TESSERA_PACKAGED', None)
-                    self.assertTrue(linux_autostart.is_enabled(entry, data))
-                    self.assertIn('Exec="tessera" "--tray"', entry.read_text(encoding='utf-8'))
-                    entry.unlink()
-                    linux_autostart.enable(entry, data)  # Start with the desktop turned on from that tray
-                    self.assertIn('Exec="tessera" "--tray"', entry.read_text(encoding='utf-8'))
+        folder = temp_folder(self)
+        data, entry = folder / 'data', folder / 'tessera.desktop'
+        data.mkdir()
+        (data / '.pkgrel').write_text('1\n', encoding='utf-8')  # the launcher copies it in with the package
+        old = f'[Desktop Entry]\nExec="{data / "host/.venv/bin/python"}" "{data / "host/tessera_tray.py"}"\n'
+        for packaged in ({'TESSERA_PACKAGED': '1'}, {}):
+            entry.write_text(old, encoding='utf-8')
+            with patch.dict('os.environ', packaged):
+                if not packaged:
+                    os.environ.pop('TESSERA_PACKAGED', None)
+                self.assertTrue(linux_autostart.is_enabled(entry, data))
+                self.assertIn('Exec="tessera" "--tray"', entry.read_text(encoding='utf-8'))
+                entry.unlink()
+                linux_autostart.enable(entry, data)  # Start with the desktop turned on from that tray
+                self.assertIn('Exec="tessera" "--tray"', entry.read_text(encoding='utf-8'))
 
 
 class AutostartTests(unittest.TestCase):
     def test_start_with_the_desktop_writes_the_entry_on_linux(self):
-        with tempfile.TemporaryDirectory() as folder:
-            module = Mock()
-            module.startup_script_path.return_value = Path(folder) / 'tessera.desktop'
-            with patch.object(deck_control, 'IS_WINDOWS', False), patch.object(deck_control, 'load', return_value=module):
-                deck_control.set_autostart(True)  # the tray passes no folder
-            module.enable.assert_called_once_with(Path(folder) / 'tessera.desktop', deck_control.ROOT)
+        folder = temp_folder(self)
+        module = Mock()
+        module.startup_script_path.return_value = folder / 'tessera.desktop'
+        with patch.object(deck_control, 'IS_WINDOWS', False), patch.object(deck_control, 'load', return_value=module):
+            deck_control.set_autostart(True)  # the tray passes no folder
+        module.enable.assert_called_once_with(folder / 'tessera.desktop', deck_control.ROOT)
 
 
 def ics(*events):
@@ -221,26 +217,26 @@ class TrayTests(unittest.TestCase):
         return path
 
     def test_a_first_run_record_copied_from_another_folder_still_asks_about_autostart(self):
-        with tempfile.TemporaryDirectory() as folder:
-            script = Path(folder) / 'Tessera.vbs'
-            script.write_text('a copy in another folder', encoding='utf-8')
-            cases = (({'asked': 'autostart', 'root': 'C:/tessera-old'}, False),  # copied over with the *.local.json files
-                     ({'asked': 'autostart', 'root': str(self.tray.ROOT)}, True),  # this folder was asked
-                     (None, False))  # never asked
-            for record, asked in cases:
-                with self.subTest(record=record), patch.object(self.tray, 'FIRST_RUN_PATH', self.first_run(folder, record)), \
-                        patch.object(self.tray, 'startup_script_path', return_value=script), \
-                        patch.object(self.tray, 'autostart_enabled', return_value=False):
-                    self.assertEqual(host_support.tray_app(Mock()).asked_autostart, asked)
-                (Path(folder) / 'tray-first-run.local.json').unlink(missing_ok=True)
+        folder = temp_folder(self)
+        script = folder / 'Tessera.vbs'
+        script.write_text('a copy in another folder', encoding='utf-8')
+        cases = (({'asked': 'autostart', 'root': 'C:/tessera-old'}, False),  # copied over with the *.local.json files
+                 ({'asked': 'autostart', 'root': str(self.tray.ROOT)}, True),  # this folder was asked
+                 (None, False))  # never asked
+        for record, asked in cases:
+            with self.subTest(record=record), patch.object(self.tray, 'FIRST_RUN_PATH', self.first_run(folder, record)), \
+                    patch.object(self.tray, 'startup_script_path', return_value=script), \
+                    patch.object(self.tray, 'autostart_enabled', return_value=False):
+                self.assertEqual(host_support.tray_app(Mock()).asked_autostart, asked)
+            (folder / 'tray-first-run.local.json').unlink(missing_ok=True)
 
     def test_a_first_run_record_counts_when_nothing_starts_another_folder(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = self.first_run(folder, {'asked': 'autostart'})  # written by a version before the folder was recorded
-            with patch.object(self.tray, 'FIRST_RUN_PATH', path), \
-                    patch.object(self.tray, 'startup_script_path', return_value=Path(folder) / 'missing.vbs'), \
-                    patch.object(self.tray, 'autostart_enabled', return_value=False):
-                self.assertTrue(host_support.tray_app(Mock()).asked_autostart)
+        folder = temp_folder(self)
+        path = self.first_run(folder, {'asked': 'autostart'})  # written by a version before the folder was recorded
+        with patch.object(self.tray, 'FIRST_RUN_PATH', path), \
+                patch.object(self.tray, 'startup_script_path', return_value=folder / 'missing.vbs'), \
+                patch.object(self.tray, 'autostart_enabled', return_value=False):
+            self.assertTrue(host_support.tray_app(Mock()).asked_autostart)
 
 
 class EditorTests(unittest.TestCase):
@@ -326,7 +322,3 @@ await first; await waiting; await settle();
 return {second, sent, dirty};
 """)
         self.assertEqual(found, {'second': 'ok', 'sent': ['r1', 'r2'], 'dirty': False})
-
-
-if __name__ == '__main__':
-    unittest.main()

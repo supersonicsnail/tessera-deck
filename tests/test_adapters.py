@@ -4,13 +4,11 @@ import json
 from pathlib import Path
 import sys
 import threading
-import tempfile
 import types
 import unittest
 from unittest.mock import Mock
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import temp_folder
 import adapters
 import deckctl
 from action_runner import Busy
@@ -100,16 +98,15 @@ class HooksTests(unittest.TestCase):
 
 class BatchRouteTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
+        self.temp = temp_folder(self)
         self.daemon = Mock()
         self.daemon.state_lock, self.daemon.slow_lock = threading.RLock(), threading.Lock()  # real locks: the API takes them
         self.daemon.config = {'profiles': {}}
         self.daemon.jobs.qsize.return_value = 0
-        self.api = ControlServer(self.daemon, Path(self.temp.name) / 'api.json')
+        self.api = ControlServer(self.daemon, self.temp / 'api.json')
         self.api.start()
         self.addCleanup(self.api.stop)
-        self.info = deckctl.load_info(Path(self.temp.name) / 'api.json')
+        self.info = deckctl.load_info(self.temp / 'api.json')
 
     def post(self, data):
         return deckctl.call(self.info, 'POST', '/v1/vars', data)
@@ -139,7 +136,7 @@ class BatchRouteTests(unittest.TestCase):
         deckctl.call(self.info, 'POST', '/v1/vars', {'set': updates})
         sent = {job[1]: job[2] for job in self.daemon.submit.call_args.args}
         self.assertEqual((sent['claude'], sent['claude.message']), ('waiting', 'Needs approval'))
-        gone = Path(self.temp.name) / 'gone.json'
+        gone = self.temp / 'gone.json'
         self.assertEqual(deckctl.main(['adapter', 'claude'], gone), 0, 'a hook must exit 0 when the host is not running')
         self.assertEqual(deckctl.main(['adapter', 'generic', 'bad name', 'x'], gone), 1)
 
@@ -149,7 +146,3 @@ class BatchRouteTests(unittest.TestCase):
         reply.__enter__.return_value.read.return_value = b'<html>not the host</html>'
         with patch('urllib.request.urlopen', return_value=reply), self.assertRaises(deckctl.DeckctlError):
             deckctl.call(self.info, 'GET', '/v1/state')
-
-
-if __name__ == '__main__':
-    unittest.main()

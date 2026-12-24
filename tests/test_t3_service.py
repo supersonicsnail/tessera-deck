@@ -2,23 +2,18 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
-import sys
-import tempfile
 import time
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'host'))
-import t3_link  # noqa: E402
-import t3_service  # noqa: E402
+from repo import temp_folder
+import t3_link
+import t3_service
 
 
 class ServiceTest(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.folder = Path(folder.name)
+        self.folder = temp_folder(self)
         self.notices = []
         self.service = t3_service.T3Service(self.folder, log=lambda text: None,
                                             notify=lambda title, text: self.notices.append((title, text)))
@@ -164,7 +159,3 @@ class ServiceTest(unittest.TestCase):
             time.sleep(0.02)
         self.assertEqual(ticked[0], ('', '', 0.0, ''))  # reset on the T3 thread, before its next tick
         self.assertFalse(self.service.fresh_panel.is_set())
-
-
-if __name__ == '__main__':
-    unittest.main()

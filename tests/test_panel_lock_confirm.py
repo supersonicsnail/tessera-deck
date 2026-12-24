@@ -1,17 +1,13 @@
 """Panel features the host drives: hold-to-confirm keys ("cf":1), the panel lock and the panel's brightness slider."""
 import copy
 import json
-from pathlib import Path
 import shutil
-import sys
 import unittest
 from unittest.mock import Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
-import tesserad as deck  # noqa: E402
-import host_support  # noqa: E402
-from action_preview import preview  # noqa: E402
+import host_support
+import tesserad as deck
+from action_preview import preview
 
 
 class ConfirmKeyTests(unittest.TestCase):
@@ -106,7 +102,3 @@ class PanelBrightnessTests(unittest.TestCase):
                 self.path.write_bytes(raw)
                 self.daemon.handle_job(('panel-brightness', 40))
                 self.assertEqual(self.display()['brightness'], 40)
-
-
-if __name__ == '__main__':
-    unittest.main()

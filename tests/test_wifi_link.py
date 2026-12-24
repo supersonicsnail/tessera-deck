@@ -11,7 +11,6 @@ from pathlib import Path
 import socket
 import struct
 import sys
-import tempfile
 import threading
 import time
 import unittest
@@ -20,12 +19,11 @@ from unittest.mock import patch
 
 from cryptography.exceptions import InvalidTag
 
-HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
-sys.path.insert(0, str(HERE.parent / 'host'))
-import daemon_wifi  # noqa: E402
-import noise_link  # noqa: E402
-import panel_link  # noqa: E402
+from fakes import free_port
+from repo import ROOT, temp_folder
+import daemon_wifi
+import noise_link
+import panel_link
 
 PSK = bytes(range(32))
 PROLOGUE = b'tessera-link 1ABCDEFGH'
@@ -146,7 +144,7 @@ class FakePanel:
                                 'grids': [[7, 4]], 'bootId': 1}
                         sealed = send.encrypt(json.dumps(info).encode() + b'\n')
                         conn.sendall(struct.pack('>H', len(sealed)) + sealed)
-        except Exception:  # noqa: BLE001 - a wrong key or a closed connection ends the session
+        except Exception:
             pass
         finally:
             conn.close()
@@ -178,21 +176,21 @@ class PanelLinkTests(unittest.TestCase):
         self.assertIn('pair it again', str(caught.exception))
 
     def test_settings_keep_the_key_sealed_and_try_the_last_address_first(self):
-        with tempfile.TemporaryDirectory() as folder:
-            settings = panel_link.LinkSettings(Path(folder))
-            with patch.object(panel_link.secrets_store, 'protect', side_effect=lambda text: f'$(sealed:{text[::-1]})'), \
-                    patch.object(panel_link.secrets_store, 'unprotect', side_effect=lambda text: text[9:-1][::-1]):
-                device_id, key, sealed = settings.new_pairing()
-                self.assertFalse(settings.paired())  # stored only once the panel took it
-                settings.keep(device_id, sealed)
-                self.assertNotIn(key.hex(), (Path(folder) / panel_link.FILE_NAME).read_text())
-                self.assertEqual(settings.credentials(), (device_id, key))
-                settings.remember('192.168.1.40')
-                settings.set_manual('10.0.0.9')
-                with patch.object(panel_link, 'mdns_lookup', return_value='192.168.1.41'):
-                    self.assertEqual(settings.addresses(), ['192.168.1.40', '192.168.1.41', '10.0.0.9'])
-                settings.forget()
-                self.assertIsNone(settings.credentials())
+        folder = temp_folder(self)
+        settings = panel_link.LinkSettings(folder)
+        with patch.object(panel_link.secrets_store, 'protect', side_effect=lambda text: f'$(sealed:{text[::-1]})'), \
+                patch.object(panel_link.secrets_store, 'unprotect', side_effect=lambda text: text[9:-1][::-1]):
+            device_id, key, sealed = settings.new_pairing()
+            self.assertFalse(settings.paired())  # stored only once the panel took it
+            settings.keep(device_id, sealed)
+            self.assertNotIn(key.hex(), (folder / panel_link.FILE_NAME).read_text())
+            self.assertEqual(settings.credentials(), (device_id, key))
+            settings.remember('192.168.1.40')
+            settings.set_manual('10.0.0.9')
+            with patch.object(panel_link, 'mdns_lookup', return_value='192.168.1.41'):
+                self.assertEqual(settings.addresses(), ['192.168.1.40', '192.168.1.41', '10.0.0.9'])
+            settings.forget()
+            self.assertIsNone(settings.credentials())
 
     def test_an_mdns_answer_is_read(self):
         labels = b'\x07tessera\x05local\x00'
@@ -233,14 +231,11 @@ class PairingDaemon(daemon_wifi.WifiMixin):
 
 class WifiPairing(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.folder = folder.name
+        self.folder = temp_folder(self)
         sealing = (patch.object(panel_link.secrets_store, 'protect', side_effect=lambda text: f'$(sealed:{text[::-1]})'),
                    patch.object(panel_link.secrets_store, 'unprotect', side_effect=lambda text: text[9:-1][::-1]))
         for patcher in sealing:
-            patcher.start()
-            self.addCleanup(patcher.stop)
+            self.enterContext(patcher)
 
     def test_pairing_gives_the_panel_the_network_and_keeps_the_key_sealed(self):
         panel = PairingPanel()
@@ -294,12 +289,6 @@ class WifiPairing(unittest.TestCase):
         daemon.device_info = {}
         with self.assertRaisesRegex(OSError, 'update the firmware'):
             daemon.wifi_pair('Home', 'secret-pass')
-
-
-def free_port():
-    with socket.socket() as probe:
-        probe.bind(('127.0.0.1', 0))
-        return probe.getsockname()[1]
 
 
 @unittest.skipUnless(EXE, 'build/sim/virtual_panel is missing (run `.local/devenv/dev sim-build`)')
@@ -480,7 +469,7 @@ class VirtualPanelWifi(unittest.TestCase):
         self.assertEqual(json.loads(self.answer(panel, '{"cmd":"get_info"}', '{"type":"info"'))['bin'], 16384)
 
     def test_a_firmware_update_goes_as_binary_pieces_over_wifi(self):
-        image = HERE.parent / 'esp' / 'build' / 'idf6' / 'tessera.bin'
+        image = ROOT / 'esp' / 'build' / 'idf6' / 'tessera.bin'
         if not image.exists():
             self.skipTest('no firmware image: run `.local/devenv/dev fw`')
         panel = self.connect(*self.pair())
@@ -497,7 +486,7 @@ class VirtualPanelWifi(unittest.TestCase):
         """The editor of a computer that is paired, with its host stopped and no cable."""
         from unittest.mock import Mock
         from tessera_app import Editor
-        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        folder = temp_folder(self)
         (folder / 'profiles.json').write_text(json.dumps({'default_profile': 'Main', 'profiles': {'Main': {
             'match': [], 'pages': {'First': []}}}}))
         for patcher in (patch.object(panel_link.secrets_store, 'protect', lambda text: text),
@@ -515,11 +504,11 @@ class VirtualPanelWifi(unittest.TestCase):
     def test_the_editor_updates_the_panel_over_wifi_and_the_panel_keeps_the_new_firmware(self):
         import firmware_update
         from panel_serial import SUPPORTED_PROTOCOLS
-        build = HERE.parent / 'esp' / 'build' / 'idf6'
+        build = ROOT / 'esp' / 'build' / 'idf6'
         if not (build / 'tessera.bin').exists():
             self.skipTest('no firmware image: run `.local/devenv/dev fw`')
         editor, folder = self.editor_with_link(*self.pair())
-        version = (HERE.parent / 'VERSION').read_text().strip()
+        version = (ROOT / 'VERSION').read_text().strip()
         package = firmware_update.build_package(build, folder / 'dist', version, SUPPORTED_PROTOCOLS[-1])
         boots = len(self.panel.boots)
         self.usb.close()  # nobody on USB: only the network is left
@@ -684,7 +673,3 @@ class VirtualPanelWifi(unittest.TestCase):
         self.panel.tap_text('Go')
         event = json.loads(self.answer(panel, 'AD_PING', '{"type":"deck_event"'))
         self.assertEqual(event['button'], 1)
-
-
-if __name__ == '__main__':
-    unittest.main()

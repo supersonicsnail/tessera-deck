@@ -1,6 +1,5 @@
 """Checks on the sensor install scripts and the workflows that build, audit and publish releases."""
 import json
-from pathlib import Path
 import re
 import shutil
 import os
@@ -10,8 +9,7 @@ import unittest
 
 from platform_marks import windows_only
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import ROOT
 SCRIPTS = ('tools/lhm_release.ps1', 'tools/setup_sensors.ps1', 'tools/enable_sensors.ps1', 'tools/allow_wifi_link.ps1')
 
 # Runs the elevated part of enable_sensors.ps1 (its last try block) with the scheduled task, process and console
@@ -265,6 +263,3 @@ class WorkflowTests(unittest.TestCase):
             for op, version in re.findall(r'(==|>=|<)(\d[\w.]*)', spec):
                 ok = {'==': have == parts(version), '>=': have >= parts(version), '<': have < parts(version)}[op]
                 self.assertTrue(ok, f'{name}: the lock pins {lock[name]}, requirements.txt wants {op}{version}: run pip-compile')
-
-if __name__ == '__main__':
-    unittest.main()

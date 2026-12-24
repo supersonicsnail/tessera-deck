@@ -1,18 +1,15 @@
 """The editor's own window on Linux: when it opens, what it is told, and when the browser takes over."""
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from platform_marks import linux_only_module
 linux_only_module(__name__)
 import json
 import os
 import subprocess
+import sys
 import types
 import unittest
 import unittest.mock
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import ROOT
 from platform_linux import editor_window
 
 
@@ -93,7 +90,3 @@ class ActivateTests(unittest.TestCase):
 
     def test_a_gone_editor_is_not_found(self):
         self.assertFalse(editor_window.activate_window(2 ** 22 + 12345))
-
-
-if __name__ == '__main__':
-    unittest.main()
