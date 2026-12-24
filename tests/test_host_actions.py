@@ -244,7 +244,7 @@ class ScriptStepTests(unittest.TestCase):
         import threading
         ok = self.make('ok.cmd', '@echo off\r\ncd > "%~dp0cwd.txt"\r\n')
         run_script(ok, 10, threading.Event())
-        self.assertEqual((self.folder / 'cwd.txt').read_text().strip().lower(), self.folder.name.lower())
+        self.assertEqual((self.folder / 'cwd.txt').read_text().strip().lower(), str(self.folder).lower())
         for folder in ('a&b', 'caret^x', 'x&mkdir,INJECTED&'):  # cmd must not parse these characters
             (self.folder / folder).mkdir()
             run_script(self.make(f'{folder}\\t.cmd', '@echo off\r\ncd > "%~dp0cwd.txt"\r\n'), 10, threading.Event())

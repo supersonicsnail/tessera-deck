@@ -38,7 +38,7 @@ jobs:
             '^tests/(native|sim)/'
             '^tests/(cache_bench|hardware_smoke|virtual_panel|fake_t3_server)\.py$'
             '^tests/test_(virtual_panel|wifi_link|t3_bridge)\.py$'
-            '^tests/(__init__|repo|fakes)\.py$'  # what those tests share with the host tests
+            '^tests/(__init__|repo|fakes|host_support|test_t3_link)\.py$'  # what those tests share with the host tests
             # the host's half of the link to the panel
             '^host/(panel_serial|host_runtime|panel_link|noise_link|t3_service|t3_link)\.py$'
           )
