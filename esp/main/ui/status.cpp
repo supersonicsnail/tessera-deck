@@ -124,6 +124,7 @@ static void build_card(int i) {
 }
 void sync_stats() {
     deck_stat_t latest[DECK_STATS_MAX]{};
+    status.version = deck_model_stats_version();
     const int count = deck_model_stats(latest, DECK_STATS_MAX);
     if (count != status.count) {
         lv_obj_clean(status.area);
@@ -144,7 +145,6 @@ void sync_stats() {
         snprintf(summary, sizeof(summary), "%s", count ? "All good" : "");
     set_text(status.summary, summary);
     set_text_color(status.summary, warned ? Amber : Muted);
-    status.version = deck_model_stats_version();
 }
 void update_status() {
     if (status.version != deck_model_stats_version()) sync_stats();

@@ -133,6 +133,7 @@ static void change_strip(int i, const deck_fader_t &latest) {
 }
 void sync_faders() {
     deck_fader_t latest[DECK_FADERS_MAX]{};
+    const uint32_t version = deck_model_faders_version();
     const int count = deck_model_faders(latest, DECK_FADERS_MAX);
     bool held = false;
     if (same_strips(latest, count)) {
@@ -154,7 +155,7 @@ void sync_faders() {
         marks_on(mixer.area);
         draw_in_strips(mixer.area);
     }
-    mixer.version = held ? 0 : deck_model_faders_version(); /* until the finger is gone */
+    mixer.version = held ? 0 : version; /* until the finger is gone */
 }
 void update_mixer() {
     if (mixer.version != deck_model_faders_version()) sync_faders();

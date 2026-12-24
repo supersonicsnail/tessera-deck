@@ -692,6 +692,7 @@ static void refresh_chip() {
     set_bg(header.chip_dot, linked ? Accent : Amber);
 }
 static void update_context() {
+    context_version = deck_model_context_version();
     const auto context = deck_model_context();
     char name[64], was[sizeof(profile_text)];
     snprintf(was, sizeof(was), "%s", profile_text);
@@ -703,7 +704,6 @@ static void update_context() {
     lv_obj_set_x(header.title,
                  Pad + (context.can_go_back ? BackW + 15 : 0)); /* the title moves over for the Back button */
     refresh_chip();
-    context_version = deck_model_context_version();
     update_dots(context);
     if (arrived && strcmp(was, profile_text)) {
         /* After a two-finger swipe the new profile's name shows over the keys for a second. */

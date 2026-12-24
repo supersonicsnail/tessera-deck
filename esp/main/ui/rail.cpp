@@ -149,8 +149,8 @@ static void build_button(int i) {
 }
 void fill_rail() {
     deck_rail_item_t latest[DECK_RAIL_MAX]{};
-    int count = deck_model_rail(latest, DECK_RAIL_MAX);
     bar.version = deck_model_rail_version();
+    int count = deck_model_rail(latest, DECK_RAIL_MAX);
     if (!count)
         for (; count <= ViewStatus; ++count)
             latest[count].kind = static_cast<uint8_t>(count); /* an older host: its four screens */

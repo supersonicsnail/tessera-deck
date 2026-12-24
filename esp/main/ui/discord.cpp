@@ -122,12 +122,12 @@ static void sync_speaker(int i) {
     if (draw) draw_speaker(i, to.dragging);
 }
 void sync_discord() {
+    discord.version = deck_model_discord_version();
     deck_model_discord(&next);
     set_text(discord.title, next.title[0] ? next.title : "Waiting for the host");
     sync_actions();
     for (int i = 0; i < DECK_DISCORD_MAX; ++i) sync_speaker(i);
     voice = next;
-    discord.version = deck_model_discord_version();
 }
 void update_discord() {
     bool let_go = false;
