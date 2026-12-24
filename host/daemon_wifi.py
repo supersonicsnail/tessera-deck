@@ -135,11 +135,11 @@ class WifiMixin:
         name = (name or device_label())[:PANEL_NAME_MAX]
         settings = self.link_settings()
         with self.wifi_lock:
+            credentials, fresh = settings.credentials(strict=True), None
             answer = self.wifi_ask('AD_WIFI_SET ' + json.dumps({'ssid': ssid, 'password': password}), 'AD_WIFI_SET')
             if answer != 'AD_WIFI_SET OK':
                 raise ValueError({'AD_WIFI_SET INVALID': 'The network name or password is not valid (a password has '
                                   '8 to 64 characters)'}.get(answer, f'The panel could not store the network ({answer})'))
-            credentials, fresh = settings.credentials(), None
             if credentials is None:  # kept only once the panel has taken it: a refused key must not look paired
                 fresh = settings.new_pairing()
                 credentials = fresh[:2]

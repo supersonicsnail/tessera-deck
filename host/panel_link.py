@@ -77,15 +77,20 @@ class LinkSettings:
         data = self.read()
         return isinstance(data.get('id'), str) and len(data['id']) == 16 and bool(data.get('key'))
 
-    def credentials(self) -> tuple[bytes, bytes] | None:
+    def credentials(self, *, strict=False) -> tuple[bytes, bytes] | None:
         """(device id, key), or None when this laptop was never paired or the key cannot be unsealed."""
-        if not self.paired():
+        # Pairing must distinguish an absent file from a temporary read failure.
+        data = self._load() if strict else self.read()
+        if not isinstance(data.get('id'), str) or not isinstance(data.get('key'), str):
             return None
-        data = self.read()
         try:
             key = bytes.fromhex(secrets_store.unprotect(data['key']))
             device_id = bytes.fromhex(data['id'])
-        except (OSError, ValueError):
+        except OSError:
+            if strict:
+                raise
+            return None
+        except ValueError:
             return None
         return (device_id, key) if len(key) == 32 and len(device_id) == 8 else None
 

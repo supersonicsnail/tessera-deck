@@ -193,32 +193,32 @@ class PanelLinkTests(unittest.TestCase):
             self.assertIsNone(settings.credentials())
 
     def test_settings_that_cannot_be_read_now_are_never_stored_over(self):
-        with tempfile.TemporaryDirectory() as folder:
-            settings = panel_link.LinkSettings(Path(folder))
-            settings.keep(self.device_id, 'sealed')
-            with patch.object(Path, 'read_text', side_effect=PermissionError('in use')):  # another program has it open
-                self.assertEqual(settings.read(), {})
-                with self.assertRaises(PermissionError):
-                    settings.remember('192.168.1.40')
-            self.assertTrue(settings.paired(), 'the key is still there')
+        folder = temp_folder(self)
+        settings = panel_link.LinkSettings(folder)
+        settings.keep(self.device_id, 'sealed')
+        with patch.object(Path, 'read_text', side_effect=PermissionError('in use')):  # another program has it open
+            self.assertEqual(settings.read(), {})
+            with self.assertRaises(PermissionError):
+                settings.remember('192.168.1.40')
+        self.assertTrue(settings.paired(), 'the key is still there')
 
     def test_settings_changed_from_several_threads_are_all_kept(self):
-        with tempfile.TemporaryDirectory() as folder:
-            load = panel_link.LinkSettings._load
+        folder = temp_folder(self)
+        load = panel_link.LinkSettings._load
 
-            def slow(settings):
-                data = load(settings)
-                time.sleep(0.05)
-                return data
-            with patch.object(panel_link.LinkSettings, '_load', slow):
-                threads = [threading.Thread(target=change, args=(panel_link.LinkSettings(Path(folder)),)) for change in (
-                    lambda s: s.keep(self.device_id, 'sealed'), lambda s: s.remember('a'), lambda s: s.set_manual('b'))]
-                for thread in threads:
-                    thread.start()
-                for thread in threads:
-                    thread.join(5)
-            self.assertEqual(panel_link.LinkSettings(Path(folder)).read(),
-                             {'id': self.device_id.hex(), 'key': 'sealed', 'address': 'a', 'manual': 'b'})
+        def slow(settings):
+            data = load(settings)
+            time.sleep(0.05)
+            return data
+        with patch.object(panel_link.LinkSettings, '_load', slow):
+            threads = [threading.Thread(target=change, args=(panel_link.LinkSettings(folder),)) for change in (
+                lambda s: s.keep(self.device_id, 'sealed'), lambda s: s.remember('a'), lambda s: s.set_manual('b'))]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(5)
+        self.assertEqual(panel_link.LinkSettings(folder).read(),
+                         {'id': self.device_id.hex(), 'key': 'sealed', 'address': 'a', 'manual': 'b'})
 
     def test_an_address_that_cannot_be_kept_does_not_lose_the_open_panel(self):
         opened = SimpleNamespace(ser=SimpleNamespace(port='wifi:10.0.0.9'))
@@ -329,6 +329,14 @@ class WifiPairing(unittest.TestCase):
             answers[:] = ['AD_WIFI_SCAN OK', '{"type":"wifi_networks","state":"failed","networks":[]}']
             with self.assertRaisesRegex(OSError, 'Try again'):
                 daemon.wifi_scan()
+
+    def test_pairing_stops_before_contacting_the_panel_if_the_key_file_is_unreadable(self):
+        panel = PairingPanel()
+        daemon = PairingDaemon(self.folder, panel)
+        with patch.object(panel_link.LinkSettings, '_load', side_effect=PermissionError('busy')):
+            with self.assertRaises(PermissionError):
+                daemon.wifi_pair('Home', 'secret-pass', 'Laptop')
+        self.assertEqual(panel.sent, [])
 
     def test_a_refused_key_is_not_kept(self):
         daemon = PairingDaemon(self.folder, PairingPanel('AD_LINK_PAIR FULL'))
