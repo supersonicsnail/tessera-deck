@@ -88,6 +88,9 @@ static link_watchdog_t s_watchdog;
 static bool s_started;         /* esp_wifi_start called and not stopped */
 static bool s_was_connected;   /* had an address since the last connect attempt began */
 static bool s_busy;            /* a device is connected: no power save */
+static bool s_looking;         /* a scan for the stored network's access points runs; the best one is joined after it */
+static wifi_ap_record_t s_best; /* what the last look chose; primary 0 when it found nothing */
+static bool s_scan_waits;      /* AD_WIFI_SCAN came meanwhile and goes first when that is done */
 static bool s_announced;       /* mDNS and the link server are running */
 static int64_t s_own_disconnect_us; /* when this task last called esp_wifi_disconnect or esp_wifi_stop */
 static int s_auth_fails, s_no_ap_fails, s_backoff_step;
@@ -328,7 +331,7 @@ static void hosted_down(void)
 {
     s_going_down = true;
     if (s_hosted_up) esp_hosted_deinit();
-    s_hosted_up = s_stack_up = s_started = s_was_connected = s_scan_started = false;
+    s_hosted_up = s_stack_up = s_started = s_was_connected = s_scan_started = s_looking = s_scan_waits = false;
     vTaskDelay(pdMS_TO_TICKS(100)); /* its disconnect and stop events */
     s_going_down = false;
 }
@@ -388,7 +391,110 @@ static bool bring_up(void)
     return true;
 }
 
-/* Loads the stored credentials into the C5 (RAM only), then starts or reconnects. */
+/* Loads the stored credentials into the C5 (RAM only), for one access point when `ap` is given. */
+static esp_err_t load_config(const wifi_ap_record_t *ap)
+{
+    link_wifi_t credentials;
+    if (!link_store_wifi(&credentials)) return ESP_ERR_NOT_FOUND;
+    wifi_config_t config;
+    memset(&config, 0, sizeof(config));
+    memcpy(config.sta.ssid, credentials.ssid, strlen(credentials.ssid));
+    memcpy(config.sta.password, credentials.password, strlen(credentials.password));
+    config.sta.threshold.authmode = credentials.password[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    config.sta.pmf_cfg.capable = true;
+    wipe(&credentials, sizeof(credentials));
+    if (ap) {
+        config.sta.bssid_set = true;
+        memcpy(config.sta.bssid, ap->bssid, sizeof(config.sta.bssid));
+        config.sta.channel = ap->primary;
+        config.sta.scan_method = WIFI_FAST_SCAN;
+    } else { /* nothing found (a hidden name, a failed scan): the chip looks for itself */
+        config.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+        config.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+        config.sta.threshold.rssi_5g_adjustment = PREFER_5GHZ_DB;
+    }
+    const esp_err_t result = esp_wifi_set_config(WIFI_IF_STA, &config);
+    wipe(&config, sizeof(config));
+    return result;
+}
+
+static void recover(const char *why);
+
+static void join(const wifi_ap_record_t *ap)
+{
+    load_config(ap);
+    if (esp_wifi_connect() == ESP_FAIL) recover("the chip does not answer"); /* an RPC without a reply */
+}
+
+/* Joining starts with a look at every channel, and look_done picks the access point. Left to itself the C5's firmware
+ * (2.12.9) took the 2.4 GHz one about every other time, also when 5 GHz was 6 dB stronger (measured 23 Dec 2026). */
+static void look_and_join(void)
+{
+    link_wifi_t credentials;
+    if (!link_store_wifi(&credentials)) {
+        set_state(WIFI_SVC_FAILED, WIFI_REASON_STORAGE);
+        return;
+    }
+    wipe(credentials.password, sizeof(credentials.password));
+    const wifi_scan_config_t config = {
+        .ssid = (uint8_t *)credentials.ssid,
+        .scan_type = WIFI_SCAN_TYPE_ACTIVE,
+        /* Most 5 GHz channels are only listened on. 120 ms, little more than one beacon (102 ms), missed the access
+         * point in 3 looks of 5; this hears at least two. */
+        .scan_time = {.active = {.min = 40, .max = 80}, .passive = 250},
+    };
+    s_looking = esp_wifi_scan_start(&config, false) == ESP_OK;
+    if (s_looking) timer_once(s_scan_timer, SCAN_TIMEOUT_US);
+    else join(NULL);
+}
+
+/* Whether an access point's protection fits the stored network. Another one with the same name must not be chosen:
+ * joining it would fail, however strong it is. */
+static bool fits(wifi_auth_mode_t mode, bool password)
+{
+    if (!password) return mode == WIFI_AUTH_OPEN;
+    return mode == WIFI_AUTH_WPA2_PSK || mode == WIFI_AUTH_WPA_WPA2_PSK || mode == WIFI_AUTH_WPA3_PSK ||
+           mode == WIFI_AUTH_WPA2_WPA3_PSK;
+}
+
+static void scan_begin(void);
+
+static void look_done(void)
+{
+    s_looking = false;
+    timer_stop(s_scan_timer);
+    uint16_t total = 0;
+    if (esp_wifi_scan_get_ap_num(&total) != ESP_OK) total = 0;
+    if (total > 32) total = 32;
+    wifi_ap_record_t *records = total ? heap_caps_calloc(total, sizeof(*records), MALLOC_CAP_SPIRAM) : NULL;
+    if (!records || esp_wifi_scan_get_ap_records(&total, records) != ESP_OK) {
+        esp_wifi_clear_ap_list();
+        total = 0;
+    }
+    memset(&s_best, 0, sizeof(s_best));
+    int best_score = 0;
+    link_wifi_t credentials;
+    const bool password = link_store_wifi(&credentials) && credentials.password[0];
+    wipe(&credentials, sizeof(credentials));
+    for (int i = 0; i < total; ++i) {
+        if (!fits(records[i].authmode, password)) continue;
+        const int score = records[i].rssi + (records[i].primary > 14 ? PREFER_5GHZ_DB : 0);
+        ESP_LOGI(TAG, "Found it on channel %u, %d dBm", records[i].primary, records[i].rssi);
+        if (!s_best.primary || score > best_score) {
+            s_best = records[i];
+            best_score = score;
+        }
+    }
+    if (s_scan_waits) {
+        s_scan_waits = false;
+        scan_begin(); /* scan_end tries to join again */
+    } else {
+        join(s_best.primary ? &s_best : NULL);
+    }
+    heap_caps_free(records);
+}
+
+/* Starts or reconnects with the stored credentials. */
 static void apply_and_connect(void)
 {
     link_wifi_t credentials;
@@ -397,33 +503,21 @@ static void apply_and_connect(void)
         return;
     }
     set_ssid(credentials.ssid);
+    wipe(&credentials, sizeof(credentials));
     if (!bring_up()) {
         timer_once(s_recover_timer, RECOVER_RETRY_US);
-        wipe(&credentials, sizeof(credentials));
         return;
     }
-    wifi_config_t config;
-    memset(&config, 0, sizeof(config));
-    memcpy(config.sta.ssid, credentials.ssid, strlen(credentials.ssid));
-    memcpy(config.sta.password, credentials.password, strlen(credentials.password));
-    config.sta.threshold.authmode = credentials.password[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
-    config.sta.pmf_cfg.capable = true;
-    /* Look at every channel of both bands and take the best, with 5 GHz ahead (docs/WIFI.md, band). */
-    config.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
-    config.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
-    config.sta.threshold.rssi_5g_adjustment = PREFER_5GHZ_DB;
-    wipe(&credentials, sizeof(credentials));
     if (s_started) own_disconnect(false);
     esp_err_t result = esp_wifi_set_storage(WIFI_STORAGE_RAM);
     if (result == ESP_OK) result = esp_wifi_set_mode(WIFI_MODE_STA);
-    if (result == ESP_OK) result = esp_wifi_set_config(WIFI_IF_STA, &config);
-    wipe(&config, sizeof(config));
+    if (result == ESP_OK) result = load_config(NULL);
     if (result == ESP_OK) esp_wifi_set_ps(s_busy ? WIFI_PS_NONE : WIFI_PS_MAX_MODEM);
     if (result == ESP_OK && !s_started) {
-        result = esp_wifi_start(); /* connects on WIFI_EVENT_STA_START */
+        result = esp_wifi_start(); /* joins on WIFI_EVENT_STA_START */
         s_started = result == ESP_OK;
     } else if (result == ESP_OK) {
-        result = esp_wifi_connect();
+        look_and_join();
     }
     if (result != ESP_OK) {
         ESP_LOGW(TAG, "Wi-Fi start failed: %s", esp_err_to_name(result));
@@ -740,6 +834,14 @@ static void handle(const wifi_msg_t *msg)
 {
     if (msg->type == EV_CLEAR) {
         stop_timers();
+        if (s_looking) {
+            s_looking = false;
+            esp_wifi_scan_stop();
+        }
+        if (s_scan_waits) {
+            s_scan_waits = false;
+            set_scan(WIFI_SCAN_FAILED);
+        }
         if (s_started && !s_wanted) {
             own_disconnect(true); /* the stack stays initialized: a deinit/init cycle over hosted is not trusted */
             s_started = false;
@@ -756,17 +858,28 @@ static void handle(const wifi_msg_t *msg)
         stop_timers();
         s_auth_fails = s_no_ap_fails = s_backoff_step = 0;
         s_was_connected = false;
+        s_best.primary = 0;
         if (s_wanted && s_scan == WIFI_SCAN_RUNNING) { /* the new network does not wait for the look around */
             timer_stop(s_scan_timer);
             if (s_stack_up) esp_wifi_scan_stop();
             set_scan(WIFI_SCAN_FAILED);
         }
-        s_scan_started = false;
+        s_scan_started = s_scan_waits = false;
+        if (s_looking) { /* for the network before */
+            s_looking = false;
+            esp_wifi_scan_stop();
+        }
         if (s_wanted) apply_and_connect();
         return;
     }
     if (msg->type == EV_SCAN) {
-        scan_begin();
+        if (s_looking) s_scan_waits = true;
+        else scan_begin();
+        return;
+    }
+    if (s_looking && s_stack_up && (msg->type == EV_SCAN_DONE || msg->type == EV_SCAN_TIMEOUT)) {
+        if (msg->type == EV_SCAN_TIMEOUT) esp_wifi_scan_stop();
+        look_done(); /* with nothing found the chip gets a try on its own */
         return;
     }
     if (msg->type == EV_SCAN_DONE || msg->type == EV_SCAN_TIMEOUT) {
@@ -791,9 +904,13 @@ static void handle(const wifi_msg_t *msg)
     case EV_STA_START:
     case EV_RETRY:
         if (wifi_service_connected()) break;
-        if (s_scan == WIFI_SCAN_RUNNING) break; /* scan_end tries again */
+        if (s_scan == WIFI_SCAN_RUNNING || s_looking) break; /* scan_end tries again; look_done joins */
         s_was_connected = false;
-        if (esp_wifi_connect() == ESP_FAIL) recover("the chip does not answer"); /* an RPC without a reply */
+        /* A router that still holds the session from before a restart refuses once: ask the same one again. */
+        if (s_auth_fails == 1 && s_best.primary) join(&s_best);
+        /* Refused again: the chip chooses, so one bad access point with this name cannot keep the panel away. */
+        else if (s_auth_fails > 1) join(NULL);
+        else look_and_join();
         break;
     case EV_STA_CONNECTED:
         timer_once(s_dhcp_timer, DHCP_TIMEOUT_US);
