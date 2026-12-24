@@ -3,22 +3,20 @@ typed key numbers, and the editors' page stamps."""
 import json
 from pathlib import Path
 import shutil
-import sys
 import tempfile
 import threading
 import unittest
 from unittest.mock import Mock
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
-import host_support  # noqa: E402
-import config_check  # noqa: E402
-import config_store  # noqa: E402
-import control_api  # noqa: E402
-import deckctl  # noqa: E402
-import key_grid  # noqa: E402
-import panel_serial  # noqa: E402
-from key_grid import Grid  # noqa: E402
+import host_support
+from host_support import idle_editor
+import config_check
+import config_store
+import control_api
+import deckctl
+import key_grid
+import panel_serial
+from key_grid import Grid
 
 G74, G84 = Grid(7, 4), Grid(8, 4)
 INFO_74 = {'protocol': 5, 'cols': 7, 'rows': 4, 'grids': [[6, 3], [7, 4], [8, 4]]}
@@ -347,9 +345,8 @@ class GridChoiceTests(DaemonCase):
         self.assertEqual(json.loads(self.profiles.with_name('deck-grid.local.json').read_text()), {'grid': [8, 4]})
 
     def test_the_editor_reads_the_last_grid(self):
-        import tessera_app
         key_grid.save_last_grid(self.profiles.with_name(key_grid.LAST_GRID_FILE), G74)
-        editor = tessera_app.Editor(self.profiles, dashboard=lambda: {'running': False, 'device': {}})
+        editor = idle_editor(self.profiles)
         self.assertEqual(editor.read_for_editor()['grid'], [7, 4])
         with self.assertRaises(ValueError):  # no panel that offers it
             editor.command('grid', {'grid': '8x4'})
@@ -386,7 +383,3 @@ class StoredPageTests(unittest.TestCase):
             config_check.validate_config(profile([key(1, 'a', actions=[{'type': 'press', 'id': 19}])]))
         with self.assertRaises(ValueError):
             config_check.validate_config(profile([], grids={'gone': [7, 4]}))
-
-
-if __name__ == '__main__':
-    unittest.main()

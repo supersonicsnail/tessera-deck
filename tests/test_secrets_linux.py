@@ -1,18 +1,13 @@
 """Plugin secrets in the system keyring (Linux). A fake keyring stands in: the tests never touch the real one."""
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from platform_marks import linux_only_module
 linux_only_module(__name__)
 import json
-from pathlib import Path
 import sys
 import types
 import unittest
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+import repo  # noqa: F401
 import secrets_store
 from platform_linux import secrets as keyring_secrets
 
@@ -35,9 +30,7 @@ class FakeKeyring(types.SimpleNamespace):
 class KeyringSecretsTests(unittest.TestCase):
     def setUp(self):
         self.keyring = FakeKeyring()
-        patcher = patch.object(keyring_secrets, '_keyring', return_value=self.keyring)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.enterContext(patch.object(keyring_secrets, '_keyring', return_value=self.keyring))
 
     @staticmethod
     def config(**settings):
@@ -80,7 +73,3 @@ class KeyringSecretsTests(unittest.TestCase):
         self.keyring.set_password = lambda *args: (_ for _ in ()).throw(RuntimeError('locked'))
         with self.assertRaisesRegex(OSError, 'refused the secret: locked'):
             keyring_secrets.store('x')
-
-
-if __name__ == '__main__':
-    unittest.main()
