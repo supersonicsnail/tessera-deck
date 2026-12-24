@@ -327,6 +327,115 @@ return {second, sent, dirty};
 """)
         self.assertEqual(found, {'second': 'ok', 'sent': ['r1', 'r2'], 'dirty': False})
 
+    def test_an_edit_while_the_merged_save_is_sent_never_starts_a_save_beside_another(self):
+        found = self.run_editor(r"""
+const fresh = () => ({default_profile: 'Main', profiles: {Main: {match: [], pages: {First: [{id: 1, label: 'Copy', icon: 'ok', actions: []}]}}}});
+config = fresh(); savedBase = clone(config); revision = 'r1'; profile = 'Main'; page = 'First'; selected = 1; conflicted = false;
+const rename = label => mutate(() => { config.profiles.Main.pages.First[0].label = label; });
+const answers = [], sent = [];
+let running = 0, most = 0;
+api = async (path, data) => {
+  if (!data) return {config: {...fresh(), display: {brightness: 40}}, revision: 'r2'};
+  sent.push([data.revision, data.config.profiles.Main.pages.First[0].label]);
+  most = Math.max(most, ++running);
+  const number = sent.length;
+  if (number > 1) await new Promise(done => answers.push(done));
+  running--;
+  if (number === 1) throw Object.assign(new Error('Changed elsewhere'), {status: 409});
+  return {revision: 'r' + (number + 1)};
+};
+rename('One');
+const first = save();
+await settle();  // refused, merged and sent again; that answer is still on its way
+rename('Two');
+const second = save();
+answers.shift()(); await settle();  // the merged save is done, the second one is being sent
+rename('Three');
+const third = save();
+await settle();
+while (answers.length) { answers.shift()(); await settle(); }
+await Promise.all([first, second, third]);
+return {sent, most, dirty, inFlight: saveInFlight};
+""")
+        self.assertEqual(found, {'sent': [['r1', 'One'], ['r2', 'One'], ['r3', 'Two'], ['r4', 'Three']],
+                                 'most': 1, 'dirty': False, 'inFlight': None})
+
+    def test_a_save_waiting_on_a_conflict_that_cannot_be_merged_fails_too(self):
+        found = self.run_editor(r"""
+const fresh = label => ({default_profile: 'Main', profiles: {Main: {match: [], pages: {First: [{id: 1, label, icon: 'ok', actions: []}]}}}});
+config = fresh('Mine'); savedBase = fresh('Copy'); revision = 'r1'; profile = 'Main'; page = 'First'; selected = 1; dirty = true; conflicted = false;
+let read = null;
+api = async (path, data) => {
+  if (data) throw Object.assign(new Error('Changed elsewhere'), {status: 409});
+  await new Promise(done => { read = done; });
+  return {config: fresh('Theirs'), revision: 'r2'};
+};
+const outcome = call => call.then(() => 'saved', error => error.status);
+const first = outcome(save());
+await settle();
+const second = outcome(save());
+await settle();
+read();
+return {first: await first, second: await second, dirty, label: config.profiles.Main.pages.First[0].label, inFlight: saveInFlight};
+""")
+        self.assertEqual(found, {'first': 409, 'second': 409, 'dirty': True, 'label': 'Mine', 'inFlight': None})
+
+    DISCORD = r"""
+config = {default_profile: 'Main', profiles: {Main: {match: [], pages: {First: []}}}, panel: {screens: ['keys', 'discord']}};
+profile = 'Main'; page = 'First';
+dashboard = {discord: {client_id: '1', channels: 'Lobby 201'}};
+const calls = [];
+let answer = null;
+api = (path, data) => new Promise((done, fail) => { calls.push(clone(data)); answer = {done, fail}; });
+showError = () => {};
+setEditorView('discord');
+"""
+
+    def test_discord_waits_for_saved_settings_before_starting_a_draft(self):
+        found = self.run_editor(self.DISCORD.replace("setEditorView('discord');", "") + r"""
+const status = dashboard;
+dashboard = {};
+setEditorView('discord');
+const waiting = !discordDraft;
+dashboard = status;
+renderScreen();
+return {waiting, draft: discordDraft};
+""")
+        self.assertEqual(found, {'waiting': True, 'draft': {'client_id': '1', 'secret': '', 'channels': 'Lobby 201'}})
+
+    def test_what_is_typed_while_discord_saves_is_kept(self):
+        found = self.run_editor(self.DISCORD + r"""
+discordDraft.client_id = '12'; discordDraft.secret = 'abc';
+const saving = saveDiscord();
+saveDiscord({disconnect: true});  // a second click while the first runs does nothing
+discordDraft.channels = 'Raid 202';
+setEditorView('keys'); setEditorView('discord');  // leaving and coming back does not start over either
+answer.done({client_id: '12', channels: 'Lobby 201'});
+await saving;
+return {calls, draft: discordDraft, saved: dashboard.discord, discordSaving};
+""")
+        self.assertEqual(found, {'calls': [{'client_id': '12', 'secret': 'abc', 'channels': 'Lobby 201'}],
+                                 'draft': {'client_id': '12', 'secret': '', 'channels': 'Raid 202'},
+                                 'saved': {'client_id': '12', 'channels': 'Lobby 201'}, 'discordSaving': False})
+
+    def test_a_discord_save_that_fails_keeps_the_draft_and_a_disconnect_clears_it(self):
+        found = self.run_editor(self.DISCORD + r"""
+discordDraft.secret = 'abc';
+let saving = saveDiscord();
+setEditorView('keys');
+answer.fail(new Error('The PC did not answer'));
+await saving;
+setEditorView('discord');
+const failed = clone(discordDraft);
+saving = saveDiscord({disconnect: true});
+answer.done({});
+await saving;
+return {failed, cleared: discordDraft, saved: dashboard.discord, discordSaving};
+""")
+        self.assertEqual(found, {'failed': {'client_id': '1', 'secret': 'abc', 'channels': 'Lobby 201'},
+                                 'cleared': {'client_id': '', 'secret': '', 'channels': ''},
+                                 'saved': {'client_id': '', 'channels': ''}, 'discordSaving': False})
+
 
 if __name__ == '__main__':
     unittest.main()

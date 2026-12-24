@@ -97,6 +97,30 @@ return {work: editing._grids.work, ids: editing.pages.main.map(b => b.id), press
         self.assertEqual(found['pinned'], 6)
         self.assertEqual(found['back'], item)  # nothing moved: the file stays as it was (and 6 x 3, version 2)
 
+    def test_the_steps_inside_a_timer_follow_their_keys_to_the_other_grid(self):
+        def timer(*steps):
+            return {'type': 'timer', 'name': 'tea', 'seconds': 60, 'actions': list(steps)}
+        press, state = {'type': 'press', 'id': 18}, {'type': 'state', 'button': 7, 'state': 'next'}
+        item = {'match': [], 'pages': {'main': [
+            key(1, 'a', actions=[timer(press, state)], hold_actions=[timer(timer(press))],
+                states=[{'label': 'x', 'actions': [timer(press)]}, {'label': 'y', 'actions': []}])]}}
+        found = self.run_profile(item, [7, 4], r'''
+const editing = editProfile(structuredClone(item), viewGrid), [b] = editing.pages.main;
+const result = {press: b.actions[0].actions[0].id, state: b.actions[0].actions[1].button, nested: b.hold_actions[0].actions[0].actions[0].id,
+  inState: b.states[0].actions[0].actions[0].id, back: storedProfile(editing, viewGrid)};
+b.actions[0].actions[0].id = 28;  // a key only the larger grid has: the page is saved in that grid
+result.grids = storedProfile(editing, viewGrid).grids;
+return result;''')
+        self.assertEqual((found['press'], found['state'], found['nested'], found['inState']), (20, 8, 20, 20))
+        self.assertEqual(found['back'], item)
+        self.assertEqual(found['grids'], {'main': [7, 4]})
+
+    def test_old_timer_saved_with_panel_numbering_returns_to_the_same_cell(self):
+        timer = {'type': 'timer', 'name': 'tea', 'seconds': 5, 'actions': [{'type': 'press', 'id': 20}]}
+        item = {'match': [], 'pages': {'main': [key(1, 'start', actions=[timer])]}}
+        saved = self.run_profile(item, [7, 4], 'return storedProfile(editProfile(item, viewGrid), viewGrid);')
+        self.assertEqual(saved['pages']['main'][0]['actions'][0]['actions'][0]['id'], 18)
+
     def test_a_key_in_the_new_column_restamps_the_page_and_only_that_page(self):
         item = {'match': [], 'pages': {'main': [key(1, 'a')], 'other': [key(2, 'b')]}}
         found = self.run_profile(item, [7, 4], r'''
