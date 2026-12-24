@@ -1007,7 +1007,8 @@ class TrayBackendTests(unittest.TestCase):
         script = '''
 import os, sys
 sys.path[:0] = sys.argv[1:3]
-from platform_linux import tray
+from platform_support import load
+tray = load('tray')  # this system's own, so the test also runs on Windows
 os.environ.pop('PYSTRAY_BACKEND', None)
 def choose():
     print('chosen')
