@@ -13,7 +13,6 @@
  * numbers include its constant PSRAM reads, as real frames do.
  */
 #include <inttypes.h>
-#include <stdio.h>
 #include <string.h>
 #include "bsp/esp-bsp.h"
 #include "driver/ppa.h"
@@ -24,6 +23,8 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "esp_private/async_memcpy_dma2d.h"
+#include "json_append.h"
 #include "sdkconfig.h"
 
 #define PANEL_W  800
@@ -34,6 +35,7 @@
 #define TILE_BYTES (TILE_PX * 2)
 #define FRAME_BYTES (PANEL_W * PANEL_H * 2)
 #define RUNS 3
+#define COPY_TIMEOUT_MS 500
 
 typedef struct {
     ppa_client_handle_t ppa;
@@ -42,6 +44,12 @@ typedef struct {
     uint16_t *tile_int, *tile_int_out, *tile_psram, *frame_psram, *frame_psram_src;
     uint16_t *band_wide;  /* a 64 x 1280 band in internal RAM, for the 64-line cases (allocated last) */
 } bench_t;
+
+/* Not blank: a pattern, so no part of the memory system can shortcut zeros. */
+static inline uint16_t pattern(int i)
+{
+    return (uint16_t)(i * 2654435761u >> 16);
+}
 
 /* -------------------------------------------------------------------------------------------------------- PPA */
 
@@ -164,23 +172,22 @@ static int64_t cpu_bands(const uint16_t *band, uint16_t *frame, int width)
 
 /* ------------------------------------------------------------------------------------------------------ report */
 
-static int64_t best_of(int64_t (*run)(bench_t *, int), bench_t *b, int which)
-{
-    int64_t best = -1;
-    for (int r = 0; r < RUNS; ++r) {
-        const int64_t us = run(b, which);
-        if (us < 0) {
-            return -1;
-        }
-        if (best < 0 || us < best) {
-            best = us;
-        }
-    }
-    return best;
-}
-
 enum { PPA_SRAM, PPA_PSRAM, PPA_FLAT, PPA_SRAM_TO_SRAM, DMA_SRAM_TO_PSRAM, CPU_SRAM_TO_PSRAM, CPU_PSRAM_TO_PSRAM,
        PPA_BANDS, CPU_BANDS, PPA_WIDE_BANDS, CPU_WIDE_BANDS };
+
+static const char *const s_names[] = {
+    [PPA_SRAM] = "ppaTurnFromInternal",
+    [PPA_PSRAM] = "ppaTurnFromPsram",
+    [PPA_FLAT] = "ppaCopyNoTurn",
+    [PPA_SRAM_TO_SRAM] = "ppaTurnInternalToInternal",
+    [DMA_SRAM_TO_PSRAM] = "dmaInternalToPsram",
+    [CPU_SRAM_TO_PSRAM] = "cpuInternalToPsram",
+    [CPU_PSRAM_TO_PSRAM] = "cpuPsramToPsram",
+    [PPA_BANDS] = "ppaBandsFromInternal",
+    [CPU_BANDS] = "cpuBandsFromInternal",
+    [PPA_WIDE_BANDS] = "ppaWideBandsFromInternal",
+    [CPU_WIDE_BANDS] = "cpuWideBandsFromInternal",
+};
 
 static int64_t run_one(bench_t *b, int which)
 {
@@ -200,14 +207,20 @@ static int64_t run_one(bench_t *b, int which)
     }
 }
 
-static int add(char *json, size_t size, int used, const char *name, int64_t us)
+/* Runs the tests first..last and adds the best run of each: microseconds for a whole frame, and the frames a second
+ * that alone would allow (-1: not run). */
+static size_t add_best(char *json, size_t size, size_t used, bench_t *b, int first, int last)
 {
-    if (used < 0 || (size_t)used >= size) {
-        return used;
+    for (int which = first; which <= last; ++which) {
+        int64_t best = INT64_MAX;
+        for (int run = 0; run < RUNS && best >= 0; ++run) {
+            const int64_t us = run_one(b, which);
+            best = LV_MIN(best, us);
+        }
+        used = json_append(json, size, used, ",\"%s\":{\"us\":%" PRId64 ",\"fps\":%.1f}", s_names[which],
+                           best < 0 ? -1 : best, best > 0 ? 1e6 / (double)best : -1.0);
     }
-    /* Microseconds for a whole frame, and the frames a second that alone would allow (-1: not run). */
-    const double fps = us > 0 ? 1e6 / (double)us : -1.0;
-    return used + snprintf(json + used, size - (size_t)used, ",\"%s\":{\"us\":%" PRId64 ",\"fps\":%.1f}", name, us, fps);
+    return used;
 }
 
 esp_err_t bsp_display_bench_memory(char *json, size_t size)
@@ -224,12 +237,10 @@ esp_err_t bsp_display_bench_memory(char *json, size_t size)
         err = ESP_ERR_NO_MEM;
         goto done;
     }
-    /* Not blank: a pattern, so no part of the memory system can shortcut zeros. */
     for (int i = 0; i < TILE_PX; ++i) {
-        const uint16_t v = (uint16_t)(i * 2654435761u >> 16);
-        b.tile_psram[i] = v;
+        b.tile_psram[i] = pattern(i);
         if (b.tile_int) {
-            b.tile_int[i] = v;
+            b.tile_int[i] = pattern(i);
         }
     }
     memset(b.frame_psram_src, 0x5A, FRAME_BYTES);
@@ -254,21 +265,15 @@ esp_err_t bsp_display_bench_memory(char *json, size_t size)
 
     esp_chip_info_t chip;
     esp_chip_info(&chip);
-    int used = snprintf(json, size,
-                        "{\"chipRev\":%u,\"cpuMhz\":%d,\"psramMhz\":%d,\"stripeLines\":%" PRIu32 ",\"drawInternal\":%s,"
-                        "\"internalFree\":%u,\"internalLargest\":%u,\"benchInternal\":%s",
-                        (unsigned)chip.revision, CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ, CONFIG_SPIRAM_SPEED,
-                        bsp_display_stripe_lines(), bsp_display_draws_in_internal_ram() ? "true" : "false",
-                        (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-                        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
-                        b.tile_int && b.tile_int_out ? "true" : "false");
-    static const char *const names[] = {"ppaTurnFromInternal", "ppaTurnFromPsram", "ppaCopyNoTurn",
-                                        "ppaTurnInternalToInternal", "dmaInternalToPsram", "cpuInternalToPsram",
-                                        "cpuPsramToPsram", "ppaBandsFromInternal", "cpuBandsFromInternal",
-                                        "ppaWideBandsFromInternal", "cpuWideBandsFromInternal"};
-    for (int which = PPA_SRAM; which <= CPU_BANDS; ++which) {
-        used = add(json, size, used, names[which], best_of(run_one, &b, which));
-    }
+    size_t used = json_append(json, size, 0,
+                              "{\"chipRev\":%u,\"cpuMhz\":%d,\"psramMhz\":%d,\"stripeLines\":%" PRIu32 ",\"drawInternal\":%s,"
+                              "\"internalFree\":%u,\"internalLargest\":%u,\"benchInternal\":%s",
+                              (unsigned)chip.revision, CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ, CONFIG_SPIRAM_SPEED,
+                              bsp_display_stripe_lines(), bsp_display_draws_in_internal_ram() ? "true" : "false",
+                              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                              b.tile_int && b.tile_int_out ? "true" : "false");
+    used = add_best(json, size, used, &b, PPA_SRAM, CPU_BANDS);
     /* The 64-line cases need a 160 KB band in internal RAM: made from the room the 32-line tiles leave. */
     heap_caps_free(b.tile_int_out);
     heap_caps_free(b.tile_int);
@@ -276,15 +281,11 @@ esp_err_t bsp_display_bench_memory(char *json, size_t size)
     b.band_wide = heap_caps_aligned_calloc(128, 1, (size_t)TILE_BYTES * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
     if (b.band_wide) {
         for (int i = 0; i < 2 * TILE_PX; ++i) {
-            b.band_wide[i] = (uint16_t)(i * 2654435761u >> 16);
+            b.band_wide[i] = pattern(i);
         }
     }
-    for (int which = PPA_WIDE_BANDS; which <= CPU_WIDE_BANDS; ++which) {
-        used = add(json, size, used, names[which], best_of(run_one, &b, which));
-    }
-    if (used >= 0 && (size_t)used < size) {
-        snprintf(json + used, size - (size_t)used, "}");
-    }
+    used = add_best(json, size, used, &b, PPA_WIDE_BANDS, CPU_WIDE_BANDS);
+    json_append(json, size, used, "}");
 
 done:
     if (b.dma) {
@@ -310,10 +311,6 @@ done:
 
 /* --------------------------------------------------------------------------------------- PSRAM to PSRAM copies */
 
-#include "esp_private/async_memcpy_dma2d.h"
-
-#define BENCH_MIN(a, b) ((a) < (b) ? (a) : (b))
-
 static bool dma2d_isr(async_memcpy_dma2d_handle_t handle, async_memcpy_dma2d_event_data_t *event, void *arg)
 {
     (void)handle;
@@ -321,6 +318,24 @@ static bool dma2d_isr(async_memcpy_dma2d_handle_t handle, async_memcpy_dma2d_eve
     BaseType_t woken = pdFALSE;
     xSemaphoreGiveFromISR((SemaphoreHandle_t)arg, &woken);
     return woken == pdTRUE;
+}
+
+/* A 2D copy waited for: microseconds, or INT64_MAX if it failed. */
+static int64_t dma2d_timed(async_memcpy_dma2d_handle_t dma2d, const async_memcpy_dma2d_trans_desc_t *copy,
+                           SemaphoreHandle_t done)
+{
+    const int64_t start = esp_timer_get_time();
+    if (esp_async_memcpy_dma2d(dma2d, copy, dma2d_isr, done) != ESP_OK ||
+        xSemaphoreTake(done, pdMS_TO_TICKS(COPY_TIMEOUT_MS)) != pdTRUE) {
+        return INT64_MAX;
+    }
+    return esp_timer_get_time() - start;
+}
+
+/* The best run in milliseconds, -1 if none finished. */
+static double best_ms(int64_t best_us)
+{
+    return best_us == INT64_MAX ? -1.0 : best_us / 1000.0;
 }
 
 /* What moving pictures around in PSRAM costs, by each engine that can: a whole frame (2 MB, contiguous) by the AXI
@@ -331,13 +346,13 @@ int bsp_display_bench_copy(char *json, size_t size)
     uint16_t *src = heap_caps_aligned_calloc(128, 1, FRAME_BYTES, MALLOC_CAP_SPIRAM);
     uint16_t *dst = heap_caps_aligned_calloc(128, 1, FRAME_BYTES, MALLOC_CAP_SPIRAM);
     SemaphoreHandle_t done = xSemaphoreCreateBinary();
-    int used = snprintf(json, size, "{");
+    size_t used = json_append(json, size, 0, "{");
     if (!src || !dst || !done) {
-        used += snprintf(json + used, size - (size_t)used, "\"error\":\"no memory\"");
+        used = json_append(json, size, used, "\"error\":\"no memory\"");
         goto out;
     }
     for (int i = 0; i < PANEL_W * PANEL_H; ++i) {
-        src[i] = (uint16_t)(i * 2654435761u >> 16);
+        src[i] = pattern(i);
     }
     esp_cache_msync(src, FRAME_BYTES, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
     for (int burst = 32; burst <= 128; burst *= 2) {
@@ -355,50 +370,43 @@ int bsp_display_bench_copy(char *json, size_t size)
             for (int part = 0; part < 4 && ok; ++part) {  /* 512 KB a request */
                 ok = esp_async_memcpy(dma, (uint8_t *)dst + part * (FRAME_BYTES / 4), (uint8_t *)src + part * (FRAME_BYTES / 4),
                                       FRAME_BYTES / 4, dma_isr, done) == ESP_OK &&
-                     xSemaphoreTake(done, pdMS_TO_TICKS(500)) == pdTRUE;
+                     xSemaphoreTake(done, pdMS_TO_TICKS(COPY_TIMEOUT_MS)) == pdTRUE;
             }
             if (ok) {
-                best_full = BENCH_MIN(best_full, esp_timer_get_time() - start);
+                best_full = LV_MIN(best_full, esp_timer_get_time() - start);
             }
         }
         esp_async_memcpy_uninstall(dma);
-        used += snprintf(json + used, size - (size_t)used, "%s\"gdma%d_full\":%.2f", used > 1 ? "," : "", burst,
-                         best_full == INT64_MAX ? -1.0 : best_full / 1000.0);
+        used = json_append(json, size, used, "%s\"gdma%d_full\":%.2f", used > 1 ? "," : "", burst,
+                           best_ms(best_full));
     }
     for (int burst = 64; burst <= 128; burst *= 2) {
         const async_memcpy_dma2d_config_t config = {.backlog = 4, .dma_burst_size = (size_t)burst};
         async_memcpy_dma2d_handle_t dma2d = NULL;
-        esp_err_t err = esp_async_memcpy_install_dma2d(&config, &dma2d);
+        const esp_err_t err = esp_async_memcpy_install_dma2d(&config, &dma2d);
         if (err != ESP_OK) {
-            used += snprintf(json + used, size - (size_t)used, ",\"dma2d%d\":\"%s\"", burst, esp_err_to_name(err));
+            used = json_append(json, size, used, ",\"dma2d%d\":\"%s\"", burst, esp_err_to_name(err));
             continue;
         }
         int64_t best = INT64_MAX, best_full = INT64_MAX;
+        const async_memcpy_dma2d_trans_desc_t window = {
+            .src_buffer = src, .src_stride = 706, .src_height = 1120,
+            .dst_buffer = dst, .dst_stride = PANEL_W, .dst_height = PANEL_H, .dst_x = 76, .dst_y = 132,
+            .copy_width = 706, .copy_height = 1120, .pixel_format = ESP_COLOR_FOURCC_RGB16,
+        };
+        const async_memcpy_dma2d_trans_desc_t full = {
+            .src_buffer = src, .src_stride = PANEL_W, .src_height = PANEL_H,
+            .dst_buffer = dst, .dst_stride = PANEL_W, .dst_height = PANEL_H,
+            .copy_width = PANEL_W, .copy_height = PANEL_H, .pixel_format = ESP_COLOR_FOURCC_RGB16,
+        };
         for (int run = 0; run < RUNS; ++run) {
-            const async_memcpy_dma2d_trans_desc_t window = {
-                .src_buffer = src, .src_stride = 706, .src_height = 1120,
-                .dst_buffer = dst, .dst_stride = PANEL_W, .dst_height = PANEL_H, .dst_x = 76, .dst_y = 132,
-                .copy_width = 706, .copy_height = 1120, .pixel_format = ESP_COLOR_FOURCC_RGB16,
-            };
-            int64_t start = esp_timer_get_time();
-            err = esp_async_memcpy_dma2d(dma2d, &window, dma2d_isr, done);
-            if (err == ESP_OK && xSemaphoreTake(done, pdMS_TO_TICKS(500)) == pdTRUE) {
-                best = BENCH_MIN(best, esp_timer_get_time() - start);
-            }
-            const async_memcpy_dma2d_trans_desc_t full = {
-                .src_buffer = src, .src_stride = PANEL_W, .src_height = PANEL_H,
-                .dst_buffer = dst, .dst_stride = PANEL_W, .dst_height = PANEL_H,
-                .copy_width = PANEL_W, .copy_height = PANEL_H, .pixel_format = ESP_COLOR_FOURCC_RGB16,
-            };
-            start = esp_timer_get_time();
-            err = esp_async_memcpy_dma2d(dma2d, &full, dma2d_isr, done);
-            if (err == ESP_OK && xSemaphoreTake(done, pdMS_TO_TICKS(500)) == pdTRUE) {
-                best_full = BENCH_MIN(best_full, esp_timer_get_time() - start);
-            }
+            const int64_t keys_us = dma2d_timed(dma2d, &window, done), full_us = dma2d_timed(dma2d, &full, done);
+            best = LV_MIN(best, keys_us);
+            best_full = LV_MIN(best_full, full_us);
         }
         esp_async_memcpy_uninstall_dma2d(dma2d);
-        used += snprintf(json + used, size - (size_t)used, ",\"dma2d%d_keys\":%.2f,\"dma2d%d_full\":%.2f", burst,
-                         best == INT64_MAX ? -1.0 : best / 1000.0, burst, best_full == INT64_MAX ? -1.0 : best_full / 1000.0);
+        used = json_append(json, size, used, ",\"dma2d%d_keys\":%.2f,\"dma2d%d_full\":%.2f", burst,
+                           best_ms(best), burst, best_ms(best_full));
     }
     /* Two DMA2D handles at once, each half of the keys window: do two channels share PSRAM better than one? */
     {
@@ -420,14 +428,15 @@ int bsp_display_bench_copy(char *json, size_t size)
                     };
                     ok = ok && esp_async_memcpy_dma2d(two[half], &window, dma2d_isr, both) == ESP_OK;
                 }
-                ok = ok && xSemaphoreTake(both, pdMS_TO_TICKS(500)) == pdTRUE && xSemaphoreTake(both, pdMS_TO_TICKS(500)) == pdTRUE;
+                ok = ok && xSemaphoreTake(both, pdMS_TO_TICKS(COPY_TIMEOUT_MS)) == pdTRUE &&
+                     xSemaphoreTake(both, pdMS_TO_TICKS(COPY_TIMEOUT_MS)) == pdTRUE;
                 if (ok) {
-                    best = BENCH_MIN(best, esp_timer_get_time() - start);
+                    best = LV_MIN(best, esp_timer_get_time() - start);
                 }
             }
-            used += snprintf(json + used, size - (size_t)used, ",\"dma2d128x2_keys\":%.2f", best == INT64_MAX ? -1.0 : best / 1000.0);
+            used = json_append(json, size, used, ",\"dma2d128x2_keys\":%.2f", best_ms(best));
         } else {
-            used += snprintf(json + used, size - (size_t)used, ",\"dma2d128x2_keys\":\"no second channel\"");
+            used = json_append(json, size, used, ",\"dma2d128x2_keys\":\"no second channel\"");
         }
         for (int i = 0; i < 2; ++i) {
             if (two[i]) {
@@ -440,13 +449,13 @@ int bsp_display_bench_copy(char *json, size_t size)
     }
     /* Correct? The last copy's first row, checked by the CPU. */
     esp_cache_msync(dst, FRAME_BYTES, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
-    used += snprintf(json + used, size - (size_t)used, ",\"same\":%s", memcmp(dst, src, PANEL_W * 2) ? "false" : "true");
+    used = json_append(json, size, used, ",\"same\":%s", memcmp(dst, src, PANEL_W * 2) ? "false" : "true");
 out:
-    used += snprintf(json + used, size - (size_t)used, "}");
+    used = json_append(json, size, used, "}");
     if (done) {
         vSemaphoreDelete(done);
     }
     heap_caps_free(src);
     heap_caps_free(dst);
-    return used;
+    return (int)used;
 }
