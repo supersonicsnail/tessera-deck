@@ -282,6 +282,18 @@ class PressTests(DaemonCase):
         self.assertTrue(daemon.dispatch_press(7))
         self.assertEqual(daemon.ran, ['row 2 of the page'])
 
+    def test_a_pinned_timer_keeps_its_grid_after_release(self):
+        press = {'type': 'press', 'id': 8}
+        timer = {'type': 'timer', 'seconds': 1, 'name': 'later', 'actions': [press]}
+        daemon = self.make({'pages': {'main': [key(7, 'correct'), key(8, 'wrong')]},
+                            'pinned_grid': [7, 4], 'pinned': [key(7, 'pin', actions=[timer])]})
+        daemon.live._clock = lambda: 0
+        self.assertTrue(daemon.dispatch_press(7))
+        daemon.live._clock = lambda: 2
+        daemon.start_actions(daemon.live.tick()[0]['actions'])
+        self.assertEqual(daemon.ran, ['correct'])
+        self.assertEqual(press, {'type': 'press', 'id': 8})
+
     def test_state_actions_and_toggle_states_follow_the_stored_key(self):
         states = [{'label': 'Off'}, {'label': 'On'}]
         page = [key(1, 'caller', actions=[{'type': 'state', 'button': 7, 'state': 1}]),
@@ -371,6 +383,22 @@ class StoredPageTests(unittest.TestCase):
         self.assertNotIn('grids', migrated['profiles']['p'])
         config['profiles']['p']['grids'] = {'main': [7, 4]}
         self.assertEqual(config_store.migrate(config)['version'], config_store.CONFIG_VERSION)
+
+    def test_pinned_grid_conversion_includes_nested_timers(self):
+        steps = [{'type': 'press', 'id': 7}, {'type': 'state', 'button': 8, 'state': 1}]
+        timer = {'type': 'timer', 'name': 'outer', 'seconds': 1, 'actions': [
+            {'type': 'timer', 'name': 'inner', 'seconds': 1, 'actions': steps}]}
+        profile = {'match': [], 'pages': {'main': [key(22, 'shared', actions=[])]},
+                   'grids': {'main': [7, 4]}, 'pinned': [key(1, 'pin', actions=[timer])]}
+        moved = key_grid.shared_row(profile)['pinned'][0]['actions'][0]['actions'][0]['actions']
+        self.assertEqual((moved[0]['id'], moved[1]['button']), (8, 9))
+
+    def test_legacy_timer_saved_with_panel_numbering_still_loads(self):
+        timer = {'type': 'timer', 'name': 'tea', 'seconds': 5, 'actions': [{'type': 'press', 'id': 20}]}
+        profile = {'match': [], 'pages': {'main': [key(1, 'start', actions=[timer])]}}
+        data = json.dumps({'default_profile': 'p', 'profiles': {'p': profile}}).encode()
+        loaded = config_store.check(data)
+        self.assertEqual(loaded['profiles']['p']['pages']['main'][0]['actions'], [timer])
 
     def test_checks_count_in_each_lists_grid(self):
         def profile(page, **extra):

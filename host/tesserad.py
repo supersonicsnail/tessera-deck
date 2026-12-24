@@ -3,6 +3,7 @@
 import argparse
 import collections
 import contextlib
+import copy
 import errno
 import http.client
 import itertools
@@ -832,10 +833,10 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
             if self.panel is not None:
                 self.panel.send_line(f'AD_PANEL_LOCK {int(self.panel_locked)}')
         elif kind == 'press':
-            if not self.dispatch_press(self.action_target(int(action['id']))):  # the child's own reason says more than that it failed
+            if not self.dispatch_press(self.action_target(int(action['id']), action.get('_timer_pinned'))):  # the child's own reason says more than that it failed
                 raise ValueError((self.last_action or {}).get('error') or 'The child button failed')
         elif kind == 'state':
-            self.set_button_state(self.action_target(int(action['button'])), action.get('state', 'next'))
+            self.set_button_state(self.action_target(int(action['button']), action.get('_timer_pinned')), action.get('state', 'next'))
         elif kind == 'mouse':
             with self.input_turn():
                 send_mouse(action['op'], action.get('x', 0), action.get('y', 0), action.get('amount', 0))
@@ -849,6 +850,12 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
             self.live.apply_counter(action)
             self.push_page()
         elif kind == 'timer':
+            # At expiry the press stack is gone. Keep the origin on the timer's own copy,
+            # including steps of nested timers that may survive a host restart.
+            if self.active_press and self.active_press[-1][1] == '*' and action.get('actions'):
+                action = copy.deepcopy(action)
+                for step, _ in key_grid.action_targets(action['actions']):
+                    step['_timer_pinned'] = True
             self.live.apply_timer(action)
             self.push_page()
         elif kind == 'screen':
