@@ -7,6 +7,8 @@ import socket
 import struct
 import threading
 import time
+import traceback
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -179,7 +181,9 @@ def short(value, limit):
 
 
 class Discord:
-    def __init__(self, folder):
+    def __init__(self, folder, log=print):
+        self.log = log
+        self.logged = ''  # the last error written down: the same one every 30 seconds is one line
         self.path = folder / 'discord.local.json'
         self.token_path = folder / 'discord-token.local.json'
         self.stop = threading.Event()
@@ -355,6 +359,7 @@ class Discord:
         self.refresh(rpc)
         self.ready = True
         self.delay = 1
+        self.logged = ''
         check = warning = 0
         while not self.stop.is_set() and time.monotonic() < expiry:
             if time.monotonic() >= check:
@@ -377,6 +382,15 @@ class Discord:
             if msg:
                 self.event(msg)
 
+    def report(self, error):
+        """A mistake here or an answer Discord never gave before. Its message may hold a token, so only its kind and place."""
+        lines = [frame.lineno for frame in traceback.extract_tb(error.__traceback__)
+                 if Path(frame.filename).name == 'discord_rpc.py']
+        text = f'Discord: {type(error).__name__} in discord_rpc.py, line {lines[-1]}'
+        if text != self.logged:
+            self.logged = text
+            self.log(text)
+
     def run(self):
         self.delay = 1
         while not self.stop.is_set():
@@ -396,7 +410,10 @@ class Discord:
                     self.publish(problem)
                     while not self.stop.wait(1) and self.path.exists() and load(self.path) == self.settings:
                         pass
-            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            except OSError:  # Discord is not running, or the connection broke
+                problem = 'Discord unavailable. Retrying'
+            except (ValueError, TypeError, KeyError, AttributeError) as error:
+                self.report(error)
                 problem = 'Discord unavailable. Retrying'
             finally:
                 with self.lock:
