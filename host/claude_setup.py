@@ -12,11 +12,12 @@ from __future__ import annotations
 import copy
 import json
 import os
-import shutil
+import stat
 import time
 from pathlib import Path
 
 import adapters
+import config_store
 
 MARKER = 'deckctl.py'
 EVENTS = adapters.CLAUDE_EVENTS
@@ -91,7 +92,9 @@ def update(events: bool, allow: bool, python: Path, deckctl: Path, home: Path | 
         document.pop('hooks', None)
     if document != original:
         path.parent.mkdir(parents=True, exist_ok=True)
+        mode = None
         if path.exists():
+            mode = stat.S_IMODE(path.stat().st_mode)
             # Two changes in one second (events, then permission) must not overwrite the first backup: that one
             # holds the user's original settings. 'xb' never replaces a file, so a taken name gets a counter.
             stamp, data = time.strftime('%Y%m%d-%H%M%S'), path.read_bytes()
@@ -99,18 +102,16 @@ def update(events: bool, allow: bool, python: Path, deckctl: Path, home: Path | 
                 suffix = '' if number == 1 else f'-{number}'
                 kept = path.with_name(f'settings.tessera-backup-{stamp}{suffix}.json')
                 try:
-                    with open(kept, 'xb') as backup:
+                    # the settings can hold tokens: keep backups private even if the settings are shared
+                    with open(kept, 'xb', opener=lambda name, flags: os.open(name, flags, 0o600)) as backup:
                         backup.write(data)
-                    shutil.copymode(path, kept)  # the settings can hold tokens: a copy is no more readable than they are
                     break
                 except FileExistsError:
                     continue
             else:
                 raise OSError('No free name for a backup of the Claude settings')
-        temporary = path.with_suffix('.tmp')
-        temporary.write_text('', encoding='utf-8')
-        if path.exists():
-            shutil.copymode(path, temporary)
-        temporary.write_text(json.dumps(document, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
-        os.replace(temporary, path)
+        # through a private file with a name nobody can guess or place a link at
+        config_store.write_atomic(path, (json.dumps(document, indent=2, ensure_ascii=False) + '\n').encode('utf-8'))
+        if mode is not None:
+            os.chmod(path, mode)
     return state(home)

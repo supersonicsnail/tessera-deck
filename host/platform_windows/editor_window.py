@@ -7,16 +7,62 @@ import threading
 APP_USER_MODEL_ID = 'Tessera.Editor'
 
 
+def _user32():
+    """user32 with the types of the calls made here and in bring_to_front. Without them ctypes passes a window handle as
+    a 32-bit int: a handle above that raises, and one read back can differ from the same handle in a callback."""
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.WinDLL('user32', use_last_error=True)
+    handle, number = wintypes.HWND, ctypes.c_int
+    for name, result, arguments in (
+            ('GetWindowThreadProcessId', wintypes.DWORD, [handle, ctypes.POINTER(wintypes.DWORD)]),
+            ('IsWindowVisible', wintypes.BOOL, [handle]), ('GetWindowTextLengthW', number, [handle]),
+            ('GetWindowTextW', number, [handle, wintypes.LPWSTR, number]), ('IsIconic', wintypes.BOOL, [handle]),
+            ('ShowWindow', wintypes.BOOL, [handle, number]), ('SetForegroundWindow', wintypes.BOOL, [handle]),
+            ('GetForegroundWindow', handle, []), ('BringWindowToTop', wintypes.BOOL, [handle]),
+            ('SetWindowPos', wintypes.BOOL, [handle, handle, number, number, number, number, wintypes.UINT])):
+        function = getattr(user32, name)
+        function.restype, function.argtypes = result, arguments
+    return user32
+
+
+def _editor_window(user32, pid):
+    """The visible window of process `pid` titled Tessera, or None. An Explorer window of a folder named Tessera has
+    the same title, so the title alone is not enough."""
+    import ctypes
+    from ctypes import wintypes
+    found = []
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    @callback_type
+    def visit(hwnd, _):
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid and user32.IsWindowVisible(hwnd):
+            length = user32.GetWindowTextLengthW(hwnd)
+            title = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, title, length + 1)
+            if title.value == 'Tessera':
+                found.append(hwnd)
+                return False
+        return True
+
+    user32.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
+    user32.EnumWindows(visit, 0)
+    return found[0] if found else None
+
+
 def activate_window(pid):
     """Restore the existing native editor instead of opening a duplicate."""
     if os.name != 'nt':
         return False
     try:
-        from platform_windows.input import bring_to_front, first_window, user32, window_owner, window_title
-        hwnd = first_window(lambda hwnd: window_owner(hwnd) == pid and user32.IsWindowVisible(hwnd) and window_title(hwnd) == 'Tessera')
-        if not hwnd:
+        user32 = _user32()
+        window = _editor_window(user32, pid)
+        if window is None:
             return False
-        bring_to_front(user32, hwnd)
+        from platform_windows.input import bring_to_front
+        bring_to_front(user32, window)
         return True
     except (AttributeError, OSError, ValueError):
         return False
@@ -43,14 +89,14 @@ def fit_to_work_area(window):
         import ctypes
         from ctypes import wintypes
         window.events.shown.wait(15)
-        user32 = ctypes.WinDLL('user32', use_last_error=True)
+        user32 = _user32()
         area = wintypes.RECT()
         if not user32.SystemParametersInfoW(0x30, 0, ctypes.byref(area), 0):  # SPI_GETWORKAREA: the screen minus the taskbar
             return
-        handle = user32.FindWindowW(None, 'Tessera')
+        handle = _editor_window(user32, os.getpid())
         if handle:
             user32.ShowWindow(handle, 9)  # SW_RESTORE, so the size below applies
-            user32.SetWindowPos(handle, 0, area.left, area.top, area.right - area.left, area.bottom - area.top, 0x0044)  # no z-order change, show
+            user32.SetWindowPos(handle, None, area.left, area.top, area.right - area.left, area.bottom - area.top, 0x0044)  # no z-order change, show
     except (AttributeError, OSError, ValueError):
         pass
 
