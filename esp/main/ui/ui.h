@@ -13,7 +13,7 @@ void ui_boot_start(void);
 void ui_set_firmware_version(const char *version);
 /* The most fingers down during the touch (the board's touch driver); without it every swipe counts as one finger. */
 void ui_set_finger_source(int (*peak)(void), int (*now)(void));
-/* Shows one of the four screens: 0 keys, 1 T3 Code, 2 mixer, 3 status. */
+/* Shows a screen, by its place in ui::View (screens.h); used by the tests. */
 void ui_show_view(int index);
 /* Drops cached pre-turned pictures when the display rotation flips live (90 <-> 270). Caller holds the display lock. */
 void ui_rotation_changed(void);

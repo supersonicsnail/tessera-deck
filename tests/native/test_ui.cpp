@@ -456,7 +456,10 @@ static void test_discord(){
     const std::string mute_line=taken();
     assert(mute_line.find("\"do\":\"mute\"")!=std::string::npos&&mute_line.find("\"level\"")==std::string::npos);
     press("Gaming");assert(taken().find("\"do\":\"join\",\"level\":0")!=std::string::npos);
-    tap(rail_w+pad+(content_w-5*gap)/12,height/2);
+    touch_at={rail_w+pad+(content_w-5*gap)/12,height/2};
+    touching=true;updates();
+    while(!taken().empty()){}  // Only the release message proves the drag kept its user ID.
+    touching=false;updates();
     assert(taken().find("\"do\":\"volume\",\"id\":\"123\"")!=std::string::npos);
     while(!taken().empty()){}
     assert(deck_model_discord_from_json(R"({"title":"Offline","users":[]})"));

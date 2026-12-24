@@ -14,8 +14,9 @@ def read(path):
 
 class RepoHygieneTests(unittest.TestCase):
     def test_native_targets_stub_every_time_service_call_of_the_ui(self):
-        # These targets link ui.cpp without time_service.c, so a new call there breaks the default native build.
-        called = set(re.findall(r'\b(time_service_\w+)\s*\(', read('esp/main/ui/ui.cpp')))
+        # These targets link the UI without time_service.c, so a new call there breaks the default native build.
+        called = {name for source in (ROOT / 'esp/main/ui').glob('*.cpp')
+                  for name in re.findall(r'\b(time_service_\w+)\s*\(', source.read_text(encoding='utf-8'))}
         self.assertTrue(called)
         for stub in ('tests/native/render_screens.cpp', 'tests/native/test_ui.cpp', 'tests/native/cache_bench.cpp'):
             missing = {name for name in called if not re.search(r'\b' + name + r'\s*\(\s*\)\s*\{', read(stub))}
