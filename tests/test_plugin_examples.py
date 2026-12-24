@@ -481,6 +481,18 @@ class ObsKeyTests(unittest.TestCase):
             self.module.run(self.obs, 'record', None)
         self.assertEqual(len(self.obs.pending), self.module.MAX_PENDING)
 
+    def test_keys_that_arrive_after_the_session_ended_are_not_sent(self):
+        stop = threading.Event()
+
+        def tessera(method, path):
+            if 'wait=' in path:
+                stop.set()  # OBS closed during the long wait
+                return {'events': [{'type': 'command', 'command': 'record', 'button': 2}], 'last': 2}
+            return {'events': [], 'last': 1}
+        with patch.object(self.module, 'tessera', tessera):
+            self.module.follow_keys(self.obs, stop)
+        self.assertEqual(self.sent, [])
+
 
 class ObsAwayTests(unittest.TestCase):
     """Key presses while OBS cannot be reached: a warning on the panel and a red flash instead of nothing."""
@@ -573,18 +585,6 @@ class ObsAwayTests(unittest.TestCase):
         with patch.object(self.module, 'Obs', return_value=obs), self.assertRaises(ConnectionError):
             self.module.session()
         obs.close.assert_called_once_with()
-
-    def test_keys_that_arrive_after_the_session_ended_are_not_sent(self):
-        stop = threading.Event()
-
-        def tessera(method, path):
-            if 'wait=' in path:
-                stop.set()  # OBS closed during the long wait
-                return {'events': [{'type': 'command', 'command': 'record', 'button': 2}], 'last': 2}
-            return {'events': [], 'last': 1}
-        with patch.object(self.module, 'tessera', tessera):
-            self.module.follow_keys(self.obs, stop)
-        self.assertEqual(self.sent, [])
 
     def test_a_warning_is_one_short_line(self):
         with self.fake_tessera([]):
