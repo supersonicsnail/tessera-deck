@@ -1,4 +1,5 @@
 """What the host does on its own every second: triggers, timers, plugins, sensors and reloading the configuration."""
+import contextlib
 from datetime import date
 import json
 import re
@@ -14,10 +15,20 @@ import cockpit
 from platform_support import load
 
 from config_check import WEEKDAYS
+from daemon_messages import DISCORD_VIEW, MIXER_VIEW
+from key_grid import ACTION_LISTS
 from config_store import write_atomic
 
 DAILY_RUNS_FILE = 'triggers.local.json'  # the day each daily trigger last ran, kept across host restarts
 FILE_STAT_WAIT = 0.05  # seconds a file trigger waits for its file under the state lock; a local file answers at once
+
+
+def home_profile(config):
+    return config.get('default_profile', next(iter(config['profiles'])))
+
+
+def first_page(config, profile):
+    return next(iter(config['profiles'][profile]['pages']))
 
 
 def swipe_pages(profile):
@@ -26,27 +37,46 @@ def swipe_pages(profile):
     pages = profile.get('pages', {})
     folders = set()
 
+    def items(value):
+        return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
     def walk(actions):
-        for action in actions if isinstance(actions, list) else ():
-            if isinstance(action, dict):
-                if action.get('type') == 'folder':
-                    folders.add(action.get('page'))
-                walk(action.get('actions'))  # the steps a timer runs when it ends
+        for action in items(actions):
+            if action.get('type') == 'folder':
+                folders.add(action.get('page'))
+            walk(action.get('actions'))  # the steps a timer runs when it ends
 
     for buttons in [*pages.values(), profile.get('pinned', [])]:
-        for button in buttons if isinstance(buttons, list) else ():
-            if isinstance(button, dict):
-                for key in ('actions', 'hold_actions', 'double_actions'):
-                    walk(button.get(key))
-                for state in button.get('states', []) if isinstance(button.get('states'), list) else ():
-                    if isinstance(state, dict):
-                        walk(state.get('actions'))
+        for button in items(buttons):
+            for key in ACTION_LISTS:
+                walk(button.get(key))
+            for state in items(button.get('states')):
+                walk(state.get('actions'))
     first = next(iter(pages), None)
     return [name for name in pages if name == first or name not in folders]
 
 
+def daily_due(spec, today, before, last_run):
+    """(new state, whether to run) of a daily trigger. The state is the day it ran or was marked done; '' means
+    "watching, not run today", None that the host just started or the trigger is new.
+
+    The day it last ran is kept in a file, so a restart after its time does not run it again, but a PC that was off at
+    its time still runs it once. A trigger never run before and set after its time waits for tomorrow."""
+    listed = 'days' not in spec or WEEKDAYS[date.fromisoformat(today).weekday()] in spec['days']
+    due = listed and time.strftime('%H:%M') >= spec['at']
+    if before is not None:
+        return (today, True) if due and before != today else (before, False)
+    if last_run == today:
+        return today, False
+    if not due:
+        return '', False
+    return today, last_run is not None
+
+
 class BackgroundMixin:
     """Methods of the Daemon; they use its state."""
+
+    _daily_runs = None  # read from the file on first use
 
     def fire_trigger(self, when):
         for index, trigger in enumerate(self.config.get('triggers', [])):
@@ -55,7 +85,7 @@ class BackgroundMixin:
 
     def daily_runs(self):
         """trigger key -> the day a daily trigger last ran (or was marked done), from triggers.local.json."""
-        if getattr(self, '_daily_runs', None) is None:
+        if self._daily_runs is None:
             try:
                 data = json.loads(Path(self.args.profiles).with_name(DAILY_RUNS_FILE).read_text(encoding='utf-8'))
             except (OSError, ValueError):
@@ -95,35 +125,17 @@ class BackgroundMixin:
         return read['value']
 
     def trigger_tick(self, now):
+        today = time.strftime('%Y-%m-%d')
         for index, trigger in enumerate(self.config.get('triggers', [])):
-            spec, fire = trigger['when'], False
-            before = self.trigger_state.get(index)
-            kind = spec['type']
-            value = before
+            spec, before = trigger['when'], self.trigger_state.get(index)
+            kind, value, fire = spec['type'], before, False
             if kind == 'interval':
-                if before is None:
+                fire = before is not None and now - before >= spec['seconds']
+                if fire or before is None:
                     value = now
-                elif now-before >= spec['seconds']:
-                    value, fire = now, True
             elif kind == 'daily':
-                today = time.strftime('%Y-%m-%d')
-                listed = 'days' not in spec or WEEKDAYS[date.fromisoformat(today).weekday()] in spec['days']
-                due = listed and time.strftime('%H:%M') >= spec['at']
-                runs, key = self.daily_runs(), f'{index}:{spec["at"]}'
-                if before is None:
-                    # No state yet (the host just started, or the trigger is new). The day it last ran is kept in
-                    # a file, so a restart after its time does not run it again, but a PC that was off at its time
-                    # still runs it once. A trigger never run before and set after its time waits for tomorrow.
-                    # '' means "watching, not run today".
-                    last = runs.get(key)
-                    if last == today:
-                        value = today
-                    elif last is not None and due:
-                        value, fire = today, True
-                    else:
-                        value = today if due else ''
-                elif due and before != today:
-                    value, fire = today, True
+                key = f'{index}:{spec["at"]}'
+                value, fire = daily_due(spec, today, before, self.daily_runs().get(key))
             elif kind == 'file':
                 try:
                     value = self.file_mtime(os.path.expanduser(os.path.expandvars(spec['path'])))
@@ -143,7 +155,7 @@ class BackgroundMixin:
             if ran and kind != 'interval':  # an interval can be every second: it would fill the log
                 self.log(f'Automatic action {index + 1} ({kind}) ran')
             self.trigger_state[index] = value
-            if kind == 'daily' and value == today and runs.get(key) != today:
+            if kind == 'daily' and value == today and self.daily_runs().get(key) != today:
                 self.save_daily_run(key, today)
 
     def agent_tick(self, now):
@@ -159,20 +171,16 @@ class BackgroundMixin:
         except (psutil.Error, OSError):
             return
         names |= {name[:-4] for name in names if name.endswith('.exe')}  # Linux programs have no .exe
-        self.agents = {'codex': 'codex.exe' in names or 'codex' in names,
-                       'claude': 'claude.exe' in names or 'claude' in names,
-                       'zcode': 'zcode.exe' in names or 'zcode' in names}
+        self.agents = {name: name in names for name in self.agents}
 
     def live_tick(self):
         """Announce timers that ran out: a notice for the tray, an optional sound and the timer's own actions."""
         for done in self.live.tick():
             self.log(f'Timer {done["name"]} finished')
-            self.notices.append({'id': int(time.time() * 1000), 'title': 'Tessera timer', 'message': done['message']})
+            self.notify('Tessera timer', done['message'])
             if done['sound']:
-                try:
+                with contextlib.suppress(OSError, RuntimeError, ImportError):  # no sound device: the other timers still run
                     load('processes').notification_beep()
-                except (OSError, RuntimeError, ImportError):  # no sound device: the other timers still run
-                    pass
             if done['actions']:
                 self.enqueue(('actions', done['actions']))
             self.enqueue(('push',))
@@ -193,14 +201,14 @@ class BackgroundMixin:
 
     def use_rail_shortcut(self, index):
         """A shortcut button on the panel's rail: go to that page of that profile (the panel already shows the keys)."""
-        items = getattr(self, 'rail_items', [])
+        items = self.rail_items
         if not 0 <= index < len(items) or items[index].get('k') not in ('page', 'keys', 'act'):
             return
         if items[index]['k'] == 'act':  # a shortcut that runs steps, like a key
             self.start_actions(items[index]['a'])
             return
         if items[index]['k'] == 'keys':  # Keys tapped while the keys show: back to where a shortcut came from
-            if getattr(self, 'before_shortcut', None) is None:
+            if self.before_shortcut is None:
                 return  # no shortcut was used: stay on the page you are on
             profile, page = self.before_shortcut
             self.before_shortcut = None
@@ -210,7 +218,7 @@ class BackgroundMixin:
             page = page if page in pages else next(iter(pages))
         else:
             profile, page = items[index]['p'], items[index]['g']
-            if getattr(self, 'before_shortcut', None) is None:
+            if self.before_shortcut is None:
                 self.before_shortcut = (self.profile, self.page)
         if profile in self.config['profiles'] and page in self.config['profiles'][profile]['pages']:
             remember, self.rail_moving = self.before_shortcut, True
@@ -235,16 +243,10 @@ class BackgroundMixin:
         the profile's pages and 'profile' along the profiles, one step either way. Neither wraps around."""
         if what == 'back':
             if self.folder_stack:
-                before = (self.page, list(self.folder_stack))
-                self.page = self.folder_stack.pop()
-                try:
-                    self.push_page(force=True)
-                except ValueError:  # the panel refused the page (too large): it still shows the folder
-                    self.page, self.folder_stack[:] = before
-                    raise
+                self.leave_folder()
                 self.events.add('page', profile=self.profile, page=self.page)
             else:
-                keys = next((i for i, item in enumerate(getattr(self, 'rail_items', [])) if item.get('k') == 'keys'), None)
+                keys = next((i for i, item in enumerate(self.rail_items) if item.get('k') == 'keys'), None)
                 if keys is not None:
                     self.use_rail_shortcut(keys)
             return
@@ -275,46 +277,50 @@ class BackgroundMixin:
     def cockpit_tick(self, now):
         """Keep the mixer, status and Discord screens of a cockpit panel current: once a second, only what changed.
         (The T3 screen has its own thread: t3_service.py.)"""
-        if self.panel is None or self.connection_failed.is_set() or not self.uses_cockpit():
+        if not self.panel_online or not self.uses_cockpit():
             return
-        choice = self.config.get('panel', {})
-        if self.device_info.get('discordMax') and 'discord' in choice.get('screens', ()):
-            # Fast updates while the Discord screen is open; quiet when another screen is shown.
-            discord_open = getattr(self, 'panel_view', None) == 5
-            discord_at = getattr(self, 'discord_at', 0.0)
-            if 'AD_DISCORD' not in self.cockpit_sent or (discord_open and now - discord_at >= 0.1) or now - discord_at >= 5:
-                payload = self.discord.payload
-                if self.cockpit_sent.get('AD_DISCORD') != payload:
-                    self.panel.send_line('AD_DISCORD ' + payload)
-                    self.cockpit_sent['AD_DISCORD'] = payload
-                    self.discord_at = now
+        choice, info = self.config.get('panel', {}), self.device_info
+        if info.get('discordMax') and 'discord' in choice.get('screens', ()):
+            self.discord_tick(now)
         if now - self.cockpit_at < 1:
             return
         self.cockpit_at = now
-        version = tuple(int(part) for part in re.findall(r'\d+', str(self.device_info.get('firmwareVersion') or ''))[:3])
+        version = tuple(int(part) for part in re.findall(r'\d+', str(info.get('firmwareVersion') or ''))[:3])
         self.rail_items = cockpit.rail_items(choice, self.config['profiles'], actions=version >= (0, 6, 3),
-                                             discord=bool(self.device_info.get('discordMax')),
-                                             todo=bool(self.device_info.get('todoMax')),
-                                             spotify=bool(self.device_info.get('spotifyRows')))
+                                             discord=bool(info.get('discordMax')), todo=bool(info.get('todoMax')),
+                                             spotify=bool(info.get('spotifyRows')))
         lines = {'AD_RAIL': cockpit.rail_payload(self.rail_items),
                  'AD_STATS': cockpit.stats_payload(self.stats.display, self.stats.raw, cockpit.saved_stats(choice),
-                                                   cockpit.stats_limit(self.device_info))}
+                                                   cockpit.stats_limit(info))}
         # Reading the sound sessions takes 15-45 ms: every second on the mixer screen, every 5 s behind it.
-        if getattr(self, 'panel_view', None) == 2 or now - getattr(self, 'mixer_at', 0.0) >= 5:
+        if self.panel_view == MIXER_VIEW or now - self.mixer_at >= 5:
             self.mixer_at = now
             try:
-                with self.state_lock.suspended():  # 15-45 ms: a key press must not wait behind it
+                with self.state_lock.suspended():  # a key press must not wait behind it
                     mixer = cockpit.read_mixer(choice.get('apps'), choice.get('mic', True), choice.get('remote'))
                 if self.panel is None:
                     return  # the link dropped meanwhile
                 self.cockpit_mixer = mixer
-                lines['AD_MIXER'] = cockpit.mixer_payload(self.cockpit_mixer)
+                lines['AD_MIXER'] = cockpit.mixer_payload(mixer)
             except (OSError, ImportError):
                 pass  # no sound device or no audio library: the mixer screen keeps what it had
         for command, payload in lines.items():
-            if self.cockpit_sent.get(command) != payload:
-                self.panel.send_line(f'{command} {payload}')
-                self.cockpit_sent[command] = payload
+            self.send_changed(command, payload)
+
+    def discord_tick(self, now):
+        """The voice state: up to 10 times a second while the Discord screen is open, every 5 s behind another one."""
+        wait = 0.1 if self.panel_view == DISCORD_VIEW else 5
+        if ('AD_DISCORD' not in self.cockpit_sent or now - self.discord_at >= wait) \
+                and self.send_changed('AD_DISCORD', self.discord.payload):
+            self.discord_at = now
+
+    def send_changed(self, command, payload):
+        """Send a screen's line unless the panel has it already. Returns whether it was sent."""
+        if self.cockpit_sent.get(command) == payload:
+            return False
+        self.panel.send_line(f'{command} {payload}')
+        self.cockpit_sent[command] = payload
+        return True
 
     def stats_tick(self, now):
         if now < self.stats_scan_at:
@@ -360,9 +366,9 @@ class BackgroundMixin:
             same_keys = config['profiles'] == self.config.get('profiles')
             self.config = config
             if self.profile not in config['profiles']:
-                self.profile = config.get('default_profile', next(iter(config['profiles'])))
+                self.profile = home_profile(config)
             if self.page not in config['profiles'][self.profile]['pages']:
-                self.page = next(iter(config['profiles'][self.profile]['pages']))
+                self.page = first_page(config, self.profile)
             self.trigger_state = kept
             if not same_keys:
                 self.folder_stack.clear()

@@ -27,10 +27,7 @@ class PressMixin:
         A key the panel does not show (a hidden key another key pressed) has no slot to flash."""
         panel = self.panel  # the main loop sets it to None on a reconnect without the state lock
         if panel is not None and type(button_id) is int:
-            if self.dimmed:
-                panel.feedback(button_id, ok, wake=False)
-            else:
-                panel.feedback(button_id, ok)
+            panel.feedback(button_id, ok, **({'wake': False} if self.dimmed else {}))
 
     @contextlib.contextmanager
     def input_turn(self):
@@ -81,6 +78,27 @@ class PressMixin:
                     return True
         return False
 
+    def claim_slow_lane(self, identity):
+        """Reserve a place for `identity`. False when the same work still runs or the lane is full."""
+        with self.slow_lock:
+            claimed = identity not in self.slow_running and self.slow_slots.acquire(blocking=False)
+            if claimed:
+                self.slow_running.add(identity)
+        return claimed
+
+    @contextlib.contextmanager
+    def slow_lane(self, identity):
+        """Run claimed work on its own thread: under state_lock, its place given back at the end."""
+        try:
+            with self.state_lock:
+                yield
+        except Exception as exc:
+            self.log(f'Action failed: {exc}')
+        finally:
+            with self.slow_lock:
+                self.slow_running.discard(identity)
+            self.slow_slots.release()
+
     def start_press(self, button_id, hold=False, double=False):
         """Run a press now, or on the slow lane when it waits (shell, script, HTTP, delay) so other keys keep working.
 
@@ -89,12 +107,7 @@ class PressMixin:
         if not self.is_slow(button_id, hold, double):
             return self.dispatch_press(button_id, hold=hold, double=double)
         identity = (self.profile, self.page, button_id)
-        with self.slow_lock:
-            running = identity in self.slow_running
-            claimed = not running and self.slow_slots.acquire(blocking=False)
-            if claimed:
-                self.slow_running.add(identity)
-        if not claimed:
+        if not self.claim_slow_lane(identity):
             self.log(f'Button {button_id} is still running or the slow lane is full; press ignored')
             self.give_feedback(button_id, False)
             return False
@@ -103,20 +116,13 @@ class PressMixin:
         return True
 
     def run_slow_press(self, button_id, hold, identity, double=False):
-        try:
-            with self.state_lock:
-                # The worker may have changed page before this thread got the lock: the id now names another key
-                if (self.profile, self.page) != identity[:2]:
-                    self.log(f'Button {button_id} did not run: the page changed before it started')
-                    self.give_feedback(button_id, False)
-                    return
-                self.dispatch_press(button_id, hold=hold, double=double)
-        except Exception as exc:
-            self.log(f'Action failed: {exc}')
-        finally:
-            with self.slow_lock:
-                self.slow_running.discard(identity)
-            self.slow_slots.release()
+        with self.slow_lane(identity):
+            # The worker may have changed page before this thread got the lock: the id now names another key
+            if (self.profile, self.page) != identity[:2]:
+                self.log(f'Button {button_id} did not run: the page changed before it started')
+                self.give_feedback(button_id, False)
+                return
+            self.dispatch_press(button_id, hold=hold, double=double)
 
     def start_actions(self, actions):
         """Trigger and timer actions: a list that waits (shell, script, HTTP, delay) runs on the slow lane, like a slow key.
@@ -128,28 +134,17 @@ class PressMixin:
                 self.run_action(action)
             return
         identity = ('actions', json.dumps(actions, sort_keys=True))
-        with self.slow_lock:
-            claimed = identity not in self.slow_running and self.slow_slots.acquire(blocking=False)
-            if claimed:
-                self.slow_running.add(identity)
-        if not claimed:
+        if not self.claim_slow_lane(identity):
             self.log('A trigger is still running or the slow lane is full; this run was skipped')
             return
         threading.Thread(target=self.run_slow_actions, args=(actions, identity), name='slow-actions', daemon=True).start()
 
     def run_slow_actions(self, actions, identity):
-        try:
-            with self.state_lock:
-                for action in actions:
-                    if self.stop.is_set():
-                        break
-                    self.run_action(action)
-        except Exception as exc:
-            self.log(f'Action failed: {exc}')
-        finally:
-            with self.slow_lock:
-                self.slow_running.discard(identity)
-            self.slow_slots.release()
+        with self.slow_lane(identity):
+            for action in actions:
+                if self.stop.is_set():
+                    break
+                self.run_action(action)
 
     def dispatch_press(self, target, hold=False, double=False):
         """Run a key's actions. `target` is a panel slot, or a stored key (see find_button) when an action presses it."""
