@@ -28,135 +28,180 @@ def toggled(action: dict, current) -> str:
 
 WINDOW_WORDS = {'minimize': 'Minimize', 'maximize': 'Maximize', 'restore': 'Restore', 'close': 'Close',
                 'topmost': 'Toggle always on top for', 'next_monitor': 'Move to the next monitor:', 'focus': 'Bring to the front'}
+SCREEN_WORDS = {'clock': 'Show the clock screen on the panel', 'keys': 'Show the keys on the panel',
+                'toggle': 'Switch the panel between the clock and the keys'}
+PLAYER_WORDS = {'playpause': 'Play or pause', 'play': 'Play', 'pause': 'Pause', 'next': 'Skip to the next track',
+                'previous': 'Go back to the previous track', 'stop': 'Stop'}
+
+
+class _Refused(Exception):
+    """Pressing the key would fail at this step; the message says why."""
+
+
+def _hotkey(action, variables):
+    try:
+        split_hotkey(action['keys'])
+    except (ValueError, KeyError) as exc:
+        raise _Refused(f'Unknown key combination: {exc}') from exc
+    return f'Press {action["keys"]}'
+
+
+def _text(action, variables):
+    slow = f' at {action["delay_ms"]} ms per character' if action.get('delay_ms') else ''
+    return f'Type "{_clip(substitute(action["text"], variables))}"{slow}'
+
+
+def _open(action, variables, locator):
+    target = substitute(action['target'], variables)
+    if URI_SCHEME.match(target):
+        return f'Open {_clip(target)}'
+    target = os.path.expandvars(target)
+    # os.startfile also finds a bare name (notepad, mmsys.cpl, code) through PATH and App Paths (winword)
+    found = target if os.path.exists(target) or shutil.which(target, mode=os.F_OK) else locator(target)
+    if found is None and not os.path.splitext(target)[1]:
+        found = locator(target + '.exe')
+    if found is None:
+        raise _Refused(f'Open {_clip(target)}: the program or file was not found on this PC')
+    return f'Open {_clip(found)}' + ('' if found == target else ' (found in a different place)')
+
+
+def _shell(action, variables):
+    try:
+        command = substitute(action['command'], variables, 'shell')
+    except ValueError as exc:
+        raise _Refused(str(exc)) from exc
+    return f'Run the command: {_clip(command)} (timeout {action.get("timeout", 30)} s)'
+
+
+def _script(action, variables):
+    try:
+        path = script_path(action['path'])
+    except ValueError as exc:
+        raise _Refused(f'Run the script {_clip(action["path"])}: {_clip(str(exc))}') from exc
+    try:
+        command = script_command(path)
+    except ValueError as exc:
+        raise _Refused(f'Run the script {_clip(path)}: {exc}') from exc
+    program = 'cmd' if isinstance(command, str) else os.path.basename(command[0])
+    return f'Run the script {_clip(path)} with {program} (timeout {action.get("timeout", 30)} s)'
+
+
+def _http(action, variables, environment):
+    url = substitute(action['url'], variables, 'url')
+    names = sorted({name for part in (url, *action.get('headers', {}).values(), action.get('body', ''))
+                    for name in ENV_REFERENCE.findall(part)})
+    known = os.environ if environment is None else environment
+    missing = [name for name in names if name not in known]
+    text = f'Send {action.get("method", "GET")} {_clip(url)}'
+    if missing:
+        raise _Refused(f'{text}: the environment variable {", ".join(missing)} is not set')
+    try:
+        check_web_url(expand_environment(url, known))
+    except ValueError as exc:
+        raise _Refused(f'Request {_clip(url)}: {str(exc).lower()}') from exc
+    return text + (f' using {", ".join(names)} from the environment' if names else '')
+
+
+def _profile(action, variables):
+    return f'Switch to profile "{action["profile"]}"' + (f', page "{action["page"]}"' if action.get('page') else '')
+
+
+def _set(action, variables):
+    return f'Set variable {action["variable"]} to "{_clip(substitute(str(action.get("value", "")), variables))}"'
+
+
+def _toggle(action, variables):
+    name = action['variable']
+    return f'Switch variable {name} to "{toggled(action, variables.get("var:" + name))}"'
+
+
+def _audio(action, variables):
+    op, target = action.get('op', 'toggle'), action['target']
+    who = target.removeprefix('app:') + ' (its own sound)' if target.startswith('app:') else f'the {target}'
+    if op == 'volume':
+        return f'Set the volume of {who} to {action.get("value")}%'
+    if op in ('up', 'down'):
+        return f'Turn the volume of {who} {op} by {action.get("step", 5)}%'
+    return f'{op.capitalize()} {who}'
+
+
+def _remote_media(action, variables):
+    op = action['op']
+    who = 'the first paired device that is reachable' if action.get('device', 'first') == 'first' else 'a paired device'
+    if op in ('volumeup', 'volumedown'):
+        return f'Turn the volume of {who} {op[6:]} by {action.get("step", 5)}% (KDE Connect)'
+    return f'{PLAYER_WORDS[op]} on {who} (KDE Connect)'
+
+
+def _mouse(action, variables):
+    amount = action.get('amount', 0)
+    return {'left': 'Click the left mouse button', 'right': 'Click the right mouse button',
+            'middle': 'Click the middle mouse button', 'double': 'Double-click the left mouse button',
+            'scroll': f'Scroll {abs(amount)} notch(es) {"up" if amount >= 0 else "down"}',
+            'move': f'Move the pointer by {action.get("x", 0)}, {action.get("y", 0)} pixels',
+            'moveto': f'Move the pointer to {action.get("x")}, {action.get("y")} on the screen'}[action['op']]
+
+
+def _counter(action, variables):
+    step, value = action.get('step', 1), action.get('value', 0)
+    detail = {'inc': f'add {step} to', 'dec': f'subtract {step} from', 'set': f'set to {value}:',
+              'reset': f'reset to {value}:'}[action.get('op', 'inc')]
+    return f'Counter: {detail} {action["name"]}'
+
+
+def _timer(action, variables):
+    seconds = f' for {action["seconds"]} s' if action.get('seconds') else ''
+    notify = f', notify "{_clip(action["notify"])}"' if action.get('notify') else ''
+    return f'Timer {action["name"]}: {action.get("op", "toggle")}{seconds}{notify}'
+
+
+def _clipboard(action, variables):
+    paste = ' and paste it' if action.get('paste') else ''
+    return f'Copy "{_clip(substitute(action["text"], variables))}" to the clipboard{paste}'
+
+
+def _window(action, variables):
+    process = action.get('process', '')
+    who = f'the window of {process}' if process else 'the window in front'
+    return f'{WINDOW_WORDS[action["op"]]} {who}'
+
+
+# The words for each step type; Daemon.act_<type> in tesserad.py runs it. 'open' and 'http' also need what _step has.
+WORDS = {
+    'hotkey': _hotkey, 'text': _text, 'shell': _shell, 'script': _script, 'profile': _profile, 'set': _set,
+    'toggle': _toggle, 'audio': _audio, 'remote_media': _remote_media, 'mouse': _mouse, 'counter': _counter,
+    'timer': _timer, 'clipboard': _clipboard, 'window': _window,
+    'delay': lambda action, _: f'Wait {action.get("ms", 100) / 1000:g} s',
+    'page': lambda action, _: f'Go to page "{action["page"]}"',
+    'folder': lambda action, _: f'Open folder "{action["page"]}"',
+    'back': lambda action, _: 'Go back one level',
+    'home': lambda action, _: 'Go to the first page of the default profile',
+    'press': lambda action, _: f'Press key {action["id"]}',
+    'state': lambda action, _: f'Set the state of key {action["button"]} to {action.get("state", "next")}',
+    'screen': lambda action, _: SCREEN_WORDS[action['show']],
+    'media': lambda action, _: ('Toggle shuffle in the media player' if action['op'] == 'shuffle'
+                                else 'Cycle repeat in the media player'),
+    'profile_lock': lambda action, _: 'Lock or unlock automatic profile switching',
+    'panel_lock': lambda action, _: {'on': 'Lock the panel', 'off': 'Unlock the panel'}.get(
+        action.get('mode'), 'Lock or unlock the panel'),
+    'plugin': lambda action, _: f'Send the command {action["command"]} to the plugin {action["plugin"]}',
+    # kept from the Wi-Fi beta, whose panel runs it; this version skips it
+    'homeassistant': lambda action, _: _clip(f'Skip Home Assistant {action.get("action", "")}: '
+                                             'it runs only on the beta firmware with Wi-Fi'),
+}
 
 
 def _step(action: dict, variables: dict[str, str], environment, locator) -> tuple[bool, str]:
     kind = action.get('type')
-    if kind == 'hotkey':
-        try:
-            split_hotkey(action['keys'])
-        except (ValueError, KeyError) as exc:
-            return False, f'Unknown key combination: {exc}'
-        return True, f'Press {action["keys"]}'
-    if kind == 'text':
-        slow = f' at {action["delay_ms"]} ms per character' if action.get('delay_ms') else ''
-        return True, f'Type "{_clip(substitute(action["text"], variables))}"{slow}'
-    if kind == 'open':
-        target = substitute(action['target'], variables)
-        if URI_SCHEME.match(target):
-            return True, f'Open {_clip(target)}'
-        target = os.path.expandvars(target)
-        # os.startfile also finds a bare name (notepad, mmsys.cpl, code) through PATH and App Paths (winword)
-        found = target if os.path.exists(target) or shutil.which(target, mode=os.F_OK) else locator(target)
-        if found is None and not os.path.splitext(target)[1]:
-            found = locator(target + '.exe')
-        if found is None:
-            return False, f'Open {_clip(target)}: the program or file was not found on this PC'
-        return True, f'Open {_clip(found)}' + ('' if found == target else ' (found in a different place)')
-    if kind == 'shell':
-        try:
-            command = substitute(action['command'], variables, 'shell')
-        except ValueError as exc:
-            return False, str(exc)
-        return True, f'Run the command: {_clip(command)} (timeout {action.get("timeout", 30)} s)'
-    if kind == 'script':
-        try:
-            path = script_path(action['path'])
-        except ValueError as exc:
-            return False, f'Run the script {_clip(action["path"])}: {_clip(str(exc))}'
-        try:
-            command = script_command(path)
-            program = 'cmd' if isinstance(command, str) else os.path.basename(command[0])
-        except ValueError as exc:
-            return False, f'Run the script {_clip(path)}: {exc}'
-        return True, f'Run the script {_clip(path)} with {program} (timeout {action.get("timeout", 30)} s)'
-    if kind == 'http':
-        url = substitute(action['url'], variables, 'url')
-        names = sorted({name for part in (url, *action.get('headers', {}).values(), action.get('body', ''))
-                        for name in ENV_REFERENCE.findall(part)})
-        known = os.environ if environment is None else environment
-        missing = [name for name in names if name not in known]
-        text = f'Send {action.get("method", "GET")} {_clip(url)}'
-        if missing:
-            return False, text + f': the environment variable {", ".join(missing)} is not set'
-        try:
-            check_web_url(expand_environment(url, known))
-        except ValueError as exc:
-            return False, f'Request {_clip(url)}: {str(exc).lower()}'
-        return True, text + (f' using {", ".join(names)} from the environment' if names else '')
-    if kind == 'delay':
-        return True, f'Wait {action.get("ms", 100) / 1000:g} s'
-    if kind in ('page', 'folder'):
-        return True, f'{"Open folder" if kind == "folder" else "Go to page"} "{action["page"]}"'
-    if kind == 'profile':
-        return True, f'Switch to profile "{action["profile"]}"' + (f', page "{action["page"]}"' if action.get('page') else '')
-    if kind == 'back':
-        return True, 'Go back one level'
-    if kind == 'home':
-        return True, 'Go to the first page of the default profile'
-    if kind == 'press':
-        return True, f'Press key {action["id"]}'
-    if kind == 'state':
-        return True, f'Set the state of key {action["button"]} to {action.get("state", "next")}'
-    if kind == 'set':
-        value = _clip(substitute(str(action.get('value', '')), variables))
-        return True, f'Set variable {action["variable"]} to "{value}"'
-    if kind == 'screen':
-        words = {'clock': 'Show the clock screen on the panel', 'keys': 'Show the keys on the panel',
-                 'toggle': 'Switch the panel between the clock and the keys'}
-        return True, words[action['show']]
-    if kind == 'audio':
-        op, target = action.get('op', 'toggle'), action['target']
-        who = target.removeprefix('app:') + ' (its own sound)' if target.startswith('app:') else f'the {target}'
-        if op == 'volume':
-            return True, f'Set the volume of {who} to {action.get("value")}%'
-        if op in ('up', 'down'):
-            return True, f'Turn the volume of {who} {op} by {action.get("step", 5)}%'
-        return True, f'{op.capitalize()} {who}'
-    if kind == 'media':
-        return True, 'Toggle shuffle in the media player' if action['op'] == 'shuffle' else 'Cycle repeat in the media player'
-    if kind == 'remote_media':
-        device = action.get('device', 'first')
-        who = 'the first paired device that is reachable' if device == 'first' else 'a paired device'
-        words = {'playpause': 'Play or pause', 'play': 'Play', 'pause': 'Pause', 'next': 'Skip to the next track', 'previous': 'Go back to the previous track', 'stop': 'Stop'}
-        if action['op'] in ('volumeup', 'volumedown'):
-            return True, f'Turn the volume of {who} {action["op"][6:]} by {action.get("step", 5)}% (KDE Connect)'
-        return True, f'{words[action["op"]]} on {who} (KDE Connect)'
-    if kind == 'mouse':
-        op = action['op']
-        words = {'left': 'Click the left mouse button', 'right': 'Click the right mouse button',
-                 'middle': 'Click the middle mouse button', 'double': 'Double-click the left mouse button',
-                 'scroll': f'Scroll {abs(action.get("amount", 0))} notch(es) {"up" if action.get("amount", 0) >= 0 else "down"}',
-                 'move': f'Move the pointer by {action.get("x", 0)}, {action.get("y", 0)} pixels',
-                 'moveto': f'Move the pointer to {action.get("x")}, {action.get("y")} on the screen'}
-        return True, words[op]
-    if kind == 'counter':
-        op, step, value = action.get('op', 'inc'), action.get('step', 1), action.get('value', 0)
-        detail = {'inc': f'add {step} to', 'dec': f'subtract {step} from', 'set': f'set to {value}:',
-                  'reset': f'reset to {value}:'}[op]
-        return True, f'Counter: {detail} {action["name"]}'
-    if kind == 'timer':
-        seconds = f' for {action["seconds"]} s' if action.get('seconds') else ''
-        notify = f', notify "{_clip(action["notify"])}"' if action.get('notify') else ''
-        return True, f'Timer {action["name"]}: {action.get("op", "toggle")}{seconds}{notify}'
-    if kind == 'profile_lock':
-        return True, 'Lock or unlock automatic profile switching'
-    if kind == 'clipboard':
-        paste = ' and paste it' if action.get('paste') else ''
-        return True, f'Copy "{_clip(substitute(action["text"], variables))}" to the clipboard{paste}'
-    if kind == 'window':
-        process = action.get('process', '')
-        who = f'the window of {process}' if process else 'the window in front'
-        return True, f'{WINDOW_WORDS[action["op"]]} {who}'
-    if kind == 'toggle':
-        name = action['variable']
-        return True, f'Switch variable {name} to "{toggled(action, variables.get("var:" + name))}"'
-    if kind == 'panel_lock':
-        return True, {'on': 'Lock the panel', 'off': 'Unlock the panel'}.get(action.get('mode'), 'Lock or unlock the panel')
-    if kind == 'plugin':
-        return True, f'Send the command {action["command"]} to the plugin {action["plugin"]}'
-    if kind == 'homeassistant':  # kept from the Wi-Fi beta, whose panel runs it; this version skips it
-        return True, _clip(f'Skip Home Assistant {action.get("action", "")}: it runs only on the beta firmware with Wi-Fi')
+    try:
+        if kind == 'open':
+            return True, _open(action, variables, locator)
+        if kind == 'http':
+            return True, _http(action, variables, environment)
+        if kind in WORDS:
+            return True, WORDS[kind](action, variables)
+    except _Refused as refused:
+        return False, str(refused)
     return False, f'Unknown action type {kind!r}'
 
 

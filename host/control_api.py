@@ -93,6 +93,19 @@ def _grid_of(daemon):
     return grid if isinstance(grid, key_grid.Grid) else key_grid.DEFAULT
 
 
+def variable(name, value) -> tuple:
+    """The checked job that sets one variable."""
+    if not isinstance(name, str) or not VARIABLE_NAME.fullmatch(name):
+        raise ApiError('name must be 1-64 letters, digits, dots, dashes or underscores')
+    if not isinstance(value, (str, int, float)) or isinstance(value, bool) or len(str(value)) > MAX_VALUE:
+        raise ApiError(f'value must be text or a number of at most {MAX_VALUE} characters')
+    return 'var', name, str(value)
+
+
+def is_device_name(name) -> bool:
+    return isinstance(name, str) and 0 < len(name.strip()) <= 24 and name.isprintable()
+
+
 class ExclusiveServer(ThreadingHTTPServer):
     # http.server turns SO_REUSEADDR on, and on Windows that lets a second socket bind a port that is in use.
     # Port 0 never needs it; exclusive use keeps another process from taking the port over while the host runs.
@@ -214,26 +227,14 @@ class ControlServer:
 
     # --- request handlers: validate, then queue work for the daemon's worker thread ---
     def set_variable(self, data):
-        name, value = data.get('name'), data.get('value', '')
-        if not isinstance(name, str) or not VARIABLE_NAME.fullmatch(name):
-            raise ApiError('name must be 1-64 letters, digits, dots, dashes or underscores')
-        if not isinstance(value, (str, int, float)) or isinstance(value, bool) or len(str(value)) > MAX_VALUE:
-            raise ApiError(f'value must be text or a number of at most {MAX_VALUE} characters')
-        self.daemon.submit(('var', name, str(value)))
+        self.daemon.submit(variable(data.get('name'), data.get('value', '')))
 
     def set_variables(self, data):
         # Several variables in one request, queued all-or-nothing (used by the AI tool adapters).
         values = data.get('set')
         if not isinstance(values, dict) or not 1 <= len(values) <= 20:
             raise ApiError('set must be an object with 1 to 20 variables')
-        jobs = []
-        for name, value in values.items():
-            if not isinstance(name, str) or not VARIABLE_NAME.fullmatch(name):
-                raise ApiError('name must be 1-64 letters, digits, dots, dashes or underscores')
-            if not isinstance(value, (str, int, float)) or isinstance(value, bool) or len(str(value)) > MAX_VALUE:
-                raise ApiError(f'value must be text or a number of at most {MAX_VALUE} characters')
-            jobs.append(('var', name, str(value)))
-        self.daemon.submit(*jobs)
+        self.daemon.submit(*[variable(name, value) for name, value in values.items()])
 
     def press(self, data):
         button = _button(data, _grid_of(self.daemon))
@@ -302,7 +303,7 @@ class ControlServer:
             raise ApiError('ssid must be the network name, 1 to 32 characters')
         if not isinstance(password, str) or len(password) > 64 or (password and len(password) < 8):
             raise ApiError('password must be empty (an open network) or 8 to 64 characters')
-        if name is not None and (not isinstance(name, str) or not 0 < len(name.strip()) <= 24 or not name.isprintable()):
+        if name is not None and not is_device_name(name):
             raise ApiError('name must be 1 to 24 printable characters')
         return self._wifi(self.daemon.wifi_pair, ssid, password, name.strip() if name else None)
 
@@ -325,7 +326,7 @@ class ControlServer:
 
     def wifi_server(self, data):
         name = data.get('name', 'Zima server')
-        if not isinstance(name, str) or not 0 < len(name.strip()) <= 24 or not name.isprintable():
+        if not is_device_name(name):
             raise ApiError('name must be 1 to 24 printable characters')
         return self._wifi(self.daemon.wifi_add_server, name.strip())
 

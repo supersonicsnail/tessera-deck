@@ -150,28 +150,26 @@ def build_parser() -> argparse.ArgumentParser:
 
 def run(arguments: argparse.Namespace, info: dict):
     command = arguments.command
-    if command == 'var':
-        return call(info, 'POST', '/v1/var', {'name': arguments.name, 'value': arguments.value})
-    if command == 'press':
-        return call(info, 'POST', '/v1/press', {'button': arguments.button})
-    if command in ('ok', 'alert'):
-        return call(info, 'POST', '/v1/feedback', {'button': arguments.button, 'ok': command == 'ok'})
-    if command == 'page':
-        data = {'profile': arguments.profile}
-        if arguments.page:
-            data['page'] = arguments.page
-        return call(info, 'POST', '/v1/page', data)
-    if command == 'state':
-        return call(info, 'POST', '/v1/state', {'button': arguments.button, 'state': arguments.state})
-    if command in ('wake', 'dim'):
-        return call(info, 'POST', '/v1/display', {'action': command})
-    if command == 'say':
-        return call(info, 'POST', '/v1/notify', {'text': ' '.join(arguments.text), 'level': arguments.level,
-                                                  'seconds': arguments.seconds})
+    if command in ('status', 'get'):
+        return call(info, 'GET', '/v1/state')
     if command == 'adapter':
         updates = adapter_updates(arguments, sys.stdin)
         return call(info, 'POST', '/v1/vars', {'set': updates}) if updates else {'ok': True}
-    return call(info, 'GET', '/v1/state')
+    route, names = {'var': ('var', ('name', 'value')), 'press': ('press', ('button',)),
+                    'ok': ('feedback', ('button',)), 'alert': ('feedback', ('button',)),
+                    'page': ('page', ('profile', 'page')), 'state': ('state', ('button', 'state')),
+                    'wake': ('display', ()), 'dim': ('display', ()),
+                    'say': ('notify', ('text', 'level', 'seconds'))}[command]
+    data = {name: getattr(arguments, name) for name in names}
+    if command in ('ok', 'alert'):
+        data['ok'] = command == 'ok'
+    elif command in ('wake', 'dim'):
+        data['action'] = command
+    elif command == 'say':
+        data['text'] = ' '.join(data['text'])
+    elif command == 'page' and not data['page']:
+        del data['page']
+    return call(info, 'POST', f'/v1/{route}', data)
 
 
 def adapter_updates(arguments: argparse.Namespace, stdin) -> dict:

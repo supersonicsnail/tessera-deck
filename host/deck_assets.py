@@ -4,6 +4,7 @@ from platform_support import load
 import hashlib
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import re
 import struct
@@ -25,12 +26,63 @@ def is_remote_target(target):
 
     Looking one up sends the user's Windows (NTLM) sign-in to that host, so icons are never read from one.
     """
-    import os
     text = os.path.expandvars(target.strip()).replace('/', '\\')
     if text.startswith('\\\\'):
         return not re.match(r'\\\\\?\\[A-Za-z]:\\', text)  # \\?\C:\... is a long local path
     scheme = re.match(r'([A-Za-z][A-Za-z0-9+.-]+):', text)  # one letter is a drive
     return bool(scheme) and scheme.group(1).lower() != 'shell'
+
+
+def read_frames(raw, size):
+    """(frames, durations in ms, frames in the file) of a picture: at most MAX_FRAMES, each fitted in size x size."""
+    from PIL import Image, ImageOps
+    frames, durations = [], []
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', Image.DecompressionBombWarning)
+            # formats= keeps every other Pillow decoder (EPS, TGA, ...) away from a file the user drops in
+            with Image.open(BytesIO(raw), formats=('PNG', 'JPEG', 'GIF', 'WEBP')) as image:
+                if image.format not in ('PNG', 'JPEG', 'GIF', 'WEBP') or image.width * image.height > 16_000_000:
+                    raise ValueError('Use PNG, JPEG, GIF or WebP, at most 16 megapixels')
+                count = getattr(image, 'n_frames', 1)
+                if count > 240:
+                    raise ValueError('The animation can have at most 240 frames')
+                step = max(1, (count + MAX_FRAMES - 1) // MAX_FRAMES)
+                for index in range(count):
+                    image.seek(index)
+                    duration = max(40, min(10000, int(image.info.get('duration', 100))))
+                    if index % step == 0:
+                        canvas = Image.new('RGBA', (size, size))
+                        frame = ImageOps.exif_transpose(image).convert('RGBA')
+                        frame = ImageOps.contain(frame, (size, size), Image.Resampling.LANCZOS)
+                        canvas.alpha_composite(frame, ((size-frame.width)//2, (size-frame.height)//2))
+                        frames.append(canvas)
+                        durations.append(duration)
+                    else:
+                        durations[-1] = min(60000, durations[-1] + duration)
+    except (Image.UnidentifiedImageError, Image.DecompressionBombError,
+            Image.DecompressionBombWarning, OSError, SyntaxError, IndexError, EOFError, struct.error) as exc:
+        raise ValueError('The image could not be read as PNG, JPEG, GIF or WebP') from exc
+    return frames, durations, count
+
+
+def panel_image(frames, durations, size):
+    """The panel's .adimg format: per frame its duration and run-length encoded BGRA pixels."""
+    blob = bytearray(b'ADI1' + bytes((size, size, len(frames))))
+    for frame, duration in zip(frames, durations, strict=False):
+        pixels = frame.tobytes('raw', 'BGRA')
+        encoded = bytearray()
+        at = 0
+        while at < len(pixels):
+            pixel = pixels[at:at+4]
+            run = 1
+            while run < 255 and at + 4*run < len(pixels) and pixels[at+4*run:at+4*run+4] == pixel:
+                run += 1
+            encoded.extend(bytes((run,)) + pixel)
+            at += 4*run
+        blob.extend(struct.pack('<HI', duration, len(encoded)))
+        blob.extend(encoded)
+    return blob
 
 
 class Assets:
@@ -39,15 +91,16 @@ class Assets:
         self._resolved = {}
         self._variants = {}
 
-    def read(self, name):
+    def file(self, name, suffix):
         if not ID.fullmatch(name):
             raise ValueError('Invalid image ID')
-        return (self.root / (name[3:] + '.adimg')).read_bytes()
+        return self.root / (name[3:] + suffix)
+
+    def read(self, name):
+        return self.file(name, '.adimg').read_bytes()
 
     def preview(self, name):
-        if not ID.fullmatch(name):
-            raise ValueError('Invalid image ID')
-        return (self.root / (name[3:] + '.png')).read_bytes()
+        return self.file(name, '.png').read_bytes()
 
     def panel_icon(self, name, size):
         """Keep the profile's master intact. Each panel gets a hash of its own rendered pixels."""
@@ -64,51 +117,11 @@ class Assets:
         return self._variants[key]
 
     def import_image(self, data, size=SIZE):
-        from PIL import Image, ImageOps
         raw = base64.b64decode(data, validate=True)
         if not raw or len(raw) > 8 * 1024 * 1024:
             raise ValueError('Use an image file of at most 8 MB')
-        frames, durations = [], []
-        try:
-            with warnings.catch_warnings():
-                warnings.simplefilter('error', Image.DecompressionBombWarning)
-                # formats= keeps every other Pillow decoder (EPS, TGA, ...) away from a file the user drops in
-                with Image.open(BytesIO(raw), formats=('PNG', 'JPEG', 'GIF', 'WEBP')) as image:
-                    if image.format not in ('PNG', 'JPEG', 'GIF', 'WEBP') or image.width * image.height > 16_000_000:
-                        raise ValueError('Use PNG, JPEG, GIF or WebP, at most 16 megapixels')
-                    count = getattr(image, 'n_frames', 1)
-                    if count > 240:
-                        raise ValueError('The animation can have at most 240 frames')
-                    step = max(1, (count + MAX_FRAMES - 1) // MAX_FRAMES)
-                    for index in range(count):
-                        image.seek(index)
-                        duration = max(40, min(10000, int(image.info.get('duration', 100))))
-                        if index % step == 0:
-                            canvas = Image.new('RGBA', (size, size))
-                            frame = ImageOps.exif_transpose(image).convert('RGBA')
-                            frame = ImageOps.contain(frame, (size, size), Image.Resampling.LANCZOS)
-                            canvas.alpha_composite(frame, ((size-frame.width)//2, (size-frame.height)//2))
-                            frames.append(canvas)
-                            durations.append(duration)
-                        else:
-                            durations[-1] = min(60000, durations[-1] + duration)
-        except (Image.UnidentifiedImageError, Image.DecompressionBombError,
-                Image.DecompressionBombWarning, OSError, SyntaxError, IndexError, EOFError, struct.error) as exc:
-            raise ValueError('The image could not be read as PNG, JPEG, GIF or WebP') from exc
-        blob = bytearray(b'ADI1' + bytes((size, size, len(frames))))
-        for frame, duration in zip(frames, durations, strict=False):
-            pixels = frame.tobytes('raw', 'BGRA')
-            encoded = bytearray()
-            at = 0
-            while at < len(pixels):
-                pixel = pixels[at:at+4]
-                run = 1
-                while run < 255 and at + 4*run < len(pixels) and pixels[at+4*run:at+4*run+4] == pixel:
-                    run += 1
-                encoded.extend(bytes((run,)) + pixel)
-                at += 4*run
-            blob.extend(struct.pack('<HI', duration, len(encoded)))
-            blob.extend(encoded)
+        frames, durations, count = read_frames(raw, size)
+        blob = panel_image(frames, durations, size)
         name = hashlib.sha256(blob).hexdigest()[:12]
         self.root.mkdir(parents=True, exist_ok=True)
         # The name is the content's hash, so a file that exists already holds these bytes. Rewriting it in place
@@ -159,7 +172,8 @@ class Assets:
         if cached is None or cached[1] < time.monotonic():
             found = self.rebuild_from_actions(button)
             # no program icon: a neutral app window, not the check mark that reads as "done"
-            cached = self._resolved[key] = (found or FALLBACK_APP_ICON, float('inf') if found else time.monotonic() + RETRY_SECONDS)
+            cached = (found, float('inf')) if found else (FALLBACK_APP_ICON, time.monotonic() + RETRY_SECONDS)
+            self._resolved[key] = cached
         return cached[0]
 
     def heal(self, config):
@@ -189,7 +203,6 @@ class Assets:
         output = BytesIO()
         image.save(output, format='PNG')
         return self.import_image(base64.b64encode(output.getvalue()).decode())
-
 
     def export(self, config):
         names = set()

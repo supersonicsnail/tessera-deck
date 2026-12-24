@@ -139,11 +139,9 @@ class LiveState:
         with self._lock:
             if name not in self.counters and len(self.counters) >= MAX_COUNTERS:
                 raise ValueError('Too many counters')
-            step = action.get('step', 1)
-            if op == 'inc':
-                value = self.counters.get(name, 0) + step
-            elif op == 'dec':
-                value = self.counters.get(name, 0) - step
+            if op in ('inc', 'dec'):
+                step = action.get('step', 1)
+                value = self.counters.get(name, 0) + (step if op == 'inc' else -step)
             else:  # set and reset both go to `value` (reset defaults to 0)
                 value = action.get('value', 0)
             low, high = action.get('min'), action.get('max')
@@ -168,17 +166,18 @@ class LiveState:
             timer = self.timers.get(name)
             if timer is None and len(self.timers) >= MAX_TIMERS:
                 raise ValueError('Too many timers')
-            seconds = action.get('seconds') or (timer or {}).get('duration')
+            before = timer or {}
+            seconds = action.get('seconds') or before.get('duration')
             now = self._clock()
             if op == 'toggle':
-                op = {'running': 'pause', 'paused': 'resume'}.get((timer or {}).get('state'), 'start')
+                op = {'running': 'pause', 'paused': 'resume'}.get(before.get('state'), 'start')
             if op == 'start':
                 if not seconds:
                     raise ValueError('timer: start needs seconds')
                 self.timers[name] = {'state': 'running', 'duration': seconds, 'remaining': float(seconds),
-                                     'ends_at': now + seconds, 'notify': action.get('notify', (timer or {}).get('notify', '')),
-                                     'sound': action.get('sound', (timer or {}).get('sound', False)),
-                                     'actions': action.get('actions', (timer or {}).get('actions', []))}
+                                     'ends_at': now + seconds, 'notify': action.get('notify', before.get('notify', '')),
+                                     'sound': action.get('sound', before.get('sound', False)),
+                                     'actions': action.get('actions', before.get('actions', []))}
             elif timer is None:
                 raise ValueError(f'timer {name} has not been started')
             elif op == 'pause' and timer['state'] == 'running':
@@ -222,13 +221,8 @@ class LiveState:
             values = {f'counter:{name}': str(value) for name, value in self.counters.items()}
             for name, timer in self.timers.items():
                 state = timer['state']
-                if state == 'done':
-                    text = 'DONE'
-                elif state == 'idle':
-                    text = clock_text(float(timer['duration']))
-                else:
-                    text = clock_text(self.remaining(name) or 0)
-                values[f'timer:{name}'] = text
+                left = timer['duration'] if state == 'idle' else self.remaining(name)
+                values[f'timer:{name}'] = 'DONE' if state == 'done' else clock_text(left)
                 values[f'timer-state:{name}'] = state.upper()
             return values
 

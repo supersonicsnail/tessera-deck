@@ -45,6 +45,13 @@ def _load(name: str, raw: dict, load: str, temp: str, extra: str = '') -> dict:
     return {'label': f'{name} {value:.0f}%', 'sub': ' · '.join(parts) or 'Load', 'progress': _percent(value)}
 
 
+def _level(level, name: str, missing: str, label: str, sub: str) -> dict:
+    """A sound level: `name` and `missing` without a reading, else `label` with the level put in."""
+    if level is None:
+        return {'label': name, 'sub': missing}
+    return {'label': label.format(level), 'sub': sub, 'progress': _percent(level)}
+
+
 def clock_text(now: datetime, twelve: bool = False) -> str:
     """'14:32', or '2:32 PM' on a 12-hour clock (Panel -> Display -> Clock format)."""
     if not twelve:
@@ -70,26 +77,17 @@ def content(kind: str, now: datetime, raw: dict, audio: dict, t3: dict, twelve: 
         return {'label': 'RAM', 'sub': 'No reading'} if value is None else {'label': f'RAM {value:.0f}%', 'sub': 'Memory in use', 'progress': _percent(value)}
     if kind == 'network':
         return {'label': _rate(raw.get('net_down') or 0), 'sub': 'Up ' + _rate(raw.get('net_up') or 0)}  # the title is the download; the panel font has no arrows
-    if kind in ('discord_volume', 'mic_level'):
-        mic = kind == 'mic_level'
-        label = 'Default mic' if mic else 'Discord'
-        level = audio.get(kind)
-        if level is None:
-            return {'label': label, 'sub': 'No mic reading' if mic else 'No audio session'}
-        sub = 'System muted' if mic and audio.get('mic_muted') else ('Input level' if mic else 'App volume')
-        return {'label': f'{label} {level}%', 'sub': sub, 'progress': _percent(level)}
+    if kind == 'discord_volume':
+        return _level(audio.get(kind), 'Discord', 'No audio session', 'Discord {}%', 'App volume')
+    if kind == 'mic_level':
+        return _level(audio.get(kind), 'Default mic', 'No mic reading', 'Default mic {}%',
+                      'System muted' if audio.get('mic_muted') else 'Input level')
     if kind == 'pc_volume':
-        level = audio.get('volume')
-        if level is None:
-            return {'label': 'PC volume', 'sub': 'No sound device'}
-        return {'label': f'PC {level}%', 'sub': 'System muted' if audio.get('speaker_muted') else 'Speaker volume',
-                'progress': _percent(level)}
+        return _level(audio.get('volume'), 'PC volume', 'No sound device', 'PC {}%',
+                      'System muted' if audio.get('speaker_muted') else 'Speaker volume')
     if kind == 'volume':
-        level = audio.get('volume')
-        if level is None:
-            return {'label': 'Volume', 'sub': 'No sound device'}
-        return {'label': 'Muted' if audio.get('speaker_muted') else f'{level}%',
-                'sub': 'Volume · mic off' if audio.get('mic_muted') else 'Volume · mic on', 'progress': _percent(level)}
+        return _level(audio.get('volume'), 'Volume', 'No sound device', 'Muted' if audio.get('speaker_muted') else '{}%',
+                      'Volume · mic off' if audio.get('mic_muted') else 'Volume · mic on')
     if kind == 't3':  # t3: T3Service.state, the lanes the panel's T3 screen shows
         lanes = t3.get('lanes') or []
         waiting = [lane.get('n', '') for lane in lanes if lane.get('s') == 'w']
