@@ -102,6 +102,16 @@ print(len(loaded & files), sorted(str(path) for path in loaded - files if host i
         self.assertGreater(int(count), 30)
         self.assertEqual(missing, '[]')
 
+    def test_build_id_is_stable_through_a_linked_installation_folder(self):
+        alias = temp_folder(self) / 'linked-install'
+        try:
+            alias.symlink_to(tessera_app.ROOT, target_is_directory=True)
+        except OSError as exc:
+            self.skipTest(f'Directory links unavailable: {exc}')
+        expected = tessera_app.editor_build_id()
+        with patch.object(tessera_app, 'WEB', alias / 'host/editor'):
+            self.assertEqual(tessera_app.editor_build_id(), expected)
+
     def test_a_change_in_any_of_its_files_is_another_build(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

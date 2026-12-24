@@ -11,6 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 import os
+import tempfile
 import threading
 import time
 import types

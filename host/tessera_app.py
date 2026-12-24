@@ -60,7 +60,7 @@ def editor_build_files():
     """Every file the long-lived editor imports or caches. Whole folders, so a new module cannot be left out."""
     host = ROOT / 'host'
     return sorted([*host.glob('*.py'), *host.glob('platform_*/*.py'), host / 'action_packs.json',
-                   ROOT / 'vendor/lucide/catalog.json', *(path for path in WEB.iterdir() if path.is_file())])
+                   ROOT / 'vendor/lucide/catalog.json', *(path for path in (host / 'editor').iterdir() if path.is_file())])
 
 
 def editor_build_id():
