@@ -17,9 +17,11 @@
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "nvs.h"
+#include "nvs_keep.h"
 #include "link/host_link.h"
 #include "link/link_server.h"
 #include "link/link_watchdog.h"
+#include "link/noise.h"
 #include "lwip/etharp.h"
 #include "lwip/netif.h"
 #include "mdns.h"
@@ -29,7 +31,6 @@
 #define BOARD_ID_TEXT "tessera-p4-ws10"
 #define STR2(x) #x
 #define STR(x) STR2(x)
-#define PROTOCOL_TEXT STR(TESSERA_PROTOCOL)
 
 /* Every Wi-Fi and hosted call runs on this one task; event handlers and timers only post to its queue.
  * No ESP_ERROR_CHECK anywhere: a failing C5 only makes Wi-Fi unavailable, never the panel.
@@ -37,7 +38,7 @@
  * Never log the password, the line that carried it, or a wifi_config_t. */
 
 static const char *TAG = "tessera_wifi";
-static const char *NAMESPACE = "tessera_net"; /* the boot guard only */
+static const char *NAMESPACE = "tessera_net", *GUARD_KEY = "boot_guard";
 
 #define START_DELAY_MS 3000
 #define INIT_TIMEOUT_US (15LL * 1000000)
@@ -80,17 +81,19 @@ static wifi_svc_scan_t s_scan;         /* these three under s_lock */
 static wifi_svc_network_t s_networks[WIFI_SVC_NETWORKS_MAX];
 static int s_network_count;
 
-/* Task-only state. */
-static bool s_stack_up;        /* netif, event loop, hosted and esp_wifi_init done */
-static bool s_hosted_up;       /* esp_hosted_init was called and not undone */
-static bool s_scan_started;    /* esp_wifi_start was only for a scan: no network is stored */
+/* Only the task uses what follows. This part is the hosted stack's, and is cleared when that is taken down: */
+static struct {
+    bool hosted_up;     /* esp_hosted_init was called and not undone */
+    bool stack_up;      /* netif, event loop, hosted and esp_wifi_init done */
+    bool started;       /* esp_wifi_start called and not stopped */
+    bool scan_started;  /* esp_wifi_start was only for a scan: no network is stored */
+    bool scan_waits;    /* AD_WIFI_SCAN came while `looking` and goes first when that is done */
+    bool looking;       /* a scan for the stored network's access points runs; the best one is joined after it */
+    bool was_connected; /* had an address since the last connect attempt began */
+} s_radio;
 static link_watchdog_t s_watchdog;
-static bool s_started;         /* esp_wifi_start called and not stopped */
-static bool s_was_connected;   /* had an address since the last connect attempt began */
 static bool s_busy;            /* a device is connected: no power save */
-static bool s_looking;         /* a scan for the stored network's access points runs; the best one is joined after it */
 static wifi_ap_record_t s_best; /* what the last look chose; primary 0 when it found nothing */
-static bool s_scan_waits;      /* AD_WIFI_SCAN came meanwhile and goes first when that is done */
 static bool s_announced;       /* mDNS and the link server are running */
 static int64_t s_own_disconnect_us; /* when this task last called esp_wifi_disconnect or esp_wifi_stop */
 static int s_auth_fails, s_no_ap_fails, s_backoff_step;
@@ -118,9 +121,7 @@ static void set_state(wifi_svc_state_t state, wifi_svc_reason_t reason)
 static void set_ssid(const char *ssid)
 {
     portENTER_CRITICAL(&s_lock);
-    if (strncmp(s_status.ssid, ssid, sizeof(s_status.ssid)) != 0) {
-        strlcpy(s_status.ssid, ssid, sizeof(s_status.ssid));
-    }
+    strlcpy(s_status.ssid, ssid, sizeof(s_status.ssid));
     portEXIT_CRITICAL(&s_lock);
 }
 
@@ -134,7 +135,7 @@ static int8_t read_rssi(void)
 static void set_rssi(int8_t rssi)
 {
     portENTER_CRITICAL(&s_lock);
-    if (s_status.state == WIFI_SVC_CONNECTED) s_status.rssi = rssi; /* not a version bump */
+    if (s_status.state == WIFI_SVC_CONNECTED) s_status.rssi = rssi;
     portEXIT_CRITICAL(&s_lock);
 }
 
@@ -148,10 +149,9 @@ void wifi_service_status(wifi_svc_status_t *out)
 
 bool wifi_service_connected(void)
 {
-    portENTER_CRITICAL(&s_lock);
-    const bool connected = s_status.state == WIFI_SVC_CONNECTED;
-    portEXIT_CRITICAL(&s_lock);
-    return connected;
+    wifi_svc_status_t now;
+    wifi_service_status(&now);
+    return now.state == WIFI_SVC_CONNECTED;
 }
 
 const char *wifi_service_state_name(wifi_svc_state_t state)
@@ -179,25 +179,8 @@ const char *wifi_service_reason_name(wifi_svc_reason_t reason)
     }
 }
 
-/* ---- storage ---- */
-
-static void wipe(void *data, size_t size)
-{
-    volatile unsigned char *bytes = (volatile unsigned char *)data;
-    while (size--) *bytes++ = 0;
-}
-
-static void guard_write(uint8_t value)
-{
-    nvs_handle_t handle;
-    if (nvs_open(NAMESPACE, NVS_READWRITE, &handle) != ESP_OK) return;
-    uint8_t current = 0;
-    if (nvs_get_u8(handle, "boot_guard", &current) != ESP_OK || current != value) {
-        if (nvs_set_u8(handle, "boot_guard", value) == ESP_OK) nvs_commit(handle);
-    }
-    nvs_close(handle);
-}
-
+/* Set while the Wi-Fi chip is being brought up: a crash meanwhile turns Wi-Fi off on the next boot. */
+static void guard_write(uint8_t value) { nvs_keep_u8(NAMESPACE, GUARD_KEY, value); }
 
 /* ---- events, timers ---- */
 
@@ -257,6 +240,13 @@ static void timer_once(esp_timer_handle_t timer, int64_t delay_us)
     esp_timer_start_once(timer, (uint64_t)delay_us);
 }
 
+static void timer_every(esp_timer_handle_t timer, int64_t period_us)
+{
+    if (!timer) return;
+    esp_timer_stop(timer);
+    esp_timer_start_periodic(timer, (uint64_t)period_us);
+}
+
 static void timer_stop(esp_timer_handle_t timer)
 {
     if (timer) esp_timer_stop(timer);
@@ -295,25 +285,23 @@ static bool crashed_last_boot(void)
 
 static void read_identity(void)
 {
-    uint8_t mac[6] = {0};  /* only for the log */
+    uint8_t mac[6];
+    if (esp_wifi_get_mac(WIFI_IF_STA, mac) == ESP_OK)
+        ESP_LOGI(TAG, "Wi-Fi MAC %02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     esp_hosted_coprocessor_fwver_t version;
     memset(&version, 0, sizeof(version));
-    const bool have_mac = esp_wifi_get_mac(WIFI_IF_STA, mac) == ESP_OK;
-    const bool have_version = esp_hosted_get_coprocessor_fwversion(&version) == 0;
-    char text[16] = "";
-    if (have_version)
+    if (esp_hosted_get_coprocessor_fwversion(&version) == 0) {
+        char text[16];
         snprintf(text, sizeof(text), "%u.%u.%u", (unsigned)(version.major1 % 1000), (unsigned)(version.minor1 % 1000),
                  (unsigned)(version.patch1 % 1000));
-    portENTER_CRITICAL(&s_lock);
-    if (have_version) strlcpy(s_status.cp_version, text, sizeof(s_status.cp_version));
-    portEXIT_CRITICAL(&s_lock);
-    if (have_version) {
+        portENTER_CRITICAL(&s_lock);
+        strlcpy(s_status.cp_version, text, sizeof(s_status.cp_version));
+        portEXIT_CRITICAL(&s_lock);
         ESP_LOGI(TAG, "C5 ESP-Hosted %s, host %d.%d", text, ESP_HOSTED_VERSION_MAJOR_1, ESP_HOSTED_VERSION_MINOR_1);
         if (version.major1 != ESP_HOSTED_VERSION_MAJOR_1 || version.minor1 != ESP_HOSTED_VERSION_MINOR_1)
             ESP_LOGW(TAG, "C5 firmware %s does not match the host's ESP-Hosted %d.%d", text, ESP_HOSTED_VERSION_MAJOR_1,
                      ESP_HOSTED_VERSION_MINOR_1);
     }
-    if (have_mac) ESP_LOGI(TAG, "Wi-Fi MAC %02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     /* The name the laptop looks for (docs/WIFI.md): DHCP and mDNS agree on it. */
     esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
     if (netif) esp_netif_set_hostname(netif, "tessera");
@@ -326,12 +314,21 @@ static void own_disconnect(bool stop)
     else esp_wifi_disconnect();
 }
 
+static void set_power_save(void) { esp_wifi_set_ps(s_busy ? WIFI_PS_NONE : WIFI_PS_MAX_MODEM); }
+
+static void stop_looking(void)
+{
+    if (!s_radio.looking) return;
+    s_radio.looking = false;
+    esp_wifi_scan_stop();
+}
+
 /* Undoes the hosted stack, dead or alive. esp_hosted_init after it pulls the C5's reset line (GPIO54) again. */
 static void hosted_down(void)
 {
     s_going_down = true;
-    if (s_hosted_up) esp_hosted_deinit();
-    s_hosted_up = s_stack_up = s_started = s_was_connected = s_scan_started = s_looking = s_scan_waits = false;
+    if (s_radio.hosted_up) esp_hosted_deinit();
+    memset(&s_radio, 0, sizeof(s_radio));
     vTaskDelay(pdMS_TO_TICKS(100)); /* its disconnect and stop events */
     s_going_down = false;
 }
@@ -339,7 +336,7 @@ static void hosted_down(void)
 /* Netif, event loop, the C5 and esp_wifi_init. Sets FAILED and returns false when any of it fails. */
 static bool bring_up(void)
 {
-    if (s_stack_up) return true;
+    if (s_radio.stack_up) return true;
     ESP_LOGI(TAG, "Starting Wi-Fi; DMA heap free %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA));
     static bool netif_ready = false;
     if (!netif_ready) {
@@ -365,7 +362,7 @@ static bool bring_up(void)
     if (!s_ever_connected) guard_write(1); /* later a crash restarts the panel, and that start is guarded */
     s_bringing_up = true;
     timer_once(s_init_timer, INIT_TIMEOUT_US);
-    s_hosted_up = true;
+    s_radio.hosted_up = true;
     bool up = esp_hosted_init() == 0 && esp_hosted_connect_to_slave() == 0;
     const wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
     const esp_err_t result = up ? esp_wifi_init(&init) : ESP_FAIL;
@@ -379,7 +376,7 @@ static bool bring_up(void)
         set_state(WIFI_SVC_FAILED, WIFI_REASON_NO_COPROCESSOR);
         return false;
     }
-    s_stack_up = true;
+    s_radio.stack_up = true;
     wifi_svc_status_t now;
     wifi_service_status(&now);
     /* A C5 slower than INIT_TIMEOUT_US: the init timer already reported it missing. */
@@ -402,7 +399,7 @@ static esp_err_t load_config(const wifi_ap_record_t *ap)
     memcpy(config.sta.password, credentials.password, strlen(credentials.password));
     config.sta.threshold.authmode = credentials.password[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
     config.sta.pmf_cfg.capable = true;
-    wipe(&credentials, sizeof(credentials));
+    noise_wipe(&credentials, sizeof(credentials));
     if (ap) {
         config.sta.bssid_set = true;
         memcpy(config.sta.bssid, ap->bssid, sizeof(config.sta.bssid));
@@ -414,7 +411,7 @@ static esp_err_t load_config(const wifi_ap_record_t *ap)
         config.sta.threshold.rssi_5g_adjustment = PREFER_5GHZ_DB;
     }
     const esp_err_t result = esp_wifi_set_config(WIFI_IF_STA, &config);
-    wipe(&config, sizeof(config));
+    noise_wipe(&config, sizeof(config));
     return result;
 }
 
@@ -435,7 +432,7 @@ static void look_and_join(void)
         set_state(WIFI_SVC_FAILED, WIFI_REASON_STORAGE);
         return;
     }
-    wipe(credentials.password, sizeof(credentials.password));
+    noise_wipe(credentials.password, sizeof(credentials.password));
     const wifi_scan_config_t config = {
         .ssid = (uint8_t *)credentials.ssid,
         .scan_type = WIFI_SCAN_TYPE_ACTIVE,
@@ -443,8 +440,8 @@ static void look_and_join(void)
          * point in 3 looks of 5; this hears at least two. */
         .scan_time = {.active = {.min = 40, .max = 80}, .passive = 250},
     };
-    s_looking = esp_wifi_scan_start(&config, false) == ESP_OK;
-    if (s_looking) timer_once(s_scan_timer, SCAN_TIMEOUT_US);
+    s_radio.looking = esp_wifi_scan_start(&config, false) == ESP_OK;
+    if (s_radio.looking) timer_once(s_scan_timer, SCAN_TIMEOUT_US);
     else join(NULL);
 }
 
@@ -461,7 +458,7 @@ static void scan_begin(void);
 
 static void look_done(void)
 {
-    s_looking = false;
+    s_radio.looking = false;
     timer_stop(s_scan_timer);
     uint16_t total = 0;
     if (esp_wifi_scan_get_ap_num(&total) != ESP_OK) total = 0;
@@ -475,7 +472,7 @@ static void look_done(void)
     int best_score = 0;
     link_wifi_t credentials;
     const bool password = link_store_wifi(&credentials) && credentials.password[0];
-    wipe(&credentials, sizeof(credentials));
+    noise_wipe(&credentials, sizeof(credentials));
     for (int i = 0; i < total; ++i) {
         if (!fits(records[i].authmode, password)) continue;
         const int score = records[i].rssi + (records[i].primary > 14 ? PREFER_5GHZ_DB : 0);
@@ -485,8 +482,8 @@ static void look_done(void)
             best_score = score;
         }
     }
-    if (s_scan_waits) {
-        s_scan_waits = false;
+    if (s_radio.scan_waits) {
+        s_radio.scan_waits = false;
         scan_begin(); /* scan_end tries to join again */
     } else {
         join(s_best.primary ? &s_best : NULL);
@@ -503,19 +500,19 @@ static void apply_and_connect(void)
         return;
     }
     set_ssid(credentials.ssid);
-    wipe(&credentials, sizeof(credentials));
+    noise_wipe(&credentials, sizeof(credentials));
     if (!bring_up()) {
         timer_once(s_recover_timer, RECOVER_RETRY_US);
         return;
     }
-    if (s_started) own_disconnect(false);
+    if (s_radio.started) own_disconnect(false);
     esp_err_t result = esp_wifi_set_storage(WIFI_STORAGE_RAM);
     if (result == ESP_OK) result = esp_wifi_set_mode(WIFI_MODE_STA);
     if (result == ESP_OK) result = load_config(NULL);
-    if (result == ESP_OK) esp_wifi_set_ps(s_busy ? WIFI_PS_NONE : WIFI_PS_MAX_MODEM);
-    if (result == ESP_OK && !s_started) {
+    if (result == ESP_OK) set_power_save();
+    if (result == ESP_OK && !s_radio.started) {
         result = esp_wifi_start(); /* joins on WIFI_EVENT_STA_START */
-        s_started = result == ESP_OK;
+        s_radio.started = result == ESP_OK;
     } else if (result == ESP_OK) {
         look_and_join();
     }
@@ -619,15 +616,15 @@ static void scan_end(wifi_svc_scan_t state)
 {
     timer_stop(s_scan_timer);
     set_scan(state);
-    if (s_scan_started) { /* no network is stored: the radio goes off again */
-        s_scan_started = false;
+    if (s_radio.scan_started) { /* no network is stored: the radio goes off again */
+        s_radio.scan_started = false;
         if (!s_wanted) {
             own_disconnect(true);
-            s_started = false;
+            s_radio.started = false;
         }
     }
     if (!s_wanted) set_state(WIFI_SVC_OFF, WIFI_REASON_NONE);
-    else if (s_started && !wifi_service_connected()) schedule_retry(1000); /* it was still joining */
+    else if (s_radio.started && !wifi_service_connected()) schedule_retry(1000); /* it was still joining */
 }
 
 static void scan_begin(void)
@@ -638,11 +635,11 @@ static void scan_begin(void)
         return;
     }
     esp_err_t result = ESP_OK;
-    if (!s_started) {
+    if (!s_radio.started) {
         esp_wifi_set_storage(WIFI_STORAGE_RAM);
         result = esp_wifi_set_mode(WIFI_MODE_STA);
         if (result == ESP_OK) result = esp_wifi_start();
-        s_started = s_scan_started = result == ESP_OK;
+        s_radio.started = s_radio.scan_started = result == ESP_OK;
     } else if (!wifi_service_connected()) {
         timer_stop(s_retry_timer);
         own_disconnect(false); /* it cannot look around while it joins */
@@ -717,7 +714,7 @@ static void announce(void)
     if (mdns_init() == ESP_OK) {
         mdns_hostname_set("tessera");
         mdns_instance_name_set("Tessera panel");
-        mdns_txt_item_t txt[] = {{"board", BOARD_ID_TEXT}, {"protocol", PROTOCOL_TEXT}};
+        mdns_txt_item_t txt[] = {{"board", BOARD_ID_TEXT}, {"protocol", STR(TESSERA_PROTOCOL)}};
         mdns_service_add(NULL, "_tessera", "_tcp", LINK_PORT, txt, sizeof(txt) / sizeof(txt[0]));
     } else {
         ESP_LOGW(TAG, "mDNS did not start: the laptop can still connect by address");
@@ -771,7 +768,7 @@ static void on_disconnected(uint16_t reason)
     } else {
         s_auth_fails = s_no_ap_fails = 0;
     }
-    if (s_was_connected) set_state(WIFI_SVC_CONNECTING, WIFI_REASON_LOST);
+    if (s_radio.was_connected) set_state(WIFI_SVC_CONNECTING, WIFI_REASON_LOST);
     else if (now.state != WIFI_SVC_FAILED) set_state(WIFI_SVC_CONNECTING, now.reason);
     schedule_retry(0);
 }
@@ -800,7 +797,7 @@ static void on_got_ip(uint32_t address)
 {
     timer_stop(s_dhcp_timer);
     timer_stop(s_retry_timer);
-    s_was_connected = s_ever_connected = true;
+    s_radio.was_connected = s_ever_connected = true;
     link_watchdog_arm(&s_watchdog, esp_timer_get_time());
     s_auth_fails = s_no_ap_fails = s_backoff_step = 0;
     char ip[16];
@@ -810,8 +807,6 @@ static void on_got_ip(uint32_t address)
     wifi_ap_record_t ap;
     const uint8_t channel = esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.primary : 0;
     portENTER_CRITICAL(&s_lock);
-    const bool changed = s_status.state != WIFI_SVC_CONNECTED || s_status.reason != WIFI_REASON_NONE ||
-                         strcmp(s_status.ip, ip) != 0;
     s_status.state = WIFI_SVC_CONNECTED;
     s_status.reason = WIFI_REASON_NONE;
     strlcpy(s_status.ip, ip, sizeof(s_status.ip));
@@ -819,105 +814,104 @@ static void on_got_ip(uint32_t address)
     s_status.channel = channel;
     portEXIT_CRITICAL(&s_lock);
     ESP_LOGI(TAG, "Wi-Fi connected: %s, %d dBm, channel %u", ip, rssi, channel);
-    if (s_watch_timer) {
-        esp_timer_stop(s_watch_timer);
-        esp_timer_start_periodic(s_watch_timer, WATCH_PERIOD_US);
-    }
-    if (s_rssi_timer) {
-        esp_timer_stop(s_rssi_timer);
-        esp_timer_start_periodic(s_rssi_timer, RSSI_PERIOD_US);
-    }
+    timer_every(s_watch_timer, WATCH_PERIOD_US);
+    timer_every(s_rssi_timer, RSSI_PERIOD_US);
     if (!s_announced) announce();
+}
+
+static void on_clear(void)
+{
+    stop_timers();
+    stop_looking();
+    if (s_radio.scan_waits) {
+        s_radio.scan_waits = false;
+        set_scan(WIFI_SCAN_FAILED);
+    }
+    if (s_wanted) return;
+    if (s_radio.started) {
+        own_disconnect(true); /* the stack stays initialized: a deinit/init cycle over hosted is not trusted */
+        s_radio.started = false;
+    }
+    set_state(WIFI_SVC_OFF, WIFI_REASON_NONE);
+}
+
+static void on_set(void)
+{
+    stop_timers();
+    s_auth_fails = s_no_ap_fails = s_backoff_step = 0;
+    s_radio.was_connected = false;
+    s_best.primary = 0;
+    if (s_wanted && s_scan == WIFI_SCAN_RUNNING) { /* the new network does not wait for the look around */
+        timer_stop(s_scan_timer);
+        if (s_radio.stack_up) esp_wifi_scan_stop();
+        set_scan(WIFI_SCAN_FAILED);
+    }
+    s_radio.scan_started = s_radio.scan_waits = false;
+    stop_looking(); /* for the network before */
+    if (s_wanted) apply_and_connect();
+}
+
+/* A scan ended, or took too long: joining's own look around, or AD_WIFI_SCAN's. */
+static void on_scan_over(bool timed_out)
+{
+    if (!s_radio.stack_up) return;
+    if (s_radio.looking) {
+        if (timed_out) esp_wifi_scan_stop();
+        look_done(); /* with nothing found the chip gets a try on its own */
+    } else if (s_scan == WIFI_SCAN_RUNNING) { /* else a late one */
+        if (timed_out) scan_end(WIFI_SCAN_FAILED);
+        else scan_done();
+    }
+}
+
+static void on_transport_failed(void)
+{
+    if (!s_radio.stack_up) return; /* one failure posts several of these */
+    if (s_scan == WIFI_SCAN_RUNNING) set_scan(WIFI_SCAN_FAILED);
+    if (s_wanted) recover("the link to the chip failed");
+    else hosted_down(); /* the next network or scan starts it afresh */
+}
+
+static void try_to_join(void)
+{
+    if (wifi_service_connected()) return;
+    if (s_scan == WIFI_SCAN_RUNNING || s_radio.looking) return; /* scan_end tries again; look_done joins */
+    s_radio.was_connected = false;
+    /* A router that still holds the session from before a restart refuses once: ask the same one again. */
+    if (s_auth_fails == 1 && s_best.primary) join(&s_best);
+    /* Refused again: the chip chooses, so one bad access point with this name cannot keep the panel away. */
+    else if (s_auth_fails > 1) join(NULL);
+    else look_and_join();
 }
 
 static void handle(const wifi_msg_t *msg)
 {
-    if (msg->type == EV_CLEAR) {
-        stop_timers();
-        if (s_looking) {
-            s_looking = false;
-            esp_wifi_scan_stop();
-        }
-        if (s_scan_waits) {
-            s_scan_waits = false;
-            set_scan(WIFI_SCAN_FAILED);
-        }
-        if (s_started && !s_wanted) {
-            own_disconnect(true); /* the stack stays initialized: a deinit/init cycle over hosted is not trusted */
-            s_started = false;
-        }
-        if (!s_wanted) set_state(WIFI_SVC_OFF, WIFI_REASON_NONE);
-        return;
-    }
-    if (msg->type == EV_BUSY || msg->type == EV_IDLE) {
+    switch (msg->type) {
+    case EV_CLEAR: on_clear(); return;
+    case EV_SET: on_set(); return;
+    case EV_BUSY:
+    case EV_IDLE:
         s_busy = msg->type == EV_BUSY;
-        if (s_started) esp_wifi_set_ps(s_busy ? WIFI_PS_NONE : WIFI_PS_MAX_MODEM);
+        if (s_radio.started) set_power_save();
         return;
-    }
-    if (msg->type == EV_SET) {
-        stop_timers();
-        s_auth_fails = s_no_ap_fails = s_backoff_step = 0;
-        s_was_connected = false;
-        s_best.primary = 0;
-        if (s_wanted && s_scan == WIFI_SCAN_RUNNING) { /* the new network does not wait for the look around */
-            timer_stop(s_scan_timer);
-            if (s_stack_up) esp_wifi_scan_stop();
-            set_scan(WIFI_SCAN_FAILED);
-        }
-        s_scan_started = s_scan_waits = false;
-        if (s_looking) { /* for the network before */
-            s_looking = false;
-            esp_wifi_scan_stop();
-        }
-        if (s_wanted) apply_and_connect();
-        return;
-    }
-    if (msg->type == EV_SCAN) {
-        if (s_looking) s_scan_waits = true;
+    case EV_SCAN:
+        if (s_radio.looking) s_radio.scan_waits = true;
         else scan_begin();
         return;
-    }
-    if (s_looking && s_stack_up && (msg->type == EV_SCAN_DONE || msg->type == EV_SCAN_TIMEOUT)) {
-        if (msg->type == EV_SCAN_TIMEOUT) esp_wifi_scan_stop();
-        look_done(); /* with nothing found the chip gets a try on its own */
+    case EV_SCAN_DONE: on_scan_over(false); return;
+    case EV_SCAN_TIMEOUT: on_scan_over(true); return;
+    case EV_TRANSPORT_FAILED: on_transport_failed(); return;
+    case EV_RECOVER:
+        if (s_wanted && !s_radio.stack_up) recover("the chip did not come back");
         return;
+    default: break;
     }
-    if (msg->type == EV_SCAN_DONE || msg->type == EV_SCAN_TIMEOUT) {
-        if (s_scan != WIFI_SCAN_RUNNING || !s_stack_up) return; /* a late one, or joining's own look around */
-        if (msg->type == EV_SCAN_DONE) scan_done();
-        else scan_end(WIFI_SCAN_FAILED);
-        return;
-    }
-    if (msg->type == EV_TRANSPORT_FAILED) {
-        if (!s_stack_up) return; /* one failure posts several of these */
-        if (s_scan == WIFI_SCAN_RUNNING) set_scan(WIFI_SCAN_FAILED);
-        if (s_wanted) recover("the link to the chip failed");
-        else hosted_down(); /* the next network or scan starts it afresh */
-        return;
-    }
-    if (msg->type == EV_RECOVER) {
-        if (s_wanted && !s_stack_up) recover("the chip did not come back");
-        return;
-    }
-    if (!s_wanted || !s_started) return; /* left over from before AD_WIFI_CLEAR */
+    if (!s_wanted || !s_radio.started) return; /* left over from before AD_WIFI_CLEAR */
     switch (msg->type) {
     case EV_STA_START:
-    case EV_RETRY:
-        if (wifi_service_connected()) break;
-        if (s_scan == WIFI_SCAN_RUNNING || s_looking) break; /* scan_end tries again; look_done joins */
-        s_was_connected = false;
-        /* A router that still holds the session from before a restart refuses once: ask the same one again. */
-        if (s_auth_fails == 1 && s_best.primary) join(&s_best);
-        /* Refused again: the chip chooses, so one bad access point with this name cannot keep the panel away. */
-        else if (s_auth_fails > 1) join(NULL);
-        else look_and_join();
-        break;
-    case EV_STA_CONNECTED:
-        timer_once(s_dhcp_timer, DHCP_TIMEOUT_US);
-        break;
-    case EV_STA_DISCONNECTED:
-        on_disconnected(msg->reason);
-        break;
+    case EV_RETRY: try_to_join(); break;
+    case EV_STA_CONNECTED: timer_once(s_dhcp_timer, DHCP_TIMEOUT_US); break;
+    case EV_STA_DISCONNECTED: on_disconnected(msg->reason); break;
     case EV_GOT_IP:
         on_got_ip(msg->ip);
         start_network_time();
@@ -933,11 +927,8 @@ static void handle(const wifi_msg_t *msg)
             start_network_time();  /* the zone may have come from a computer since the network came up */
         }
         break;
-    case EV_WATCH:
-        watch_link();
-        break;
-    default:
-        break;
+    case EV_WATCH: watch_link(); break;
+    default: break;
     }
 }
 
@@ -950,7 +941,7 @@ static void wifi_task(void *arg)
         nvs_handle_t handle;
         uint8_t guard = 0;
         if (nvs_open(NAMESPACE, NVS_READONLY, &handle) == ESP_OK) {
-            nvs_get_u8(handle, "boot_guard", &guard);
+            nvs_get_u8(handle, GUARD_KEY, &guard);
             nvs_close(handle);
         }
         if (guard == 1 && crashed_last_boot()) {
@@ -985,13 +976,12 @@ esp_err_t wifi_service_init(void)
 
     link_wifi_t stored;
     s_wanted = link_store_wifi(&stored);
-    const char *ssid = stored.ssid;
     if (s_wanted) {
-        strlcpy(s_status.ssid, ssid, sizeof(s_status.ssid));
+        strlcpy(s_status.ssid, stored.ssid, sizeof(s_status.ssid));
         s_status.state = WIFI_SVC_CONNECTING;
-        ESP_LOGI(TAG, "Wi-Fi network \"%s\" stored; starting in %d s", ssid, START_DELAY_MS / 1000);
+        ESP_LOGI(TAG, "Wi-Fi network \"%s\" stored; starting in %d s", stored.ssid, START_DELAY_MS / 1000);
     }
-    wipe(&stored, sizeof(stored));
+    noise_wipe(&stored, sizeof(stored));
     /* Internal stack (the default for xTaskCreate): hosted and flash calls must not run on PSRAM stacks. */
     if (xTaskCreatePinnedToCore(wifi_task, "tessera_wifi", 5120, NULL, 2, NULL, 1) != pdPASS) {
         ESP_LOGW(TAG, "Wi-Fi task not started");
@@ -1021,7 +1011,7 @@ esp_err_t wifi_service_clear(void)
     esp_err_t result = link_store_clear_wifi();
     nvs_handle_t handle;
     if (result == ESP_OK && nvs_open(NAMESPACE, NVS_READWRITE, &handle) == ESP_OK) {
-        if (nvs_erase_key(handle, "boot_guard") == ESP_OK) nvs_commit(handle);
+        if (nvs_erase_key(handle, GUARD_KEY) == ESP_OK) nvs_commit(handle);
         nvs_close(handle);
     }
     if (result != ESP_OK) {
@@ -1044,9 +1034,7 @@ esp_err_t wifi_service_scan(void)
     if (!running) s_network_count = 0;
     portEXIT_CRITICAL(&s_lock);
     if (running || post(EV_SCAN, 0, 0)) return ESP_OK;
-    portENTER_CRITICAL(&s_lock);
-    s_scan = WIFI_SCAN_FAILED;
-    portEXIT_CRITICAL(&s_lock);
+    set_scan(WIFI_SCAN_FAILED);
     return ESP_FAIL;
 }
 

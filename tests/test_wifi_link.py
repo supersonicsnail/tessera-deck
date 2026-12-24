@@ -618,6 +618,56 @@ class VirtualPanelWifi(unittest.TestCase):
         with self.assertRaises(ConnectionRefusedError):
             panel_link.PanelLink('127.0.0.1', print, device_id, key, port=self.port)
 
+    def test_a_device_that_pairs_itself_again_hears_the_answer_and_then_loses_the_old_session(self):
+        device_id, key = self.pair()
+        panel = self.connect(device_id, key)
+        new_key = noise_link.new_key()
+        line = json.dumps({'id': device_id.hex(), 'name': 'Laptop', 'role': 'server', 'key': new_key.hex()})
+        # AD_WIFI_CLEAR comes right behind, from a session that has ended by then: it must not be carried out
+        panel.send_line('AD_LINK_PAIR ' + line + '\nAD_WIFI_CLEAR')
+        self.assertEqual(self.wait_line(panel, 'AD_LINK_PAIR'), 'AD_LINK_PAIR OK')
+        self.assertEqual(json.loads(self.usb.request('AD_WIFI_STATUS', '{"type":"wifi"'))['ssid'], 'Home')
+        with self.assertRaises(ConnectionRefusedError):
+            panel_link.PanelLink('127.0.0.1', print, device_id, key, port=self.port)
+        again = self.connect(device_id, new_key)
+        self.assertEqual(self.answer(again, 'AD_WIFI_CLEAR', 'AD_WIFI_CLEAR'), 'AD_WIFI_CLEAR DENIED')
+
+    PAGE = json.dumps({'grid': [7, 4], 'buttons': [{'id': 1, 'label': 'Mine'}]}, separators=(',', ':'))
+
+    def test_an_upload_belongs_to_the_connection_that_began_it(self):
+        laptop, server_keys = self.pair(), self.pair(role='server', name='Zima')
+        panel, server = self.connect(*laptop), self.connect(*server_keys)
+        self.assertEqual(self.answer(panel, 'AD_CFG_BEGIN', 'AD_CFG_BEGIN'), 'AD_CFG_BEGIN OK')
+        panel.send_line('AD_CFG_DATA ' + self.PAGE)
+        self.answer(panel, 'AD_LINK_LIST', '{"type":"devices"')  # the data was read
+        self.assertEqual(self.usb.request('AD_CFG_END', 'AD_CFG_END'), 'AD_CFG_END INVALID')
+        self.assertEqual(self.answer(panel, 'AD_CFG_END', 'AD_CFG_END'), 'AD_CFG_END OK 1')
+        raw = self.image()
+        panel.send_line(f'AD_IMG_BEGIN im:0123456789ae {len(raw)} {zlib.crc32(raw)} ack')
+        self.answer(panel, 'AD_LINK_LIST', '{"type":"devices"')
+        self.assertEqual(self.usb.request('AD_IMG_END', 'AD_IMG_END'), 'AD_IMG_END INVALID')
+        for at in range(0, len(raw), 16384):
+            panel.send_piece('AD_IMG_BIN', at, raw[at:at + 16384])
+            self.assertTrue(self.wait_line(panel, 'AD_IMG_DATA').startswith('AD_IMG_DATA OK'))
+        self.assertEqual(self.answer(panel, 'AD_IMG_END', 'AD_IMG_END'), 'AD_IMG_END OK im:0123456789ae')
+        # a firmware update: neither another computer's stray piece nor a server's malformed one ends it
+        self.assertEqual(self.answer(panel, f'AD_OTA_BEGIN 8192 {"0" * 64}', 'AD_OTA_BEGIN'), 'AD_OTA_BEGIN OK')
+        self.assertEqual(self.usb.request('AD_OTA_DATA 5 00', 'AD_OTA_DATA'), 'AD_OTA_DATA FAIL not_started')
+        self.assertEqual(self.answer(server, 'AD_OTA_BIN x', 'AD_OTA_BIN'), 'AD_OTA_BIN DENIED')
+        panel.send_piece('AD_OTA_BIN', 0, bytes(4096))
+        self.assertEqual(self.wait_line(panel, 'AD_OTA_DATA'), 'AD_OTA_DATA OK 4096')
+        self.assertEqual(self.answer(panel, 'AD_OTA_ABORT', 'AD_OTA_ABORT'), 'AD_OTA_ABORT OK')
+
+    def test_uploads_end_with_their_connection(self):
+        panel = self.connect(*self.pair())
+        self.assertEqual(self.answer(panel, 'AD_CFG_BEGIN', 'AD_CFG_BEGIN'), 'AD_CFG_BEGIN OK')
+        panel.send_line('AD_CFG_DATA ' + self.PAGE)
+        self.assertEqual(self.answer(panel, f'AD_OTA_BEGIN 8192 {"0" * 64}', 'AD_OTA_BEGIN'), 'AD_OTA_BEGIN OK')
+        panel.close()
+        self.usb.wait(lambda text: 'its sender disconnected' in text, 5)
+        self.assertEqual(self.usb.request('AD_CFG_END', 'AD_CFG_END'), 'AD_CFG_END INVALID')
+        self.assertEqual(self.usb.request('AD_OTA_DATA 0 00', 'AD_OTA_DATA'), 'AD_OTA_DATA FAIL not_started')
+
     def test_key_presses_go_to_wifi_once_usb_is_quiet(self):
         device_id, key = self.pair()
         panel = self.connect(device_id, key)

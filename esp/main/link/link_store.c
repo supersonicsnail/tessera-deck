@@ -60,6 +60,18 @@ bool link_store_find(const uint8_t id[LINK_ID_LEN], link_device_t *out)
     return found;
 }
 
+bool link_store_current(const link_device_t *device)
+{
+    bool current = false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    for (int i = 0; i < LINK_DEVICES_MAX && !current; ++i)
+        current = s_devices[i].used && s_devices[i].role == device->role &&
+                  memcmp(s_devices[i].id, device->id, LINK_ID_LEN) == 0 &&
+                  memcmp(s_devices[i].key, device->key, sizeof(device->key)) == 0;
+    xSemaphoreGive(s_lock);
+    return current;
+}
+
 esp_err_t link_store_pair(const link_device_t *device)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -87,8 +99,11 @@ esp_err_t link_store_forget(const uint8_t id[LINK_ID_LEN])
     xSemaphoreTake(s_lock, portMAX_DELAY);
     for (int i = 0; i < LINK_DEVICES_MAX; ++i)
         if (s_devices[i].used && memcmp(s_devices[i].id, id, LINK_ID_LEN) == 0) {
+            link_device_t before = s_devices[i];
             noise_wipe(&s_devices[i], sizeof(link_device_t));
             err = save(i);
+            if (err != ESP_OK) s_devices[i] = before;  /* flash still has it, so a restart would bring it back */
+            noise_wipe(&before, sizeof(before));
         }
     xSemaphoreGive(s_lock);
     return err;

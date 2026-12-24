@@ -1,4 +1,6 @@
 #include "deck_images.h"
+#include "hex.h"
+#include <cerrno>
 #include <map>
 #include <dirent.h>
 #include <sys/stat.h>
@@ -29,10 +31,9 @@ uint32_t crc32(const std::vector<uint8_t>& data) {
     for(auto b:data){c^=b;for(int n=0;n<8;++n)c=(c>>1)^(0xedb88320u & (0u-(c&1)));}
     return ~c;
 }
-int hex(char c){return c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:-1;}
 bool id_ok(const char* id) {
     if(strlen(id)!=15||strncmp(id,"im:",3))return false;
-    for(int i=3;i<15;++i)if(hex(id[i])<0)return false;
+    for(int i=3;i<15;++i)if(hex_digit(id[i])<0)return false;
     return true;
 }
 // One additional 6x3 page of four-frame images can be in flight before its layout.
@@ -135,7 +136,7 @@ void persist() {
 bool append(unsigned offset,const char* raw) {
     const size_t len=strlen(raw);
     if(pending.empty()||offset!=staging.size()||len%2||(acking&&!len)||len>(acking?2*ImgChunk:760)||staging.size()+len/2>expected)return false;
-    for(size_t i=0;i<len;i+=2){int a=hex(raw[i]),b=hex(raw[i+1]);if(a<0||b<0)return false;staging.push_back((a<<4)|b);}
+    for(size_t i=0;i<len;i+=2){int a=hex_digit(raw[i]),b=hex_digit(raw[i+1]);if(a<0||b<0)return false;staging.push_back((a<<4)|b);}
     return true;
 }
 }
@@ -179,6 +180,9 @@ uint32_t deck_image_generation() {
     std::lock_guard<std::mutex> guard(lock);
     return generation;
 }
+void deck_image_cancel() {
+    pending.clear();std::vector<uint8_t>().swap(staging);expected=0;acking=false;
+}
 void deck_image_bytes(unsigned offset,const uint8_t* data,size_t length,std::string& response) {
     if(pending.empty()||!acking||offset!=staging.size()||!length||staging.size()+length>expected) {
         pending.clear();acking=false;response="AD_IMG_DATA INVALID";return;
@@ -217,7 +221,7 @@ bool deck_image_command(const char* line,std::string& response) {
         }
         if(image&&!full)persist();
         if(response.empty())response=full?"AD_IMG_END FULL":"AD_IMG_END INVALID";
-        pending.clear();std::vector<uint8_t>().swap(staging);expected=0;acking=false;
+        deck_image_cancel();
     } else return false;
     return true;
 }

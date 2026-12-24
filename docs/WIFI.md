@@ -83,10 +83,10 @@ server container's settings. The key never travels in clear text over the networ
 | `AD_WIFI_SCAN` | `AD_WIFI_SCAN OK` / `FAILED`, at once. Looking takes about 5 s | USB, or a `pc` device |
 | `AD_WIFI_NETWORKS` | `{"type":"wifi_networks","state","networks":[{"ssid","rssi","locked","ghz5"}]}` | USB, or a `pc` device |
 | `AD_LINK_PAIR {"id","name","role","key"}` | `AD_LINK_PAIR OK` / `FULL` / `INVALID` / `STORAGE` | USB, or a `pc` device |
-| `AD_LINK_FORGET <id>` | `AD_LINK_FORGET OK` / `UNKNOWN` | USB, or a `pc` device |
+| `AD_LINK_FORGET <id>` | `AD_LINK_FORGET OK` / `UNKNOWN` / `STORAGE` (still paired) | USB, or a `pc` device |
 | `AD_LINK_LIST` | `{"type":"devices","devices":[{"id","name","role","online"}]}` | anyone |
 
-A line that a device isn't allowed to send is answered with `<COMMAND> DENIED`. Keys are never read back.
+A line that a device isn't allowed to send is answered with `<COMMAND> DENIED` and changes nothing. A layout, image or firmware upload belongs to the connection that began it: other connections cannot continue it, and it is dropped when that connection ends. Keys are never read back.
 
 Up to **4 devices**. Roles:
 

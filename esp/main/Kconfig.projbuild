@@ -2,7 +2,7 @@ menu "Tessera"
 
     # The 10.1" panel is 800 x 1280 portrait; Tessera runs it as 1280 x 800 landscape. The PPA turns each flushed
     # area in hardware and LVGL turns the touch points to match. Which way round depends on how the screen is mounted
-    # (cable at the left or at the right), which is to be checked on the hardware (docs/WS10.md).
+    # (cable at the left or at the right). This is only the first choice: AD_ROTATION changes it and the panel keeps that.
     choice TESSERA_ROTATION
         prompt "Landscape rotation"
         default TESSERA_ROTATION_90

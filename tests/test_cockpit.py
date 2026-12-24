@@ -71,7 +71,7 @@ class PayloadTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         header = (root / 'esp/main/deck_model.h').read_text(encoding='utf-8')
         self.assertEqual(re.search(r'#define DECK_STATS_MAX (\d+)', header).group(1), str(cockpit.MAX_STATS))
-        self.assertIn('"statsMax",DECK_STATS_MAX', (root / 'esp/main/main.cpp').read_text(encoding='utf-8'))
+        self.assertRegex((root / 'esp/main/main.cpp').read_text(encoding='utf-8'), r'"statsMax",\s*DECK_STATS_MAX\b')
 
     def test_a_program_name_becomes_a_short_title(self):
         self.assertEqual(cockpit.app_title('spotify.exe'), 'Spotify')
