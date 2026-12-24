@@ -3,14 +3,17 @@
 import argparse
 from venv_paths import venv_python
 import asyncio
+import contextlib
 import copy
 import json
 from pathlib import Path
+import subprocess
 import sys
 import config_store
 import import_review
 import key_grid
 from deck_control import ROOT, Controller, save_profiles
+from config_check import HTTP_METHODS
 from tesserad import Daemon, validate_config
 from deck_forms import ActionForm
 from textual.app import App
@@ -35,22 +38,21 @@ def profile_buttons(profile):
     return [button for page in profile['pages'].values() for button in page] + list(profile.get('pinned', []))
 
 
-def rewrite_actions(buttons, transform):
-    """Rewrite all normal, toggle-state, long-press and double-press actions without skipping hidden variants."""
+def button_actions(buttons):
+    """Every normal, toggle-state, long-press and double-press action, without skipping hidden variants."""
     for button in buttons:
-        holders = [button, *button.get('states', [])]
-        for holder in holders:
-            holder['actions'] = [changed for action in holder.get('actions', [])
-                                 if (changed := transform(action)) is not None]
+        for holder in (button, *button.get('states', [])):
+            yield from holder.setdefault('actions', [])
         for key in ('hold_actions', 'double_actions'):
-            if key in button:
-                button[key] = [changed for action in button[key] if (changed := transform(action)) is not None]
+            yield from button.get(key, [])
 
 
-def rewrite_trigger_actions(triggers, transform):
-    for trigger in triggers:
-        trigger['actions'] = [changed for action in trigger.get('actions', [])
-                              if (changed := transform(action)) is not None]
+def show_status(pane, text):
+    pane.query_one('#deck-state', Static).update(text)
+
+
+def options(names):
+    return [(name, name) for name in names]
 
 
 class ActionEditor(ModalScreen):
@@ -71,13 +73,13 @@ class ActionEditor(ModalScreen):
     def compose(self):
         with Vertical():
             yield Static('ACTION / STEP IN A MULTI-ACTION')
-            yield Select([(name, name) for name in ACTION_FIELDS], value=self.draft['type'],
+            yield Select(options(ACTION_FIELDS), value=self.draft['type'],
                          allow_blank=False, id='action-type')
             yield Static('', id='parameter-caption')
             yield Input('', id='parameter')
             yield Static('Extra: HTTP body, variable value, or state (next or 1-8)')
             yield Input(str(self.draft.get('body', self.draft.get('task', self.draft.get('value', '')))), id='extra')
-            yield Select([(method, method) for method in ('GET', 'POST', 'PUT', 'PATCH', 'DELETE')],
+            yield Select(options(HTTP_METHODS),
                          value=self.draft.get('method', 'GET'), id='http-method', allow_blank=False)
             yield Static('', id='action-error')
             with Horizontal():
@@ -165,7 +167,7 @@ class ButtonEditor(ModalScreen):
             yield Input(self.draft.get('label', ''), placeholder='Button name', id='button-label')
             yield Input(self.draft.get('color', '#35D07F'), placeholder='#35D07F', id='button-color')
             icons = 'ok close settings home download refresh play pause stop plus minus loop list folder upload bolt bell wifi trash edit'.split()
-            choices = [(name, name) for name in icons]
+            choices = options(icons)
             selected_icon = self.draft.get('icon', 'ok')
             if selected_icon not in icons:
                 choices.append(('Icon chosen in the graphical editor', selected_icon))
@@ -205,46 +207,60 @@ class ButtonEditor(ModalScreen):
     def on_button_pressed(self, event):
         event.stop()
         identifier = event.button.id
-        actions = self.draft.setdefault('actions', [])
-        index = self.query_one(DataTable).cursor_row
         if identifier == 'button-cancel':
             self.action_cancel()
         elif identifier == 'button-clear':
             self.dismiss({'id': self.draft['id'], 'delete': True})
         elif identifier == 'button-save':
-            self.draft.update(label=self.query_one('#button-label', Input).value,
-                color=self.query_one('#button-color', Input).value,
-                icon=self.query_one('#button-icon', Select).value)
-            if not self.draft['label'].strip():
-                self.query_one('#button-error', Static).update('Enter a name for the button')
-                return
-            self.dismiss(self.draft)
-        elif identifier in ('step-add', 'step-edit'):
-            if identifier == 'step-edit' and not actions:
-                return
-            editing = identifier == 'step-edit'
-            if editing and actions[index]['type'] not in ACTION_FIELDS:
-                self.query_one('#button-error', Static).update(
-                    'This Home Assistant step from the Wi-Fi beta is kept as it is' if actions[index]['type'] == 'homeassistant'
-                    else 'Edit this step in the graphical editor')
-                return
-            def saved(action):
-                if action is not None:
-                    if editing:
-                        actions[index] = action
-                    else:
-                        actions.append(action)
-                    self.refresh_steps()
-            self.app.push_screen(ActionEditor(actions[index] if editing else None), saved)
-        elif actions and identifier == 'step-remove':
-            del actions[index]
-            self.refresh_steps()
-        elif actions and identifier in ('step-up', 'step-down'):
-            target = index + (-1 if identifier == 'step-up' else 1)
-            if 0 <= target < len(actions):
-                actions[index], actions[target] = actions[target], actions[index]
+            self.save()
+        elif identifier == 'step-add':
+            self.edit_step(None)
+        elif self.draft.setdefault('actions', []):
+            index = self.query_one(DataTable).cursor_row
+            if identifier == 'step-edit':
+                self.edit_step(index)
+            elif identifier == 'step-remove':
+                del self.draft['actions'][index]
                 self.refresh_steps()
-                self.query_one(DataTable).move_cursor(row=target)
+            else:
+                self.move_step(index, index + (-1 if identifier == 'step-up' else 1))
+
+    def save(self):
+        self.draft.setdefault('actions', [])
+        self.draft.update(label=self.query_one('#button-label', Input).value,
+            color=self.query_one('#button-color', Input).value,
+            icon=self.query_one('#button-icon', Select).value)
+        if not self.draft['label'].strip():
+            self.query_one('#button-error', Static).update('Enter a name for the button')
+            return
+        self.dismiss(self.draft)
+
+    def edit_step(self, index):
+        """Edit the step at `index`, or add one when it is None."""
+        actions = self.draft.setdefault('actions', [])
+        step = None if index is None else actions[index]
+        if step and step['type'] not in ACTION_FIELDS:
+            self.query_one('#button-error', Static).update(
+                'This Home Assistant step from the Wi-Fi beta is kept as it is' if step['type'] == 'homeassistant'
+                else 'Edit this step in the graphical editor')
+            return
+
+        def saved(action):
+            if action is None:
+                return
+            if index is None:
+                actions.append(action)
+            else:
+                actions[index] = action
+            self.refresh_steps()
+        self.app.push_screen(ActionEditor(step), saved)
+
+    def move_step(self, index, target):
+        actions = self.draft['actions']
+        if 0 <= target < len(actions):
+            actions[index], actions[target] = actions[target], actions[index]
+            self.refresh_steps()
+            self.query_one(DataTable).move_cursor(row=target)
 
 
 class DeckPane(TabPane):
@@ -268,16 +284,16 @@ class DeckPane(TabPane):
         if not self.path.exists():
             Daemon.load_profiles(self.path)  # first run: creates the file from profiles.default.json
         self.reload()
-        self.profile =self.config.get('default_profile', next(iter(self.config['profiles'])))
+        self.profile = self.config.get('default_profile', next(iter(self.config['profiles'])))
         self.page = next(iter(self.config['profiles'][self.profile]['pages']))
         self.loaded = False
 
     def compose(self):
         with VerticalScroll():
             with Horizontal(id='deck-picker'):
-                yield Select([(name, name) for name in self.config['profiles']], value=self.profile,
+                yield Select(options(self.config['profiles']), value=self.profile,
                              allow_blank=False, id='deck-profile')
-                yield Select([(name, name) for name in self.config['profiles'][self.profile]['pages']],
+                yield Select(options(self.config['profiles'][self.profile]['pages']),
                              value=self.page, allow_blank=False, id='deck-page')
             with Horizontal(id='deck-toolbar'):
                 for caption, identifier in [('New profile', 'profile-add'), ('Profile rules', 'profile-edit'),
@@ -359,7 +375,7 @@ class DeckPane(TabPane):
         self.page = page if page in pages else next(iter(pages))
         for identifier, names, value in (('#deck-profile', profiles, self.profile), ('#deck-page', pages, self.page)):
             picker = self.query_one(identifier, Select)
-            picker.set_options([(name, name) for name in names])
+            picker.set_options(options(names))
             picker.value = value
         self.refresh_grid()
 
@@ -371,17 +387,16 @@ class DeckPane(TabPane):
             if self.path.read_bytes() != self.raw:
                 self.reload()
                 self.show(self.profile, self.page)
-                self.query_one('#deck-state', Static).update(
-                    'Not saved: the profiles were changed in another window. They are loaded again; make the change once more.')
+                show_status(self, 'Not saved: the profiles were changed in another window. They are loaded again; make the change once more.')
                 return False
             config_store.backup(self.path, force=force_backup)  # the same safety copy the graphical editor keeps
             save_profiles(draft, self.path)
             self.reload()
             self.show(*(select or (self.profile, self.page)))
-            self.query_one('#deck-state', Static).update('Saved. The active page updates automatically.')
+            show_status(self, 'Saved. The active page updates automatically.')
             return True
         except (ValueError, OSError) as exc:
-            self.query_one('#deck-state', Static).update('Not saved: ' + str(exc))
+            show_status(self, 'Not saved: ' + str(exc))
             return False
 
     def on_select_changed(self, event):
@@ -398,168 +413,187 @@ class DeckPane(TabPane):
     def on_button_pressed(self, event):
         event.stop()
         identifier = event.button.id
-        if identifier in ('deck-host-start', 'deck-host-stop'):
-            try:
-                if identifier == 'deck-host-stop':
-                    STOPPED_PATH.write_text('{}', encoding='utf-8')
-                else:
-                    STOPPED_PATH.unlink(missing_ok=True)
-            except OSError:
-                pass  # the tray then starts the host again, as after a crash
-            self.app.dispatch('start' if identifier == 'deck-host-start' else 'stop', {})
-        elif identifier == 'deck-graphic-editor':
-            self.app.action_graphic_editor()
-        elif identifier == 'deck-activate':
-            path = ROOT / 'host/deck-command.local.json'
-            temporary = path.with_suffix('.tmp')
-            temporary.write_text(json.dumps({'profile': self.profile, 'page': self.page}))
-            temporary.replace(path)
-            self.query_one('#deck-state', Static).update('Sent to the device: ' + self.profile + ' / ' + self.page)
-        elif identifier.startswith('deck-slot-'):
-            _, placed = self.placed_page()
-            kind, slot = placed.stored(int(identifier.rsplit('-', 1)[-1])) or ('page', int(identifier.rsplit('-', 1)[-1]))
-            profile_data = self.config['profiles'][self.profile]
-            pinned = profile_data.get('pinned', [])
-            current = pinned if kind == 'pinned' else profile_data['pages'][self.page]
-            button = next((b for b in current if b['id'] == slot), {'id': slot, 'label': '', 'actions': []})
-            profile, page, is_pinned = self.profile, self.page, current is pinned
-            def saved(result):
-                if result is None:
-                    return
-                draft = copy.deepcopy(self.config)
-                target = draft['profiles'][profile].setdefault('pinned', []) if is_pinned else draft['profiles'][profile]['pages'][page]
-                target[:] = [b for b in target if b['id'] != slot]
-                if not result.get('delete'):
-                    target.append(result)
-                    target.sort(key=lambda b: b['id'])
-                self.commit(draft)
-            self.app.push_screen(ButtonEditor(button), saved)
-        elif identifier in ('profile-add', 'page-add'):
-            kind = 'profile' if identifier == 'profile-add' else 'page'
-            def saved(values):
-                if values is None:
-                    return
-                name = values['name'].strip()
-                if not name:
-                    return
-                draft = copy.deepcopy(self.config)
-                if kind == 'profile':
-                    if name in draft['profiles']:
-                        self.query_one('#deck-state', Static).update('The profile already exists')
-                        return
-                    draft['profiles'][name] = {'match': [], 'pages': {'main': []}}
-                else:
-                    if name in draft['profiles'][self.profile]['pages']:
-                        self.query_one('#deck-state', Static).update('The page already exists')
-                        return
-                    draft['profiles'][self.profile]['pages'][name] = []
-                    key_grid.stamp_new_page(draft['profiles'][self.profile], name,
-                                            key_grid.load_last_grid(self.path.with_name(key_grid.LAST_GRID_FILE)))
-                self.commit(draft, select=(name, None) if kind == 'profile' else (self.profile, name))
-            self.app.push_screen(ActionForm('NEW PROFILE' if kind == 'profile' else 'NEW PAGE', [('name', 'Name', 'text', '', None)]), saved)
-        elif identifier == 'template-add':
-            try:
-                catalog = json.loads((ROOT / 'host/action_packs.json').read_text(encoding='utf-8'))
-                templates = {item['name']: item for item in catalog['templates']}
-            except (OSError, ValueError, KeyError, TypeError):
-                self.query_one('#deck-state', Static).update('Could not read the templates')
-                return
-            def saved(values):
-                if values is None or values['template'] not in templates:
-                    return
-                template = templates[values['template']]
-                draft = copy.deepcopy(self.config)
-                name, suffix = template['name'], 2
-                while name in draft['profiles']:
-                    name = f'{template["name"]} {suffix}'
-                    suffix += 1
-                draft['profiles'][name] = copy.deepcopy(template['profile'])
-                self.commit(draft, select=(name, None))
-            choices =[(name + ' · ' + item['description'], name) for name, item in templates.items()]
-            self.app.push_screen(ActionForm('PROFILE TEMPLATES', [
-                ('template', 'Template', 'select', next(iter(templates)), choices)],
-                note='Added as a new profile. Existing profiles are kept.'), saved)
-        elif identifier == 'profile-edit':
-            profile = self.config['profiles'][self.profile]
-            def saved(values):
-                if values is None:
-                    return
-                draft = copy.deepcopy(self.config)
-                draft['profiles'][self.profile]['match'] = [s.strip() for s in values['match'].split(',') if s.strip()]
-                if values['default']:
-                    draft['default_profile'] = self.profile
-                self.commit(draft)
-            self.app.push_screen(ActionForm('SMART PROFILE / ACTIVE PROGRAM', [
-                ('match', 'Program names, separated by commas', 'text', ', '.join(profile.get('match', [])), None),
-                ('default', 'Use as the default profile', 'bool', self.config.get('default_profile') == self.profile, None)]), saved)
-        elif identifier == 'page-edit':
-            original = self.page
-            def saved(values):
-                if values is None or not values['name'].strip():
-                    return
-                name = values['name'].strip()
-                draft = copy.deepcopy(self.config)
-                profile = draft['profiles'][self.profile]
-                if name in profile['pages'] and name != original:
-                    self.query_one('#deck-state', Static).update('The page already exists')
-                    return
-                # same place: the first page is the one the panel opens
-                profile['pages'] = {(name if key == original else key): buttons for key, buttons in profile['pages'].items()}
-                key_grid.rename_page_stamp(profile, original, name)
-                def update_page(action):
-                    if action.get('type') in ('page', 'folder') and action.get('page') == original:
-                        action['page'] = name
-                    return action
-                rewrite_actions(profile_buttons(profile), update_page)
-                shortcuts = [item for item in (draft.get('panel') or {}).get('shortcuts', []) if isinstance(item, dict)]
-                # Rail steps and triggers are checked against the pages of all profiles, as in the graphical editor:
-                # they stay while another profile still has a page with the old name.
-                if not any(other != self.profile and original in item['pages'] for other, item in draft['profiles'].items()):
-                    rewrite_actions([item for item in shortcuts if item.get('type') == 'actions'], update_page)
-                    rewrite_trigger_actions(draft.get('triggers', []), update_page)
-                for item in shortcuts:
-                    if item.get('type', 'page') == 'page' and (item.get('profile'), item.get('page')) == (self.profile, original):
-                        item['page'] = name
-                self.commit(draft, select=(self.profile, name))
-            self.app.push_screen(ActionForm('RENAME PAGE', [('name', 'Page name', 'text', original, None)]), saved)
-        elif identifier == 'profile-delete':
-            if len(self.config['profiles']) <= 1:
-                self.query_one('#deck-state', Static).update('Keep at least one profile')
+        if identifier.startswith('deck-slot-'):
+            self.edit_slot(int(identifier.rsplit('-', 1)[-1]))
+        else:
+            self.BUTTONS[identifier](self)
+
+    def ask(self, form, saved):
+        """Open `form`; `saved` gets its values unless the user cancels."""
+        self.app.push_screen(form, lambda values: None if values is None else saved(values))
+
+    def start_host(self):
+        with contextlib.suppress(OSError):
+            STOPPED_PATH.unlink(missing_ok=True)
+        self.app.dispatch('start')
+
+    def stop_host(self):
+        with contextlib.suppress(OSError):  # without the file the tray starts the host again, as after a crash
+            STOPPED_PATH.write_text('{}', encoding='utf-8')
+        self.app.dispatch('stop')
+
+    def show_on_device(self):
+        config_store.write_atomic(ROOT / 'host/deck-command.local.json',
+                                  json.dumps({'profile': self.profile, 'page': self.page}).encode('utf-8'))
+        show_status(self, f'Sent to the device: {self.profile} / {self.page}')
+
+    def edit_slot(self, number):
+        _, placed = self.placed_page()
+        kind, slot = placed.stored(number) or ('page', number)
+        profile, page = self.profile, self.page
+
+        def keys(config):
+            data = config['profiles'][profile]
+            return data.setdefault('pinned', []) if kind == 'pinned' else data['pages'][page]
+
+        def saved(result):
+            draft = copy.deepcopy(self.config)
+            target = keys(draft)
+            target[:] = [button for button in target if button['id'] != slot]
+            if not result.get('delete'):
+                target.append(result)
+                target.sort(key=lambda button: button['id'])
+            self.commit(draft)
+        button = next((button for button in keys(self.config) if button['id'] == slot), {'id': slot, 'label': '', 'actions': []})
+        self.ask(ButtonEditor(button), saved)
+
+    def add_profile(self):
+        def saved(values):
+            name = values['name'].strip()
+            if not name:
                 return
             draft = copy.deepcopy(self.config)
-            del draft['profiles'][self.profile]
-            if draft.get('default_profile') == self.profile:
-                draft['default_profile'] = next(iter(draft['profiles']))
-            try:
-                validate_config(draft)
-            except ValueError:
-                self.query_one('#deck-state', Static).update('Remove actions that point to the profile before deleting it')
+            if name in draft['profiles']:
+                show_status(self, 'The profile already exists')
                 return
-            self.commit(draft, force_backup=True, select=(draft.get('default_profile'), None))
-        elif identifier == 'page-delete':
-            if len(self.config['profiles'][self.profile]['pages']) <= 1:
-                self.query_one('#deck-state', Static).update('Keep at least one page in every profile')
+            draft['profiles'][name] = {'match': [], 'pages': {'main': []}}
+            self.commit(draft, select=(name, None))
+        self.ask(ActionForm('NEW PROFILE', [('name', 'Name', 'text', '', None)]), saved)
+
+    def add_page(self):
+        def saved(values):
+            name = values['name'].strip()
+            if not name:
                 return
             draft = copy.deepcopy(self.config)
-            del draft['profiles'][self.profile]['pages'][self.page]
-            key_grid.drop_page_stamp(draft['profiles'][self.profile], self.page)
-            self.commit(draft, force_backup=True, select=(self.profile, None))
-        elif identifier in ('deck-import', 'deck-export'):
-            importing = identifier == 'deck-import'
-            def saved(values):
-                if values is None:
-                    return
-                try:
-                    path = Path(values['path']).expanduser()
-                    if importing:
-                        self.review_import(config_store.check(path.read_bytes()), path.name)
-                    else:
-                        self.export(path)
-                except (ValueError, OSError) as exc:
-                    self.query_one('#deck-state', Static).update(str(exc))
-            self.app.push_screen(ActionForm('IMPORT' if importing else 'EXPORT', [
-                ('path', 'Path to profile file', 'text', '', None)],
-                note='Imported actions become active when you press the buttons. Check the source first.'), saved)
+            profile = draft['profiles'][self.profile]
+            if name in profile['pages']:
+                show_status(self, 'The page already exists')
+                return
+            profile['pages'][name] = []
+            key_grid.stamp_new_page(profile, name, key_grid.load_last_grid(self.path.with_name(key_grid.LAST_GRID_FILE)))
+            self.commit(draft, select=(self.profile, name))
+        self.ask(ActionForm('NEW PAGE', [('name', 'Name', 'text', '', None)]), saved)
+
+    def add_template(self):
+        try:
+            catalog = json.loads((ROOT / 'host/action_packs.json').read_text(encoding='utf-8'))
+            templates = {item['name']: item for item in catalog['templates']}
+        except (OSError, ValueError, KeyError, TypeError):
+            show_status(self, 'Could not read the templates')
+            return
+
+        def saved(values):
+            template = templates.get(values['template'])
+            if template is None:
+                return
+            draft = copy.deepcopy(self.config)
+            name, suffix = template['name'], 2
+            while name in draft['profiles']:
+                name = f'{template["name"]} {suffix}'
+                suffix += 1
+            draft['profiles'][name] = copy.deepcopy(template['profile'])
+            self.commit(draft, select=(name, None))
+        choices = [(f'{name} · {item["description"]}', name) for name, item in templates.items()]
+        self.ask(ActionForm('PROFILE TEMPLATES', [('template', 'Template', 'select', next(iter(templates)), choices)],
+                            note='Added as a new profile. Existing profiles are kept.'), saved)
+
+    def edit_profile(self):
+        def saved(values):
+            draft = copy.deepcopy(self.config)
+            draft['profiles'][self.profile]['match'] = [name.strip() for name in values['match'].split(',') if name.strip()]
+            if values['default']:
+                draft['default_profile'] = self.profile
+            self.commit(draft)
+        match = ', '.join(self.config['profiles'][self.profile].get('match', []))
+        self.ask(ActionForm('SMART PROFILE / ACTIVE PROGRAM', [
+            ('match', 'Program names, separated by commas', 'text', match, None),
+            ('default', 'Use as the default profile', 'bool', self.config.get('default_profile') == self.profile, None)]), saved)
+
+    def rename_page(self):
+        original = self.page
+
+        def saved(values):
+            name = values['name'].strip()
+            if not name:
+                return
+            draft = copy.deepcopy(self.config)
+            profile = draft['profiles'][self.profile]
+            if name in profile['pages'] and name != original:
+                show_status(self, 'The page already exists')
+                return
+            # same place: the first page is the one the panel opens
+            profile['pages'] = {(name if key == original else key): buttons for key, buttons in profile['pages'].items()}
+            key_grid.rename_page_stamp(profile, original, name)
+            actions = [*button_actions(profile_buttons(profile))]
+            shortcuts = [item for item in (draft.get('panel') or {}).get('shortcuts', []) if isinstance(item, dict)]
+            # Rail steps and triggers are checked against the pages of all profiles, as in the graphical editor:
+            # they stay while another profile still has a page with the old name.
+            if not any(other != self.profile and original in item['pages'] for other, item in draft['profiles'].items()):
+                actions += button_actions(item for item in shortcuts if item.get('type') == 'actions')
+                for trigger in draft.get('triggers', []):
+                    actions += trigger.setdefault('actions', [])
+            for action in actions:
+                if action.get('type') in ('page', 'folder') and action.get('page') == original:
+                    action['page'] = name
+            for item in shortcuts:
+                if item.get('type', 'page') == 'page' and (item.get('profile'), item.get('page')) == (self.profile, original):
+                    item['page'] = name
+            self.commit(draft, select=(self.profile, name))
+        self.ask(ActionForm('RENAME PAGE', [('name', 'Page name', 'text', original, None)]), saved)
+
+    def delete_profile(self):
+        if len(self.config['profiles']) <= 1:
+            show_status(self, 'Keep at least one profile')
+            return
+        draft = copy.deepcopy(self.config)
+        del draft['profiles'][self.profile]
+        if draft.get('default_profile') == self.profile:
+            draft['default_profile'] = next(iter(draft['profiles']))
+        try:
+            validate_config(draft)
+        except ValueError:
+            show_status(self, 'Remove actions that point to the profile before deleting it')
+            return
+        self.commit(draft, force_backup=True, select=(draft.get('default_profile'), None))
+
+    def delete_page(self):
+        draft = copy.deepcopy(self.config)
+        profile = draft['profiles'][self.profile]
+        if len(profile['pages']) <= 1:
+            show_status(self, 'Keep at least one page in every profile')
+            return
+        del profile['pages'][self.page]
+        key_grid.drop_page_stamp(profile, self.page)
+        self.commit(draft, force_backup=True, select=(self.profile, None))
+
+    def ask_for_file(self, title, use):
+        def saved(values):
+            try:
+                use(Path(values['path']).expanduser())
+            except (ValueError, OSError) as exc:
+                show_status(self, str(exc))
+        self.ask(ActionForm(title, [('path', 'Path to profile file', 'text', '', None)],
+                            note='Imported actions become active when you press the buttons. Check the source first.'), saved)
+
+    BUTTONS = {
+        'deck-host-start': start_host, 'deck-host-stop': stop_host, 'deck-activate': show_on_device,
+        'deck-graphic-editor': lambda self: self.app.action_graphic_editor(),
+        'profile-add': add_profile, 'profile-edit': edit_profile, 'profile-delete': delete_profile, 'template-add': add_template,
+        'page-add': add_page, 'page-edit': rename_page, 'page-delete': delete_page,
+        'deck-import': lambda self: self.ask_for_file(
+            'IMPORT', lambda path: self.review_import(config_store.check(path.read_bytes()), path.name)),
+        'deck-export': lambda self: self.ask_for_file('EXPORT', self.export)}
 
     def review_import(self, draft, name):
         """List what in the file runs commands, uses the network or runs by itself, as the graphical editor does.
@@ -568,8 +602,6 @@ class DeckPane(TabPane):
         if not findings:
             return self.finish_import(draft)
         def chosen(values):
-            if values is None:
-                return
             if values['keep']:
                 return self.finish_import(draft)
             safe = import_review.strip_executable(draft)
@@ -578,14 +610,14 @@ class DeckPane(TabPane):
             self.finish_import(safe)
         lines = [f"{item['risk'].upper()}{' (automatic)' if item['automatic'] else ''}: {item['where']} {item['detail']}"
                  for item in findings]
-        self.app.push_screen(ActionForm('IMPORT / CHECK THE FILE', [
+        self.ask(ActionForm('IMPORT / CHECK THE FILE', [
             ('keep', 'Keep these actions? Only if you trust where the file came from.', 'bool', False, None)],
             note=f'{len(findings)} action(s) in {name} run programs, run commands or use the network. '
                  'They are removed unless you keep them.\n\n' + '\n'.join(lines)), chosen)
 
     def finish_import(self, draft):
         if self.commit(draft, force_backup=True, select=(draft.get('default_profile'), None)):
-            self.query_one('#deck-state', Static).update('Imported')
+            show_status(self, 'Imported')
 
     def export(self, path):
         """Write a copy to share, redacted as in the graphical editor's export: credentials in web requests become
@@ -597,7 +629,7 @@ class DeckPane(TabPane):
         notes = [f'Left out: {item}.' for item in import_review.export_left_out(self.config)]
         notes += [f'A credential in a web request became $(env:{name}); set that environment variable on the PC '
                   'that imports the file.' for name in names]
-        self.query_one('#deck-state', Static).update(' '.join(['Exported.', *notes]))
+        show_status(self, ' '.join(['Exported.', *notes]))
 
 
 class TesseraApp(App):
@@ -612,12 +644,11 @@ class TesseraApp(App):
     BINDINGS = [('q','quit','Quit'), Binding('f8','graphic_editor','Drag and drop')]
 
     def action_graphic_editor(self):
-        import subprocess
         subprocess.Popen([str(venv_python(ROOT, True)),
                           str(ROOT / 'host/tessera_app.py'), '--editor'],
                          creationflags=NO_WINDOW)
 
-    def __init__(self, controller=None, profile_path=None, reader=None):
+    def __init__(self, controller=None, profile_path=None):
         self.controller = controller or Controller()
         self.profile_path = profile_path
         super().__init__()
@@ -629,9 +660,9 @@ class TesseraApp(App):
             yield DeckPane(self.profile_path)
         yield Footer()
 
-    def dispatch(self, action, values=None):
+    def dispatch(self, action):
         async def run():
-            output=[]
+            output = []
             try:
                 await asyncio.to_thread(getattr(self.controller, action), emit=output.append)
                 self.notify(output[-1] if output else 'Done')
