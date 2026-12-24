@@ -66,7 +66,7 @@ python tests/virtual_panel.py host-script tests/hardware_smoke.py --port /dev/pt
   the bootloader (magic, chip id, chip revision, checksum, SHA-256) and rolls back an image that is not confirmed.
 - **Faults.** `fault("hang:ad_usb_console")` stalls the console until the task watchdog restarts the panel. Other `fault(name, count)` options: `nvs_no_free_pages`, `store_mount_fail`, `store_full`, `power_cut_in_write`
   (half a file reaches flash, then the power goes), `ota_begin_fail`, `ota_write_fail`, `i2c_nack_45` (the backlight
-  MCU stops answering), `touch_absent`. `touch_addr=0x14` or `'none'` changes the touch controller at boot.
+  MCU stops answering), `touch_absent`, `dma2d_late` (a DMA2D copy finishes 250 ms late). `touch_addr=0x14` or `'none'` changes the touch controller at boot.
 - **Hardware checks.** `trace()` lists what the firmware did to the hardware in order: the I2C bus, the LDO for the
   DSI PHY (channel 3 at 2500 mV), the DSI bus, the JD9365 timing, each register write to the screen MCU, the touch
   probe, task creation with stack sizes and cores. The DSI model computes the refresh rate and lane load from the

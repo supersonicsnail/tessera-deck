@@ -333,6 +333,12 @@ extern "C" esp_err_t esp_lcd_touch_new_i2c_gt911(esp_lcd_panel_io_handle_t io, c
     return ESP_OK;
 }
 
+extern "C" esp_err_t esp_lcd_touch_del(esp_lcd_touch_handle_t touch) {
+    if (touch == the_touch) the_touch = nullptr;
+    delete touch;
+    return ESP_OK;
+}
+
 void sim_touch_set(const std::vector<std::pair<int, int>> &points) {
     std::lock_guard<std::mutex> hold(hw_lock);
     touch_points = points;
@@ -569,7 +575,18 @@ extern "C" esp_err_t esp_async_memcpy_uninstall_dma2d(async_memcpy_dma2d_handle_
     return ESP_OK;
 }
 
-// Checks the windows as ESP-IDF does, copies at once (2 bytes a pixel), then calls back as its interrupt would.
+static void dma2d_run(const async_memcpy_dma2d_trans_desc_t &t) {
+    std::lock_guard<std::mutex> hold(fb_lock);
+    const int target = the_panel ? the_panel->fb_index(t.dst_buffer) : -1;
+    if (target >= 0 && the_panel->num_fbs > 1 && target == the_panel->shown) sim_count("tear_writes", 1);
+    for (uint32_t y = 0; y < t.copy_height; ++y)
+        memcpy(static_cast<uint8_t *>(t.dst_buffer) + ((static_cast<size_t>(t.dst_y) + y) * t.dst_stride + t.dst_x) * 2,
+               static_cast<const uint8_t *>(t.src_buffer) + ((static_cast<size_t>(t.src_y) + y) * t.src_stride + t.src_x) * 2,
+               static_cast<size_t>(t.copy_width) * 2);
+}
+
+// Checks the windows as ESP-IDF does, copies at once (2 bytes a pixel), then calls back as its interrupt would. With the
+// fault "dma2d_late" the copy and its callback come 250 ms later, from another thread.
 extern "C" esp_err_t esp_async_memcpy_dma2d(async_memcpy_dma2d_handle_t mcp, const async_memcpy_dma2d_trans_desc_t *t,
                                             async_memcpy_dma2d_isr_cb_t cb, void *args) {
     if (!mcp || !t || !t->src_buffer || !t->dst_buffer || t->pixel_format != ESP_COLOR_FOURCC_RGB16 || !t->copy_width ||
@@ -578,15 +595,8 @@ extern "C" esp_err_t esp_async_memcpy_dma2d(async_memcpy_dma2d_handle_t mcp, con
         sim_count("dma2d_rejected", 1);
         return ESP_ERR_INVALID_ARG;
     }
-    {
-        std::lock_guard<std::mutex> hold(fb_lock);
-        const int target = the_panel ? the_panel->fb_index(t->dst_buffer) : -1;
-        if (target >= 0 && the_panel->num_fbs > 1 && target == the_panel->shown) sim_count("tear_writes", 1);
-        for (uint32_t y = 0; y < t->copy_height; ++y)
-            memcpy(static_cast<uint8_t *>(t->dst_buffer) + ((static_cast<size_t>(t->dst_y) + y) * t->dst_stride + t->dst_x) * 2,
-                   static_cast<const uint8_t *>(t->src_buffer) + ((static_cast<size_t>(t->src_y) + y) * t->src_stride + t->src_x) * 2,
-                   static_cast<size_t>(t->copy_width) * 2);
-    }
+    const bool late = sim_fault("dma2d_late");
+    if (!late) dma2d_run(*t);
     const int64_t pixels = static_cast<int64_t>(t->copy_width) * t->copy_height;
     sim_count("dma2d_copies", 1);
     sim_count("dma2d_pixels", pixels);
@@ -608,7 +618,15 @@ extern "C" esp_err_t esp_async_memcpy_dma2d(async_memcpy_dma2d_handle_t mcp, con
     } else {
         sim_count("dma2d_picture_copies", 1);  // a swipe frame put together from pictures (frame_pipe.c, the glide)
     }
-    if (cb) cb(mcp, nullptr, args);
+    if (late) {
+        std::thread([mcp, copy = *t, cb, args] {
+            sim_sleep_us(250000);
+            dma2d_run(copy);
+            if (cb) cb(mcp, nullptr, args);
+        }).detach();
+    } else if (cb) {
+        cb(mcp, nullptr, args);
+    }
     return ESP_OK;
 }
 

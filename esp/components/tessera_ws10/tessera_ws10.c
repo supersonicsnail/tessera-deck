@@ -404,6 +404,10 @@ static lv_indev_t *touch_start(lv_display_t *display)
         s_inject.chip_read = lv_indev_get_read_cb(indev);
         lv_indev_set_read_cb(indev, touch_read);
         lvgl_port_unlock();
+    } else {
+        ESP_LOGE(TAG, "Touch not added to LVGL; running without touch");
+        esp_lcd_touch_del(touch);
+        esp_lcd_panel_io_del(io);
     }
     return indev;
 }
@@ -469,6 +473,11 @@ static void scan_wake_start(void)
     /* Above LVGL (4) and the console (5), on LVGL's core; it runs for a few microseconds a scan. */
     if (wake && xTaskCreatePinnedToCore(scan_wake_task, "scan_wake", 2048, wake, 6, NULL, 0) == pdPASS) {
         frame_pipe_set_scan_wake(wake);
+    } else {
+        ESP_LOGW(TAG, "No scan wake task: frames start when LVGL next looks");
+        if (wake) {
+            vSemaphoreDelete(wake);
+        }
     }
 }
 

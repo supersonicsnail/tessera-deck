@@ -20,6 +20,7 @@
 #include "esp_cache.h"
 #include "esp_chip_info.h"
 #include "esp_heap_caps.h"
+#include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -35,7 +36,9 @@
 #define TILE_BYTES (TILE_PX * 2)
 #define FRAME_BYTES (PANEL_W * PANEL_H * 2)
 #define RUNS 3
-#define COPY_TIMEOUT_MS 500
+#define COPY_SLOW_MS 500
+
+static const char *TAG = "bench";
 
 typedef struct {
     ppa_client_handle_t ppa;
@@ -131,6 +134,15 @@ static bool dma_isr(async_memcpy_handle_t handle, async_memcpy_event_t *event, v
     return woken == pdTRUE;
 }
 
+/* Waits for a copy, however late: its buffers and semaphore are freed after the test, and the engine would go on using
+ * them. */
+static void copy_wait(SemaphoreHandle_t done)
+{
+    while (xSemaphoreTake(done, pdMS_TO_TICKS(COPY_SLOW_MS)) != pdTRUE) {
+        ESP_LOGW(TAG, "a copy takes longer than %d ms", COPY_SLOW_MS);
+    }
+}
+
 /* A frame copied stripe by stripe from internal RAM into PSRAM by the AXI GDMA: what drawing in the panel's own
  * orientation would cost on top of the drawing. */
 static int64_t dma_frame(bench_t *b)
@@ -138,10 +150,10 @@ static int64_t dma_frame(bench_t *b)
     const int64_t start = esp_timer_get_time();
     for (int i = 0; i < STRIPES; ++i) {
         uint8_t *dst = (uint8_t *)b->frame_psram + (size_t)i * TILE_BYTES;
-        if (esp_async_memcpy(b->dma, dst, b->tile_int, TILE_BYTES, dma_isr, b->dma_done) != ESP_OK ||
-            xSemaphoreTake(b->dma_done, pdMS_TO_TICKS(200)) != pdTRUE) {
+        if (esp_async_memcpy(b->dma, dst, b->tile_int, TILE_BYTES, dma_isr, b->dma_done) != ESP_OK) {
             return -1;
         }
+        copy_wait(b->dma_done);
     }
     return esp_timer_get_time() - start;
 }
@@ -325,10 +337,10 @@ static int64_t dma2d_timed(async_memcpy_dma2d_handle_t dma2d, const async_memcpy
                            SemaphoreHandle_t done)
 {
     const int64_t start = esp_timer_get_time();
-    if (esp_async_memcpy_dma2d(dma2d, copy, dma2d_isr, done) != ESP_OK ||
-        xSemaphoreTake(done, pdMS_TO_TICKS(COPY_TIMEOUT_MS)) != pdTRUE) {
+    if (esp_async_memcpy_dma2d(dma2d, copy, dma2d_isr, done) != ESP_OK) {
         return INT64_MAX;
     }
+    copy_wait(done);
     return esp_timer_get_time() - start;
 }
 
@@ -369,8 +381,10 @@ int bsp_display_bench_copy(char *json, size_t size)
             bool ok = true;
             for (int part = 0; part < 4 && ok; ++part) {  /* 512 KB a request */
                 ok = esp_async_memcpy(dma, (uint8_t *)dst + part * (FRAME_BYTES / 4), (uint8_t *)src + part * (FRAME_BYTES / 4),
-                                      FRAME_BYTES / 4, dma_isr, done) == ESP_OK &&
-                     xSemaphoreTake(done, pdMS_TO_TICKS(COPY_TIMEOUT_MS)) == pdTRUE;
+                                      FRAME_BYTES / 4, dma_isr, done) == ESP_OK;
+                if (ok) {
+                    copy_wait(done);
+                }
             }
             if (ok) {
                 best_full = LV_MIN(best_full, esp_timer_get_time() - start);
@@ -418,19 +432,20 @@ int bsp_display_bench_copy(char *json, size_t size)
             int64_t best = INT64_MAX;
             for (int run = 0; run < RUNS; ++run) {
                 const int64_t start = esp_timer_get_time();
-                bool ok = true;
-                for (int half = 0; half < 2; ++half) {
+                int issued = 0;
+                for (int half = 0; half < 2 && issued == half; ++half) {
                     const async_memcpy_dma2d_trans_desc_t window = {
                         .src_buffer = src, .src_stride = 706, .src_height = 1120, .src_y = (uint32_t)half * 560,
                         .dst_buffer = dst, .dst_stride = PANEL_W, .dst_height = PANEL_H, .dst_x = 76,
                         .dst_y = 132 + (uint32_t)half * 560,
                         .copy_width = 706, .copy_height = 560, .pixel_format = ESP_COLOR_FOURCC_RGB16,
                     };
-                    ok = ok && esp_async_memcpy_dma2d(two[half], &window, dma2d_isr, both) == ESP_OK;
+                    issued += esp_async_memcpy_dma2d(two[half], &window, dma2d_isr, both) == ESP_OK;
                 }
-                ok = ok && xSemaphoreTake(both, pdMS_TO_TICKS(COPY_TIMEOUT_MS)) == pdTRUE &&
-                     xSemaphoreTake(both, pdMS_TO_TICKS(COPY_TIMEOUT_MS)) == pdTRUE;
-                if (ok) {
+                for (int i = 0; i < issued; ++i) {
+                    copy_wait(both);
+                }
+                if (issued == 2) {
                     best = LV_MIN(best, esp_timer_get_time() - start);
                 }
             }

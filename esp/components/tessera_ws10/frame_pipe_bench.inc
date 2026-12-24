@@ -10,10 +10,13 @@ static bool flush_tile(pipe_t *pipe, ppa_client_handle_t ppa, const void *src, i
         const ppa_srm_oper_config_t op = ppa_copy_op(pipe, src, h, w, 0, 0, x, y, h, w);
         return ppa_do_scale_rotate_mirror(ppa, &op) == ESP_OK;
     }
-    return dma2d_copy_2d(pipe, src, (uint32_t)h, (uint32_t)w, 0, 0,
-                         pipe->fb[pipe->back], (uint32_t)pipe->fb_w, (uint32_t)pipe->fb_h,
-                         (uint32_t)x, (uint32_t)y, (uint32_t)h, (uint32_t)w, true, pipe->stripe_done) == ESP_OK &&
-           xSemaphoreTake(pipe->stripe_done, pdMS_TO_TICKS(PPA_TIMEOUT_MS)) == pdTRUE;
+    if (dma2d_copy_2d(pipe, src, (uint32_t)h, (uint32_t)w, 0, 0,
+                      pipe->fb[pipe->back], (uint32_t)pipe->fb_w, (uint32_t)pipe->fb_h,
+                      (uint32_t)x, (uint32_t)y, (uint32_t)h, (uint32_t)w, true, pipe->stripe_done) != ESP_OK) {
+        return false;
+    }
+    transfer_wait(pipe, pipe->stripe_done);
+    return true;
 }
 
 /* One full frame of flushes from a draw buffer: tiles of `h` landscape lines (turned row length) by `w` columns. */

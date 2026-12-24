@@ -59,9 +59,10 @@
 static const char *TAG = "frame";
 
 #define MAX_AREAS LV_INV_BUF_SIZE
-/* A turned stripe should take well under a millisecond, a scan 16.7 ms. These only stop a stuck PPA or panel from
- * freezing the UI for good. */
+/* A turned stripe should take well under a millisecond: one that takes longer than this is counted (ppaTimeouts in
+ * FQ_TRACE) and waited for all the same, see transfer_wait. */
 #define PPA_TIMEOUT_MS   100
+/* A scan takes 16.7 ms. This only stops a stuck panel from freezing the UI for good. */
 #define SCAN_TIMEOUT_MS  100
 /* The pacer looks for a new end of scan on every pass of the LVGL task's loop (which the end of scan wakes, see
  * frame_pipe_set_scan_wake), and draws anyway after PACE_FALLBACK_MS without one. */
@@ -226,6 +227,20 @@ static IRAM_ATTR bool on_scan_done(esp_lcd_panel_handle_t panel, esp_lcd_dpi_pan
 
 /* --------------------------------------------------------------------------------------------------- helpers */
 
+/* Waits until the transfer that gives `sem` is done, however late. Giving up would be worse than waiting: the engine
+ * would still be reading a draw buffer or picture that is drawn into or freed next, or writing a frame buffer on its way
+ * to the glass, and its late signal would pass for the end of the next transfer. A transfer that never ends is for the
+ * task watchdog, which restarts the panel. */
+static void transfer_wait(pipe_t *pipe, SemaphoreHandle_t sem)
+{
+    for (bool said = false; xSemaphoreTake(sem, pdMS_TO_TICKS(PPA_TIMEOUT_MS)) != pdTRUE; said = true) {
+        ++pipe->stats.ppa_timeouts;
+        if (!said) {
+            ESP_LOGW(TAG, "a copy takes longer than %d ms", PPA_TIMEOUT_MS);
+        }
+    }
+}
+
 static void copies_wait(pipe_t *pipe, int n);
 static void cull_restore_all(void);
 static bool pipe_has_dma2d(const pipe_t *pipe);
@@ -280,7 +295,7 @@ static void copy_from_front(pipe_t *pipe, const lv_area_t *area)
                                     pipe->fb[pipe->back], (uint32_t)pipe->fb_w, (uint32_t)pipe->fb_h,
                                     (uint32_t)area->x1, (uint32_t)area->y1,
                                     (uint32_t)lv_area_get_width(area), (uint32_t)lv_area_get_height(area),
-                                    false, pipe->copies_done)) == ESP_ERR_INVALID_STATE) {
+                                    false, pipe->copies_done)) == ESP_ERR_INVALID_STATE && pipe->copies_pending > 0) {
             copies_wait(pipe, 1);
         }
         if (err == ESP_OK) {
@@ -335,11 +350,7 @@ static void sync_ahead(pipe_t *pipe)
 static void copies_wait(pipe_t *pipe, int n)
 {
     for (; pipe->copies_pending > 0 && n != 0; --n) {
-        if (xSemaphoreTake(pipe->copies_done, pdMS_TO_TICKS(PPA_TIMEOUT_MS)) != pdTRUE) {
-            ++pipe->stats.ppa_timeouts;
-            pipe->copies_pending = 0;
-            return;
-        }
+        transfer_wait(pipe, pipe->copies_done);
         --pipe->copies_pending;
     }
 }
@@ -538,7 +549,7 @@ static void glide_copy(pipe_t *pipe, const void *src, int32_t stride, int32_t he
     while ((err = dma2d_copy_2d(pipe, src, (uint32_t)stride, (uint32_t)height, (uint32_t)start, (uint32_t)row,
                                 pipe->fb[pipe->back], (uint32_t)pipe->fb_w, (uint32_t)pipe->fb_h,
                                 (uint32_t)x, (uint32_t)y, (uint32_t)width, (uint32_t)rows,
-                                true, pipe->copies_done)) == ESP_ERR_INVALID_STATE) {
+                                true, pipe->copies_done)) == ESP_ERR_INVALID_STATE && pipe->copies_pending > 0) {
         copies_wait(pipe, 1);
     }
     if (err != ESP_OK) {
@@ -1135,9 +1146,7 @@ static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
         bsp_tl_rec("dma2d_flush", 0);
         if (err == ESP_OK) {
             if (last) {
-                if (xSemaphoreTake(pipe->stripe_done, pdMS_TO_TICKS(PPA_TIMEOUT_MS)) != pdTRUE) {
-                    ++pipe->stats.ppa_timeouts;
-                }
+                transfer_wait(pipe, pipe->stripe_done);
                 end_frame(pipe);
                 lv_display_flush_ready(display);
             }
@@ -1179,9 +1188,7 @@ static void wait(lv_display_t *display)
 {
     (void)display;
     bsp_tl_rec("pipe_wait", 1);
-    if (xSemaphoreTake(s_pipe.stripe_done, pdMS_TO_TICKS(PPA_TIMEOUT_MS)) != pdTRUE) {
-        ++s_pipe.stats.ppa_timeouts;
-    }
+    transfer_wait(&s_pipe, s_pipe.stripe_done);
     bsp_tl_rec("pipe_wait", 0);
 }
 
@@ -1302,13 +1309,25 @@ typedef struct {
     bool internal;
 } stripes_t;
 
+static void stripes_free(stripes_t *s)
+{
+    heap_caps_free(s->buffer[0]);
+    heap_caps_free(s->buffer[1]);
+    s->buffer[0] = s->buffer[1] = NULL;
+}
+
+/* Both buffers or neither. */
 static bool stripes_take(stripes_t *s, int32_t screen_w, int32_t lines, uint32_t caps)
 {
     s->lines = (uint32_t)lines;
     s->bytes = (size_t)screen_w * (size_t)lines * sizeof(uint16_t);
     s->buffer[0] = heap_caps_aligned_calloc(64, 1, s->bytes, caps);
     s->buffer[1] = s->buffer[0] ? heap_caps_aligned_calloc(64, 1, s->bytes, caps) : NULL;
-    return s->buffer[1] != NULL;
+    if (!s->buffer[1]) {
+        stripes_free(s);
+        return false;
+    }
+    return true;
 }
 
 /* Landscape stripes, full width, of s->lines lines or fewer. RGB565: two bytes a pixel. Taller stripes mean fewer passes
@@ -1329,8 +1348,7 @@ static esp_err_t stripes_alloc(stripes_t *s, int32_t panel_w, int32_t panel_h, l
             s->internal = true;
             return ESP_OK;
         }
-        heap_caps_free(s->buffer[0]);
-        heap_caps_free(s->buffer[1]);
+        stripes_free(s);
     }
     if (want_internal) {
         ESP_LOGW(TAG, "no room for draw buffers in internal RAM (caps 0x%x); using PSRAM", (unsigned)caps);
@@ -1339,6 +1357,20 @@ static esp_err_t stripes_alloc(stripes_t *s, int32_t panel_w, int32_t panel_h, l
 }
 
 #if ON_CHIP
+static void dma2d_close(pipe_t *pipe)
+{
+    dma2d_release_pool(pipe->dma2d_pool);
+    pipe->dma2d_pool = NULL;
+    for (int i = 0; i < DMA2D_SLOTS; ++i) {
+        fast_dma2d_slot_t *slot = &pipe->dma2d_slots[i];
+        heap_caps_free(slot->tx_desc);
+        heap_caps_free(slot->rx_desc);
+        free(slot->placeholder);
+        slot->tx_desc = slot->rx_desc = NULL;
+        slot->placeholder = NULL;
+    }
+}
+
 /* A pool of the DMA2D and the descriptors of DMA2D_SLOTS copies. False: the PPA does it all. */
 static bool dma2d_open(pipe_t *pipe, const void *stripe)
 {
@@ -1364,8 +1396,7 @@ static bool dma2d_open(pipe_t *pipe, const void *stripe)
         };
         atomic_init(&slot->busy, false);
         if (!slot->tx_desc || !slot->rx_desc || !slot->placeholder) {
-            dma2d_release_pool(pipe->dma2d_pool);
-            pipe->dma2d_pool = NULL;
+            dma2d_close(pipe);
             return false;
         }
     }
@@ -1382,22 +1413,11 @@ static bool dma2d_open(pipe_t *pipe, const void *stripe)
 }
 #endif
 
-esp_err_t frame_pipe_start(esp_lcd_panel_handle_t panel, int32_t panel_w, int32_t panel_h, lv_display_rotation_t rotation,
-                           uint32_t stripe_lines, uint32_t buffer_caps, lv_display_t **out)
+/* Everything the pipeline cannot do without. What it got before a failure is left for pipe_undo. */
+static esp_err_t pipe_take(pipe_t *pipe, lv_display_rotation_t rotation, uint32_t buffer_caps, stripes_t *stripes)
 {
-    pipe_t *pipe = &s_pipe;
-    memset(pipe, 0, sizeof(*pipe));
-    pipe->panel = panel;
-    pipe->fb_w = panel_w;
-    pipe->fb_h = panel_h;
-    pipe->fb_bytes = (size_t)panel_w * (size_t)panel_h * sizeof(uint16_t);
-    pipe->changed_n = -1;  /* the back buffer starts out blank: the first frame brings all of it up to date */
-    pipe->back = 1;        /* the DPI driver shows the first frame buffer from the start */
-    pipe->showing = -1;
-    pipe->shown_slot = -1;
-
     void *fb0 = NULL, *fb1 = NULL;
-    ESP_RETURN_ON_ERROR(esp_lcd_dpi_panel_get_frame_buffer(panel, 2, &fb0, &fb1), TAG, "no frame buffers");
+    ESP_RETURN_ON_ERROR(esp_lcd_dpi_panel_get_frame_buffer(pipe->panel, 2, &fb0, &fb1), TAG, "no frame buffers");
     pipe->fb[0] = fb0;
     pipe->fb[1] = fb1;
 
@@ -1416,15 +1436,57 @@ esp_err_t frame_pipe_start(esp_lcd_panel_handle_t panel, int32_t panel_w, int32_
     const ppa_event_callbacks_t ppa_callbacks = {.on_trans_done = on_stripe_done};
     ESP_RETURN_ON_ERROR(ppa_client_register_event_callbacks(pipe->ppa, &ppa_callbacks), TAG, "PPA callback not set");
 
+    ESP_RETURN_ON_ERROR(stripes_alloc(stripes, pipe->fb_w, pipe->fb_h, rotation, buffer_caps), TAG,
+                        "no memory for draw buffers");
+    pipe->display = lv_display_create(pipe->fb_w, pipe->fb_h);
+    ESP_RETURN_ON_FALSE(pipe->display, ESP_ERR_NO_MEM, TAG, "LVGL display not created");
+
+    /* Last: from here on the end-of-scan interrupt uses all this, and nothing after it can fail. */
     const esp_lcd_dpi_panel_event_callbacks_t panel_callbacks = {.on_frame_buf_complete = on_scan_done};
-    ESP_RETURN_ON_ERROR(esp_lcd_dpi_panel_register_event_callbacks(panel, &panel_callbacks, pipe), TAG,
+    ESP_RETURN_ON_ERROR(esp_lcd_dpi_panel_register_event_callbacks(pipe->panel, &panel_callbacks, pipe), TAG,
                         "panel callback not set");
+    return ESP_OK;
+}
+
+static void pipe_undo(pipe_t *pipe, stripes_t *stripes)
+{
+    if (pipe->display) {
+        lv_display_delete(pipe->display);
+    }
+    stripes_free(stripes);
+    if (pipe->ppa) {
+        ppa_unregister_client(pipe->ppa);
+    }
+    if (pipe->scan_done) {
+        vSemaphoreDelete(pipe->scan_done);
+    }
+    if (pipe->stripe_done) {
+        vSemaphoreDelete(pipe->stripe_done);
+    }
+    memset(pipe, 0, sizeof(*pipe));
+}
+
+esp_err_t frame_pipe_start(esp_lcd_panel_handle_t panel, int32_t panel_w, int32_t panel_h, lv_display_rotation_t rotation,
+                           uint32_t stripe_lines, uint32_t buffer_caps, lv_display_t **out)
+{
+    pipe_t *pipe = &s_pipe;
+    memset(pipe, 0, sizeof(*pipe));
+    pipe->panel = panel;
+    pipe->fb_w = panel_w;
+    pipe->fb_h = panel_h;
+    pipe->fb_bytes = (size_t)panel_w * (size_t)panel_h * sizeof(uint16_t);
+    pipe->changed_n = -1;  /* the back buffer starts out blank: the first frame brings all of it up to date */
+    pipe->back = 1;        /* the DPI driver shows the first frame buffer from the start */
+    pipe->showing = -1;
+    pipe->shown_slot = -1;
 
     stripes_t stripes = {.lines = stripe_lines};
-    ESP_RETURN_ON_ERROR(stripes_alloc(&stripes, panel_w, panel_h, rotation, buffer_caps), TAG, "no memory for draw buffers");
-
-    lv_display_t *display = lv_display_create(panel_w, panel_h);
-    ESP_RETURN_ON_FALSE(display, ESP_ERR_NO_MEM, TAG, "LVGL display not created");
+    const esp_err_t err = pipe_take(pipe, rotation, buffer_caps, &stripes);
+    if (err != ESP_OK) {
+        pipe_undo(pipe, &stripes);
+        return err;
+    }
+    lv_display_t *display = pipe->display;
     lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
     lv_display_set_buffers(display, stripes.buffer[0], stripes.buffer[1], (uint32_t)stripes.bytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(display, flush);
@@ -1437,7 +1499,6 @@ esp_err_t frame_pipe_start(esp_lcd_panel_handle_t panel, int32_t panel_w, int32_
     lv_display_set_rotation(display, rotation);
     lv_display_set_tile_cnt(display, 1);
     turned_draw_start(display);
-    pipe->display = display;
     pace_start(pipe, display);
     pipe->stats.stripe_lines = stripes.lines;
     pipe->buffer_px = (uint32_t)(stripes.bytes / sizeof(uint16_t));
@@ -1446,6 +1507,9 @@ esp_err_t frame_pipe_start(esp_lcd_panel_handle_t panel, int32_t panel_w, int32_
     if (pipe->copies_done && dma2d_open(pipe, stripes.buffer[0])) {
         pipe->glide_tile = heap_caps_aligned_calloc(64, (size_t)pipe->fb_w * GLIDE_TILE_ROWS, sizeof(uint16_t),
                                                     MALLOC_CAP_SPIRAM);
+    } else if (pipe->copies_done) {
+        vSemaphoreDelete(pipe->copies_done);
+        pipe->copies_done = NULL;
     }
     pipe->stats.draw_internal = stripes.internal;
     ESP_LOGI(TAG, "two frame buffers, %u-line stripes in %s, %s", (unsigned)stripes.lines,

@@ -14,3 +14,7 @@ typedef struct {
                                 uint8_t *point_num, uint8_t max_point_num);  /* sees every point of each read */
     void *interrupt_callback, *user_data, *driver_data;
 } esp_lcd_touch_config_t;
+#ifdef __cplusplus
+extern "C"
+#endif
+esp_err_t esp_lcd_touch_del(esp_lcd_touch_handle_t tp);
