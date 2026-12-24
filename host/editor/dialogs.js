@@ -892,7 +892,7 @@ function renderRail() {
     })());
 }
 function setEditorView(id) {
-  if (id === 'discord' && editorView !== 'discord') { discordDraft = null; discordPick = null; }
+  if (id === 'discord' && editorView !== 'discord' && !discordSaving && !discordPendingEdits) { discordDraft = null; discordPick = null; }
   editorView = id;
   $('#deck-view').hidden = id !== 'keys';
   $('#screens-view').hidden = id === 'keys';
@@ -969,9 +969,11 @@ async function browseDiscord(server) {
 }
 function discordShortcuts() {
   const rows = discordLines(), pick = discordPick;
+  const rename = (index, name) => { const list = discordLines(); list[index].name = name; setDiscordLines(list); };
   const chosen = rows.map((row, index) => element('div', {class: 't3-row discord-channel'},
     element('input', {type: 'text', value: row.name, maxlength: DISCORD_NAME_MAX, 'aria-label': `Name on the panel for channel ${index + 1}`, autocomplete: 'off',
-      onchange: event => { const list = discordLines(); list[index].name = event.target.value.trim() || row.name; setDiscordLines(list); renderScreen(); }}),
+      oninput: event => rename(index, event.target.value.trim() || row.name),  /* at once: a save that ends draws the page again */
+      onchange: event => { event.target.value = event.target.value.trim() || row.name; }}),
     button('Remove', () => { setDiscordLines(discordLines().filter((_, at) => at !== index)); renderScreen(); }, 'outline')));
   const select = (label, first, options, value, change) => element('select', {'aria-label': label, disabled: options ? null : '', onchange: change},
     element('option', {value: '', text: first}), ...(options || []).map(item => element('option', {value: item.id, text: item.name, ...(item.id === value ? {selected: ''} : {})})));
@@ -996,29 +998,36 @@ function discordShortcuts() {
     element('div', {class: 'discord-channels'}, ...chosen, picker));
 }
 /* The Discord voice page: OAuth application, quick-join channels, and connection state. */
-let discordDraft;
+let discordDraft, discordSaving = false, discordPendingEdits = false;
+/* What is typed while the save runs stays: only the fields that still hold what was sent take the saved value. */
+async function saveDiscord(extra = {}) {
+  if (discordSaving) return;
+  const sent = {...discordDraft}, pick = discordPick;
+  discordSaving = true; renderScreen();
+  try {
+    const saved = await api('command/discord-setup', {...sent, ...extra});
+    const state = dashboard.discord = {...(dashboard.discord || {}), ...(extra.disconnect ? {client_id: '', channels: ''} : {}), ...saved};
+    const stored = {client_id: state.client_id || '', secret: '', channels: state.channels || ''};
+    for (const key of Object.keys(stored)) if (discordDraft[key] === sent[key]) discordDraft[key] = stored[key];
+    discordPendingEdits = Object.keys(stored).some(key => discordDraft[key] !== stored[key]);
+    if (discordPick === pick) discordPick = null;
+    const choice = panelChoice(), screens = choice.screens || DEFAULT_SCREENS;
+    if (!extra.disconnect && !screens.includes('discord')) {
+      if (screens.length + (choice.shortcuts || []).length < 7) savePanel({screens: [...screens, 'discord']});
+      else toast('Make room for Discord under Customize the sidebar.');
+    }
+  } catch (error) { discordPendingEdits = true; showError(error); }
+  finally { discordSaving = false; if (editorView === 'discord') renderScreen(); }
+}
 function discordScreen(head) {
+  if (!dashboard.discord && !discordDraft) return head('Discord voice', 'Waiting for Discord settings…');
   const state = dashboard.discord || {};
   discordDraft ??= {client_id: state.client_id || '', secret: '', channels: state.channels || ''};
   const field = (key, title, type = 'text') => element('input', {
     type, value: discordDraft[key], placeholder: title, 'aria-label': title, autocomplete: 'off',
     oninput: e => { discordDraft[key] = e.target.value; }
   });
-  async function save(extra) {
-    try {
-      const saved = await api('command/discord-setup', {...discordDraft, ...extra});
-      dashboard.discord = extra.disconnect
-        ? {...(dashboard.discord || {}), client_id: '', channels: '', ...saved}
-        : {...(dashboard.discord || {}), ...saved};
-      discordDraft = null; discordPick = null;
-      const choice = panelChoice(), screens = choice.screens || DEFAULT_SCREENS;
-      if (!extra.disconnect && !screens.includes('discord')) {
-        if (screens.length + (choice.shortcuts || []).length < 7) savePanel({screens: [...screens, 'discord']});
-        else toast('Make room for Discord under Customize the sidebar.');
-      }
-      renderScreen();
-    } catch (error) { showError(error); }
-  }
+  const action = (label, extra, style) => { const item = button(label, () => saveDiscord(extra), style); item.disabled = discordSaving; return item; };
   const card = (title, detail, ...controls) => element('div', {class: 'screen-card t3-card'},
     element('div', {}, text('strong', title), text('small', detail)), element('div', {class: 't3-row'}, ...controls));
   return [...head('Discord voice', 'Start the host and Discord desktop. Approve access in Discord when prompted.'),
@@ -1026,9 +1035,9 @@ function discordScreen(head) {
       field('client_id', 'Application ID'), field('secret', state.client_id ? 'Saved secret' : 'Client secret', 'password')),
     discordShortcuts(),
     card('Connection', dashboard.running === false ? 'Start the host to connect.' : state.status || 'Save to connect.',
-      button('Save', () => save({}), 'primary'), ...(state.client_id ? [
-        button('Reauthorize', () => save({authorize: true}), 'outline'),
-        button('Disconnect', () => save({disconnect: true}), 'outline')] : []))];
+      action('Save', {}, 'primary'), ...(state.client_id ? [
+        action('Reauthorize', {authorize: true}, 'outline'),
+        action('Disconnect', {disconnect: true}, 'outline')] : []))];
 }
 
 /* The Spotify page: the user's own Client ID (there is no secret), and the sign-in in the browser. */
