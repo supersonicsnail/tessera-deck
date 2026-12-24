@@ -29,6 +29,7 @@ from PIL import Image, ImageDraw
 
 from deck_control import (ROOT, Controller, autostart_enabled, firmware_installing, save_profiles, set_autostart, stop_editor,
                           startup_script_path)
+from config_store import write_atomic
 from process_flags import DETACHED, NO_WINDOW
 from host_runtime import InstanceLock
 
@@ -108,9 +109,7 @@ def command_for_profile(config: dict, name: str) -> dict:
 
 
 def write_command(command: dict, path: Path = COMMAND_PATH) -> None:
-    temporary = Path(path).with_suffix('.tmp')
-    temporary.write_text(json.dumps(command), encoding='utf-8')
-    os.replace(temporary, path)
+    write_atomic(path, json.dumps(command).encode('utf-8'))
 
 
 _SWEEP = ((88, 224, 155), (83, 216, 190), (77, 208, 225), (128, 172, 240), (179, 136, 255))
@@ -173,7 +172,6 @@ UPDATE_CHECK_LOCK = threading.Lock()  # the menu switch, the question and the da
 
 def save_update_check(path: Path | None = None, **changes) -> None:
     """Change keys of the state file. Read, change and write happen under one lock, so no writer loses another's key."""
-    from config_store import write_atomic
     path = path or UPDATE_CHECK_PATH
     with UPDATE_CHECK_LOCK:
         write_atomic(path, json.dumps(dict(update_check_state(path), **changes)).encode('utf-8'))
@@ -192,15 +190,21 @@ def update_notice(current: str, release: dict) -> tuple[str, str]:
     return (how + '\n' + (release.get('notes') or '')).strip()[:250], f"Update available: {release['latest']}"
 
 
+def autostart_starts_another_folder():
+    try:
+        return startup_script_path().is_file() and not autostart_enabled()
+    except OSError:
+        return False
+
+
 def autostart_question_open():
     """True while this folder has not been asked about autostart: no record yet, or a record copied over from another
     folder whose copy Start with Windows still starts."""
     try:
         asked = json.loads(FIRST_RUN_PATH.read_text(encoding='utf-8'))
-        elsewhere = startup_script_path().is_file() and not autostart_enabled()
     except (OSError, ValueError):
         return True
-    return elsewhere and (not isinstance(asked, dict) or asked.get('root') != str(ROOT))
+    return autostart_starts_another_folder() and (not isinstance(asked, dict) or asked.get('root') != str(ROOT))
 
 
 class TrayApp:
@@ -235,7 +239,7 @@ class TrayApp:
         try:
             work(*args)
         except Exception as exc:  # surfaced as a tray notification, never a crash
-            self.icon.notify(str(exc)[:200], 'Tessera')
+            self.warn(exc)
 
     def open_editor(self, *_):
         now = time.monotonic()
@@ -395,22 +399,13 @@ class TrayApp:
             self.icon.update_menu()
 
     def ask_about_autostart(self):
-        """Once per folder, at the first panel connection: the panel does nothing after a restart until Tessera runs, so
-        ask. A record copied over with the *.local.json files from the folder before an update does not count while
-        Start with Windows still starts that folder."""
-        if not load('labels').ASKS_ABOUT_AUTOSTART:
-            return
-        try:
-            elsewhere = startup_script_path().is_file() and not autostart_enabled()
-            asked = json.loads(FIRST_RUN_PATH.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            asked = None
-        if asked is not None and not (elsewhere and (not isinstance(asked, dict) or asked.get('root') != str(ROOT))):
+        """Once per folder, at the first panel connection: the panel does nothing after a restart until Tessera runs."""
+        if not load('labels').ASKS_ABOUT_AUTOSTART or not autostart_question_open():
             return
         write_command({'asked': 'autostart', 'root': str(ROOT)}, FIRST_RUN_PATH)
         if autostart_enabled():
             return
-        if elsewhere:  # left by a copy in another folder, such as the version before an update
+        if autostart_starts_another_folder():  # left by a copy in another folder, such as the version before an update
             question = f'Start with Windows starts Tessera from another folder. Start this copy instead?\n\n{ROOT}'
         else:
             question = 'Start Tessera when you sign in to Windows?\n\nThe panel then works after every restart.'
@@ -503,12 +498,12 @@ class TrayApp:
             if state == 'connected' and not self.asked_autostart:
                 # the first connection ever: say what comes next, then ask about autostart now that it works
                 self.asked_autostart = True
-                self.tell('Panel connected. Open the editor to set up your keys.', 'Tessera')
+                self.tell('Panel connected. Open the editor to set up your keys.')
                 self.background(self.ask_about_autostart)
             elif previous == 'connected':
-                self.tell('The panel was disconnected.', 'Tessera')
+                self.tell('The panel was disconnected.')
             elif previous and state == 'connected':
-                self.tell('The panel is connected.', 'Tessera')
+                self.tell('The panel is connected.')
 
     def watch_host(self, running, now):
         """Start a host again that died without the user pressing Stop: after 5 s, 15 s, 60 s, then every 5 min.
@@ -528,7 +523,7 @@ class TrayApp:
             return
         if self.restart_at is None:
             if self.restarts == 0:
-                self.tell('The host stopped unexpectedly. Tessera starts it again in a moment.', 'Tessera')
+                self.tell('The host stopped unexpectedly. Tessera starts it again in a moment.')
             self.restart_at = now + RESTART_WAITS[min(self.restarts, len(RESTART_WAITS) - 1)]
         elif now >= self.restart_at:
             self.restarts += 1
@@ -555,7 +550,7 @@ class TrayApp:
         if self.trouble is None or self.trouble[0] != text:
             self.trouble = (text, now, False)
         elif not self.trouble[2] and now - self.trouble[1] >= TROUBLE_SECONDS:
-            self.tell(text, 'Tessera')
+            self.tell(text)
             self.trouble = (text, self.trouble[1], True)
 
     def show_notices(self, notices):
