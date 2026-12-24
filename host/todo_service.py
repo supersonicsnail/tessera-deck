@@ -122,9 +122,11 @@ class TodoService(AccountService):
             google_tasks.finish_login(pending, *self._client(self.settings()), query, self.fetch), {}))
 
     def sign_out(self) -> None:
-        sealed = self.settings().get('token')
-        token = secrets_store.unprotect(sealed) if sealed else ''  # before the keyring forgets it
-        super().sign_out()
+        with self.login_lock:
+            data = self.settings()
+            sealed = data.get('token')
+            token = secrets_store.unprotect(sealed) if sealed else ''
+            self._clear_login_locked(data)
         if token:
             google_tasks.revoke(token, self.fetch)
 

@@ -33,7 +33,7 @@ jobs:
           firmware=true
           if [ "${{ github.event_name }}" = pull_request ]; then
             files=$(git diff --name-only HEAD^1 HEAD)
-            grep -qE '^(esp/|tests/native/|tests/sim/|tests/(test_)?virtual_panel\.py$|tests/hardware_smoke\.py$|host/panel_serial\.py$|host/host_runtime\.py$|host/(panel_link|noise_link|t3_service|t3_link)\.py$|tests/(test_wifi_link|test_t3_bridge|fake_t3_server)\.py$|docker/t3-bridge/|tools/fw_check\.py$|tests/cache_bench\.py$|tools/package_firmware\.py$|vendor/|VERSION$|\.github/workflows/)' <<< "$files" || firmware=false
+            grep -qE '^(esp/|tests/native/|tests/sim/|tests/(test_)?virtual_panel\.py$|tests/hardware_smoke\.py$|host/panel_serial\.py$|host/host_runtime\.py$|host/(panel_link|noise_link|account_service|t3_service|t3_link)\.py$|tests/(test_wifi_link|test_t3_bridge|fake_t3_server)\.py$|docker/t3-bridge/|tools/fw_check\.py$|tests/cache_bench\.py$|tools/package_firmware\.py$|vendor/|VERSION$|\.github/workflows/)' <<< "$files" || firmware=false
           fi
           echo "firmware=$firmware" >> "$GITHUB_OUTPUT"
 

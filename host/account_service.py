@@ -210,11 +210,14 @@ class AccountService:
 
     def sign_out(self) -> None:
         with self.login_lock:
-            self.pending_login = None
-            data = self.settings()
-            self._forget(data.pop('token', None))
-            data.pop('expires_at', None)
-            self._save(data)
+            self._clear_login_locked(self.settings())
+
+    def _clear_login_locked(self, data: dict) -> None:
+        """Remove the sign-in from the same settings snapshot the caller read under login_lock."""
+        self.pending_login = None
+        self._forget(data.pop('token', None))
+        data.pop('expires_at', None)
+        self._save(data)
 
     @staticmethod
     def _forget(sealed) -> None:

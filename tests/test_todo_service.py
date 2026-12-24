@@ -248,6 +248,25 @@ class ServiceTest(unittest.TestCase):
         self.assertFalse(self.service.signed_in())
         self.assertEqual(self.service.client_id(), CLIENT)  # the client stays for the next sign-in
 
+    def test_sign_out_reads_and_removes_one_token_under_lock_then_revokes_outside(self):
+        self.sign_in()
+        settings = self.service.settings
+
+        def read_locked():
+            self.assertTrue(self.service.login_lock.locked())
+            return settings()
+
+        def revoke(token, fetch):
+            self.assertFalse(self.service.login_lock.locked())
+            self.assertEqual(token, 'refresh-1')
+            self.assertNotIn('token', settings())
+
+        with patch.object(self.service, 'settings', side_effect=read_locked) as read, \
+                patch.object(google_tasks, 'revoke', side_effect=revoke) as revoked:
+            self.service.sign_out()
+        read.assert_called_once()
+        revoked.assert_called_once()
+
     def test_bad_ticks_from_the_panel_are_dropped(self):
         for message in ({'do': 'done', 'id': 'short', 'n': 1}, {'do': 'delete', 'id': '12345678', 'n': 1},
                         {'do': 'done', 'id': '12345678', 'n': 0}, {'do': 'done', 'id': '12345678', 'n': '1'}):
