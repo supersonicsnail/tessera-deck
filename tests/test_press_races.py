@@ -1,23 +1,17 @@
 """Presses that cross a dimmed panel, a page change, slow typing, a busy worker or another thread."""
 import copy
 import os
-from pathlib import Path
-import sys
 import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+import host_support
 import tesserad as deck
-import host_support  # noqa: E402
 
 
 def make_daemon():
-    daemon = host_support.test_daemon(port='TEST', no_focus=True)
-    daemon.panel, daemon.log, daemon.publish_runtime = Mock(), Mock(), Mock()
-    daemon.stop.clear()
+    daemon = host_support.mock_daemon()
     daemon.profile, daemon.page = 'main', 'main'
     return daemon
 
@@ -324,7 +318,3 @@ class StateSetThreadTests(unittest.TestCase):
         thread.join(2)
         self.assertEqual(seen, [set()])
         self.assertEqual(daemon.state_set_by_action, {'mine'})
-
-
-if __name__ == '__main__':
-    unittest.main()

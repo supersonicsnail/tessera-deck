@@ -1,16 +1,13 @@
 """Ambient clock and weather line, per-key colors; no network and no hardware."""
 import json
-from pathlib import Path
-import sys
 import time
 import unittest
 from unittest.mock import Mock
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import default_config
 import ambient
 import tesserad as deck
-import host_support  # noqa: E402
+import host_support
 
 
 class FakeReply:
@@ -48,7 +45,7 @@ class SettingsTests(unittest.TestCase):
                 ambient.check_ambient(bad)
 
     def test_the_config_validator_checks_ambient_and_key_colors(self):
-        config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+        config = default_config()
         config['ambient'] = {'enabled': True, 'after': 90}
         deck.validate_config(config)
         config['ambient'] = {'enabled': True, 'after': 1}
@@ -159,8 +156,7 @@ class WeatherTests(unittest.TestCase):
 
 class DaemonAmbientTests(unittest.TestCase):
     def daemon(self, protocol=3, **ambient_settings):
-        daemon = host_support.test_daemon(port='TEST', no_focus=True)
-        daemon.panel, daemon.log, daemon.publish_runtime = Mock(), Mock(), Mock()
+        daemon = host_support.mock_daemon()
         daemon.device_info = {'protocol': protocol}
         daemon.config['ambient'] = dict({'enabled': True, 'after': 60}, **ambient_settings)
         daemon.weather = Mock(line=Mock(return_value='12 C, Clear sky - Oslo'))
@@ -261,14 +257,10 @@ class ThemeTests(unittest.TestCase):
         self.assertEqual((own['bg'], own['text_color']), ('#FF0000', '#EEEEEE'))
 
     def test_a_bad_theme_is_rejected(self):
-        config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+        config = default_config()
         for bad in ([], {'bg': 'blue'}, {'color': '#FFFFFF'}, {'border': 5}):
             config['theme'] = bad
             with self.assertRaises(ValueError, msg=repr(bad)):
                 deck.validate_config(config)
         config['theme'] = {}
         deck.validate_config(config)
-
-
-if __name__ == '__main__':
-    unittest.main()

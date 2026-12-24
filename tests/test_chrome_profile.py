@@ -1,19 +1,16 @@
 """The bundled Chrome screen: shown when Chrome is in front, complete and consistent."""
 import json
-from pathlib import Path
 import shutil
-import sys
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import ROOT, default_config
 import tesserad as deck
-import host_support  # noqa: E402
+import host_support
 
 
 def chrome():
-    config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+    config = default_config()
     return config, config['profiles']['Chrome']
 
 
@@ -54,8 +51,7 @@ class ChromeProfileTests(unittest.TestCase):
             self.assertIn(wanted, combos)
 
     def test_chrome_in_front_switches_to_the_screen_and_back(self):
-        daemon = host_support.test_daemon(port='TEST', no_focus=False)
-        daemon.panel, daemon.log, daemon.publish_runtime = Mock(), Mock(), Mock()
+        daemon = host_support.mock_daemon(no_focus=False)
         shown = {'exe': 'chrome.exe', 'title': 'new tab - google chrome', 'processes': ['chrome.exe']}
         with patch.object(deck, 'foreground_context', return_value=shown):
             daemon.focus_tick()
@@ -66,8 +62,7 @@ class ChromeProfileTests(unittest.TestCase):
         from platform_linux import input as linux_input
         path = host_support.FOLDER / 'profiles.default.linux.json'
         shutil.copyfile(ROOT / 'host/profiles.default.linux.json', path)
-        daemon = host_support.test_daemon(path, port='TEST', no_focus=False)
-        daemon.panel, daemon.log, daemon.publish_runtime = Mock(), Mock(), Mock()
+        daemon = host_support.mock_daemon(path, no_focus=False)
         shown = {'exe': 'chrome', 'title': 'claude - google chrome', 'processes': ['chrome', 'claude']}
         with patch.object(deck, 'foreground_context', return_value=shown), \
                 patch.object(deck, 'matches_foreground', linux_input.matches_foreground), \
@@ -80,7 +75,3 @@ class ChromeProfileTests(unittest.TestCase):
         template = next(item for item in catalog['templates'] if item['name'] == 'Browser')
         self.assertEqual(template['profile']['match'], ['chrome.exe', 'msedge.exe', 'firefox.exe'])
         self.assertEqual(template['profile']['pages'], chrome()[1]['pages'])
-
-
-if __name__ == '__main__':
-    unittest.main()

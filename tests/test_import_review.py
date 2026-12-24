@@ -3,15 +3,13 @@ import copy
 import json
 import os
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import default_config
 import tesserad as deck
-import host_support  # noqa: E402
+from host_support import mock_daemon
 from platform_marks import linux_only, windows_only
 from import_review import export_left_out, redact_secrets, review, strip_executable
 from tessera_app import Editor
@@ -55,7 +53,7 @@ class ReviewTests(unittest.TestCase):
         self.assertIn('sends $(env:GITHUB_TOKEN)', finding['detail'])
 
     def test_the_bundled_default_profiles_have_no_web_calls_no_automatic_rules_and_only_launch_commands(self):
-        config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+        config = default_config()
         findings = review(config)
         self.assertFalse([f for f in findings if f['kind'] == 'http' or f['automatic']])
         self.assertTrue(all(f['detail'].startswith('runs the command: start ""')
@@ -247,13 +245,8 @@ class EditorCommandTests(unittest.TestCase):
 
 
 class SubstitutionTests(unittest.TestCase):
-    def daemon(self):
-        daemon = host_support.test_daemon(port='TEST', no_focus=True)
-        daemon.panel, daemon.log, daemon.publish_runtime = Mock(), Mock(), Mock()
-        return daemon
-
     def test_shell_commands_refuse_values_that_could_change_the_command(self):
-        daemon = self.daemon()
+        daemon = mock_daemon()
         daemon.custom_vars['name'] = 'build & del *'
         with self.assertRaises(ValueError):
             daemon.substitute('echo $(var:name)', 'shell')
@@ -264,14 +257,14 @@ class SubstitutionTests(unittest.TestCase):
             daemon.run_action({'type': 'shell', 'command': 'echo $(var:bad)'})
 
     def test_urls_percent_encode_variable_values_but_text_labels_stay_plain(self):
-        daemon = self.daemon()
+        daemon = mock_daemon()
         daemon.custom_vars['q'] = 'a b&c=d/é'
         self.assertEqual(daemon.substitute('https://x.test/?q=$(var:q)', 'url'),
                          'https://x.test/?q=a%20b%26c%3Dd%2F%C3%A9')
         self.assertEqual(daemon.substitute('Hello $(var:q)'), 'Hello a b&c=d/é')
 
     def test_http_headers_and_body_expand_environment_credentials_at_run_time(self):
-        daemon = self.daemon()
+        daemon = mock_daemon()
         seen = {}
 
         def fake_urlopen(request, timeout):
@@ -289,7 +282,3 @@ class SubstitutionTests(unittest.TestCase):
                                'body': '{"k":"$(env:TESSERA_TOKEN)","missing":"$(env:NOPE_NOT_SET)"}'})
         self.assertEqual(seen['headers']['Authorization'], 'Bearer tok-1')
         self.assertEqual(seen['body'], b'{"k":"tok-1","missing":""}')
-
-
-if __name__ == '__main__':
-    unittest.main()

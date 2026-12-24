@@ -1,21 +1,10 @@
 """Presses every button of every bundled profile through the host with the OS side mocked."""
 import json
-from pathlib import Path
-import sys
 import unittest
 from unittest.mock import Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from host_support import mock_daemon
 import tesserad as deck
-import host_support  # noqa: E402
-
-
-def make_daemon():
-    daemon = host_support.test_daemon(port='TEST', no_focus=True)
-    daemon.panel, daemon.log, daemon.publish_runtime = Mock(), Mock(), Mock()
-    daemon.stop.clear()
-    return daemon
 
 
 def free_slots(daemon, count):
@@ -33,9 +22,7 @@ class ButtonTests(unittest.TestCase):
                     patch.object(deck.WEB_OPENER, 'open', Mock())]
         self.mocks = [p.start() for p in patches]
         # never touch the real speakers or microphone: the bundled audio keys call control_audio
-        muted = patch.object(deck, 'control_audio', Mock())
-        muted.start()
-        self.addCleanup(muted.stop)
+        self.enterContext(patch.object(deck, 'control_audio', Mock()))
         self.addCleanup(lambda: [p.stop() for p in patches])
 
     def every_button(self, daemon):
@@ -45,7 +32,7 @@ class ButtonTests(unittest.TestCase):
                     yield name, page, button
 
     def test_every_bundled_button_runs_and_is_confirmed_green(self):
-        daemon = make_daemon()
+        daemon = mock_daemon()
         total = 0
         for name, page, button in self.every_button(daemon):
             with self.subTest(profile=name, page=page, id=button['id'], label=button['label']):
@@ -62,7 +49,7 @@ class ButtonTests(unittest.TestCase):
         self.assertGreater(total, 100)
 
     def test_every_button_reaches_the_panel_in_a_valid_layout(self):
-        daemon = make_daemon()
+        daemon = mock_daemon()
         for name, profile in daemon.config['profiles'].items():
             for page in profile['pages']:
                 with self.subTest(profile=name, page=page):
@@ -82,7 +69,7 @@ class ButtonTests(unittest.TestCase):
                     self.assertLessEqual(len(payload.encode()), 8192)
 
     def test_every_action_type_does_what_it_says(self):
-        daemon = make_daemon()
+        daemon = mock_daemon()
         send_hotkey, send_text, _, startfile, popen, run_command, urlopen = self.mocks
         page = next(iter(daemon.config['profiles']['main']['pages']))
         daemon.profile, daemon.page = 'main', page
@@ -121,7 +108,7 @@ class ButtonTests(unittest.TestCase):
             daemon.run_action({'type': 'page', 'page': 'does-not-exist'})
 
     def test_open_action_focuses_a_running_program_before_starting_it(self):
-        daemon = make_daemon()
+        daemon = mock_daemon()
         focus = self.mocks[2]
         with patch.object(deck, 'open_target') as startfile:  # what opens a program is the system's; the choice is shared
             focus.return_value = True
@@ -135,7 +122,7 @@ class ButtonTests(unittest.TestCase):
             startfile.assert_called_once()
 
     def test_failures_are_reported_red_and_stop_the_remaining_steps(self):
-        daemon = make_daemon()
+        daemon = mock_daemon()
         daemon.panel.feedback.reset_mock()
         self.mocks[0].side_effect = ValueError('bad key')
         page, (slot,) = free_slots(daemon, 1)
@@ -147,7 +134,7 @@ class ButtonTests(unittest.TestCase):
         self.assertIn('bad key', daemon.last_action['error'])
 
     def test_unknown_button_and_press_loops_are_rejected(self):
-        daemon = make_daemon()
+        daemon = mock_daemon()
         page, (a, b) = free_slots(daemon, 2)
         self.assertFalse(daemon.dispatch_press(99))
         daemon.panel.feedback.assert_called_with(99, False)
@@ -157,7 +144,7 @@ class ButtonTests(unittest.TestCase):
         self.assertEqual(daemon.active_press, [])  # the guard unwinds fully
 
     def test_toggle_buttons_cycle_through_all_states_and_wrap(self):
-        daemon = make_daemon()
+        daemon = mock_daemon()
         page, (slot,) = free_slots(daemon, 1)
         page.append({'id': slot, 'label': 'T', 'icon': 'ok', 'actions': [], 'states': [
             {'label': 'one'}, {'label': 'two'}, {'label': 'three'}]})
@@ -170,7 +157,3 @@ class ButtonTests(unittest.TestCase):
         self.assertEqual(next(b['label'] for b in daemon.current_buttons() if b['id'] == slot), 'three')
         with self.assertRaises(ValueError):
             daemon.set_button_state(slot, 5)
-
-
-if __name__ == '__main__':
-    unittest.main()

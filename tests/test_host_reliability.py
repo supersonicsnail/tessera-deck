@@ -3,20 +3,18 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
-import config_store  # noqa: E402
-import diagnostics  # noqa: E402
-import host_support  # noqa: E402
-import tesserad  # noqa: E402
-import updates  # noqa: E402
-from action_runner import CommandFailed  # noqa: E402
-from import_review import review  # noqa: E402
+from repo import ROOT, temp_folder
+import config_store
+import diagnostics
+import host_support
+import tesserad
+import updates
+from action_runner import CommandFailed
+from import_review import review
 
 
 def config(label='Copy'):
@@ -74,9 +72,7 @@ class LogTests(unittest.TestCase):
 
 class HttpTests(unittest.TestCase):
     def test_an_error_status_fails_the_action_with_its_code(self):
-        daemon = host_support.test_daemon(port='TEST', no_focus=True)
-        daemon.panel, daemon.log, daemon.publish_runtime = Mock(), Mock(), Mock()
-        daemon.stop.clear()
+        daemon = host_support.mock_daemon()
         error = tesserad.urllib.error.HTTPError('https://example.com/x', 503, 'Service Unavailable', {}, None)
         with patch.object(tesserad.WEB_OPENER, 'open', Mock(side_effect=error)):
             with self.assertRaisesRegex(CommandFailed, 'HTTP 503 Service Unavailable'):
@@ -97,9 +93,8 @@ class HttpTests(unittest.TestCase):
 
 class BackupTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.path = Path(self.temp.name) / 'profiles.json'
+        self.temp = temp_folder(self)
+        self.path = self.temp / 'profiles.json'
         self.now = 1_800_000_000.0
 
     def backup(self, text):
@@ -153,11 +148,11 @@ class BackupTests(unittest.TestCase):
         self.path.write_text(future, encoding='utf-8')
         self.assertIsNone(config_store.recover(self.path))
         self.assertEqual(self.path.read_text(encoding='utf-8'), future)
-        other = Path(self.temp.name) / 'other' / 'profiles.json'
+        other = self.temp / 'other' / 'profiles.json'
         other.parent.mkdir()
         other.write_text('{broken', encoding='utf-8')
         self.assertIsNone(config_store.recover(other))
-        self.assertIsNone(config_store.recover(Path(self.temp.name) / 'missing.json'))
+        self.assertIsNone(config_store.recover(self.temp / 'missing.json'))
 
     def test_a_version_1_file_migrates_to_version_2_unchanged_and_validates(self):
         original = json.loads((ROOT / 'tests/fixtures/profiles-v1.json').read_text(encoding='utf-8'))
@@ -283,9 +278,8 @@ class AutoUpdateCheckTests(unittest.TestCase):
     def setUp(self):
         import tessera_tray
         self.tray = tessera_tray
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        root = Path(self.temp.name)
+        self.temp = temp_folder(self)
+        root = self.temp
         (root / 'VERSION').write_text('1.2.9\n', encoding='utf-8')
         self.state = root / 'update-check.local.json'
         for name, value in (('ROOT', root), ('UPDATE_CHECK_PATH', self.state)):
@@ -337,7 +331,7 @@ class AutoUpdateCheckTests(unittest.TestCase):
         self.assertTrue(self.tray.auto_update_check_enabled())
         with patch.dict('os.environ', {'TESSERA_PACKAGED': '1'}):
             self.assertEqual(self.look(self.newer, 1000, 1000), 0)
-        (Path(self.temp.name) / '.git').mkdir()
+        (self.temp / '.git').mkdir()
         self.assertEqual(self.look(self.newer, 1000, 2000), 0)
         self.app.icon.notify.assert_not_called()
 
@@ -395,7 +389,3 @@ class AutoUpdateCheckTests(unittest.TestCase):
         with patch.dict('os.environ', {'TESSERA_PACKAGED': '1'}):
             self.assertEqual(self.look(self.newer, 1000, 200), 0)
         self.dialogs.ask_yes_no.assert_not_called()
-
-
-if __name__ == '__main__':
-    unittest.main()

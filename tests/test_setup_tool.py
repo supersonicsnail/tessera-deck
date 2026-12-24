@@ -10,10 +10,9 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import ROOT, temp_folder
 import setup_tool
-from platform_marks import windows_only  # noqa: E402
+from platform_marks import windows_only
 
 AUTOSTART = 'start with Windows' if os.name == 'nt' else 'start with the desktop'  # what uninstall reports
 SHORTCUT = 'Desktop shortcut' if os.name == 'nt' else 'application menu entry'
@@ -21,9 +20,7 @@ SHORTCUT = 'Desktop shortcut' if os.name == 'nt' else 'application menu entry'
 
 class EnsureTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.folder = Path(self.temp.name)
+        self.folder = temp_folder(self)
         self.requirements = self.folder / 'requirements.txt'
         self.requirements.write_text('pyserial==3.5\n')
         self.hash_file = self.folder / 'venv' / 'requirements.sha256'
@@ -134,9 +131,7 @@ class EnsureTests(unittest.TestCase):
 
 class UninstallTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = temp_folder(self)
         (self.root / 'host/assets').mkdir(parents=True)
         (self.root / 'host/backups').mkdir()
         for relative in ('host/profiles.json', 'host/state.local.json', 'host/assets/icon.png', 'host/backups/a.json',
@@ -340,7 +335,3 @@ class ShortcutTests(unittest.TestCase):
             setup_tool.create_shortcut(target, link)
             import tessera_app
             self.assertEqual(Path(tessera_app.shortcut_target(link)), target)
-
-
-if __name__ == '__main__':
-    unittest.main()

@@ -1,7 +1,4 @@
 """Linux program list: .desktop parsing, process names from Exec lines, icon lookup and launching."""
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from platform_marks import linux_only_module
 linux_only_module(__name__)
 import os
@@ -11,8 +8,6 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
 from platform_linux import desktop_entries, programs
 
 
@@ -150,10 +145,6 @@ class EntryTests(unittest.TestCase):
         self.assertEqual(desktop_entries.autostart_path('/cfg'), Path('/cfg/autostart/tessera.desktop'))
         self.assertEqual(desktop_entries.launcher_path('/data'), Path('/data/applications/tessera.desktop'))
         self.assertEqual(desktop_entries.config_home({'XDG_CONFIG_HOME': '/c'}), Path('/c'))
-
-
-if __name__ == '__main__':
-    unittest.main()
 
 
 class ScriptTests(unittest.TestCase):

@@ -7,16 +7,13 @@ from __future__ import annotations
 import base64
 import io
 import json
-from pathlib import Path
 import subprocess
-import sys
 import unittest
 from unittest.mock import patch
 import urllib.error
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
-import t3_link  # noqa: E402
+import repo  # noqa: F401
+import t3_link
 
 NOW = 1_796_868_000.0  # 2026-12-10T02:00:00Z
 
@@ -489,7 +486,3 @@ class McpClientTest(unittest.TestCase):
             t3_link.finish_login(pending, 'http://127.0.0.1:9/cb?code=c&state=wrong', opener=opener)
         token = t3_link.finish_login(pending, f"http://127.0.0.1:9/cb?code=c&state={pending['state']}", opener=opener)
         self.assertEqual(token['token'], 'tok')
-
-
-if __name__ == '__main__':
-    unittest.main()

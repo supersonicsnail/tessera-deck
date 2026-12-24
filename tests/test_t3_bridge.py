@@ -18,12 +18,12 @@ import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
+from repo import ROOT, temp_folder
 sys.path[:0] = [str(ROOT / 'host'), str(ROOT / 'docker' / 't3-bridge'), str(Path(__file__).parent)]
 
-import bridge  # noqa: E402
-import noise_link  # noqa: E402
-from fake_t3_server import FakeT3Server  # noqa: E402
+import bridge
+import noise_link
+from fake_t3_server import FakeT3Server
 
 if sys.platform == 'linux':  # the virtual panel needs pty, so it runs on Linux only
     import virtual_panel as vp
@@ -146,7 +146,7 @@ class SetupLine(unittest.TestCase):
 class BridgeOverWifi(unittest.TestCase):
     def setUp(self):
         from test_virtual_panel import Link
-        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.folder = temp_folder(self)
         self.enterContext(patch('urllib.request.urlopen', DIRECT.open))  # t3_link: no proxy for the stand-in
         self.enterContext(patch.object(bridge.secrets_store, 'protect', bridge.secrets_store.protect))
         self.enterContext(patch.object(bridge.panel_link, 'mdns_lookup', return_value=None))
@@ -247,7 +247,3 @@ class BridgeOverWifi(unittest.TestCase):
         while time.monotonic() < deadline and 'AD_CFG_BEGIN DENIED' not in seen:
             seen += panel.read_lines()
         self.assertIn('AD_CFG_BEGIN DENIED', seen)
-
-
-if __name__ == '__main__':
-    unittest.main()

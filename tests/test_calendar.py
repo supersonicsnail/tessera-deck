@@ -1,16 +1,13 @@
 """The Next meeting widget: an iCal calendar read in the background, repeats and exceptions followed."""
 from datetime import datetime, timedelta, timezone
 import io
-from pathlib import Path
-import sys
 import time
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'host'))
-import calendar_feed  # noqa: E402
-from import_review import redact_secrets  # noqa: E402
-import host_support  # noqa: E402
+import host_support
+import calendar_feed
+from import_review import redact_secrets
 
 NOW = datetime(2026, 11, 13, 9, 10)  # a Friday
 
@@ -265,7 +262,3 @@ class PrivacyAndDaemonTests(unittest.TestCase):
         with patch('tesserad.datetime', Morning):
             self.assertEqual(daemon.live_content('calendar')['label'], 'Retro')
             self.assertEqual(daemon.live_content('calendar')['sub'][-9:], 'in 20 min')
-
-
-if __name__ == '__main__':
-    unittest.main()

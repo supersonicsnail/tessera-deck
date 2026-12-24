@@ -3,14 +3,10 @@ import json
 from datetime import datetime
 import os
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 import calendar_feed
 import config_store
 import control_api
@@ -326,7 +322,3 @@ await first; await waiting; await settle();
 return {second, sent, dirty};
 """)
         self.assertEqual(found, {'second': 'ok', 'sent': ['r1', 'r2'], 'dirty': False})
-
-
-if __name__ == '__main__':
-    unittest.main()

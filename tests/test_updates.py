@@ -2,15 +2,12 @@
 import hashlib
 import json
 from pathlib import Path
-import sys
-import tempfile
 import unittest
 import urllib.request
 import zipfile
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import temp_folder
 import diagnostics
 import updates
 from tessera_app import Editor
@@ -84,9 +81,7 @@ class CheckTests(unittest.TestCase):
 
 class DownloadTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.folder = Path(self.temp.name) / 'firmware'
+        self.folder = temp_folder(self) / 'firmware'
         self.info = updates.check('0.5.0', router({updates.RELEASE_API: json.dumps(release())}))
         self.sums = f'{hashlib.sha256(FIRMWARE).hexdigest()}  {NAME}\n'
 
@@ -145,9 +140,7 @@ class DownloadTests(unittest.TestCase):
 
 class DiagnosticsTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.folder = Path(self.temp.name)
+        self.folder = temp_folder(self)
         self.config = {'version': 2, 'profiles': {'Main': {'pages': {'First': [
             {'id': 1, 'label': 'SECRET LABEL',
              'actions': [{'type': 'shell', 'command': 'curl -H "Authorization: x" https://private.example'}],
@@ -191,9 +184,8 @@ class DiagnosticsTests(unittest.TestCase):
 
 class EditorTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        path = Path(self.temp.name) / 'profiles.json'
+        self.temp = temp_folder(self)
+        path = self.temp / 'profiles.json'
         path.write_text(json.dumps({'default_profile': 'Main',
                                     'profiles': {'Main': {'match': [], 'pages': {'First': []}}}}))
         self.editor = Editor(path, dashboard=lambda: {'running': False, 'device': {}})
@@ -216,7 +208,7 @@ class EditorTests(unittest.TestCase):
         self.assertIn('internet connection', str(raised.exception))
 
     def test_the_host_log_view_is_cleaned_and_limited(self):
-        log = Path(self.temp.name) / 'deck.log'
+        log = self.temp / 'deck.log'
         lines = [f'line {i} C:\\Users\\jane\\x token=abc' for i in range(900)]
         log.write_text('\n'.join(lines), encoding='utf-8')
         text = diagnostics.log_tail(log, 50)
@@ -224,7 +216,7 @@ class EditorTests(unittest.TestCase):
         self.assertNotIn('jane', text.replace('<user>', ''))
         self.assertNotIn('abc', text)
         self.assertEqual(len(diagnostics.log_tail(log, 10 ** 6).splitlines()), diagnostics.LOG_LINES, 'a huge request is capped')
-        self.assertEqual(diagnostics.log_tail(Path(self.temp.name) / 'missing.log'), '(no log found)')
+        self.assertEqual(diagnostics.log_tail(self.temp / 'missing.log'), '(no log found)')
 
     def test_the_host_log_command_answers_even_without_a_log(self):
         with patch.object(diagnostics, 'log_tail', return_value='hello') as tail:
@@ -238,7 +230,3 @@ class EditorTests(unittest.TestCase):
             result = self.editor.command('diagnostics', {})
         build.assert_called_once()
         self.assertIn('no button contents', result['message'])
-
-
-if __name__ == '__main__':
-    unittest.main()

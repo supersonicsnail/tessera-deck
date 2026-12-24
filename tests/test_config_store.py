@@ -2,12 +2,10 @@
 import json
 import os
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import default_config, temp_folder
 import config_store
 import tesserad as deck
 from tessera_app import Editor
@@ -53,15 +51,13 @@ class VersionTests(unittest.TestCase):
             self.assertEqual(deck.Daemon.load_profiles(path)['version'], config_store.PLAIN_VERSION)
 
     def test_the_bundled_default_profiles_migrate_and_validate(self):
-        defaults = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+        defaults = default_config()
         deck.validate_config(config_store.migrate(defaults))
 
 
 class BackupTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.path = Path(self.temp.name) / 'profiles.json'
+        self.path = temp_folder(self) / 'profiles.json'
         self.clock = Clock()
 
     def write(self, label):
@@ -208,9 +204,8 @@ class BackupTests(unittest.TestCase):
 
 class EditorTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.path = Path(self.temp.name) / 'profiles.json'
+        self.temp = temp_folder(self)
+        self.path = self.temp / 'profiles.json'
         self.path.write_text(json.dumps(config('original')))
         self.editor = Editor(self.path, dashboard=lambda: {'running': False, 'device': {}})
 
@@ -269,9 +264,9 @@ class EditorTests(unittest.TestCase):
     def test_diagnostics_are_saved_when_the_profile_file_is_broken(self):
         from unittest.mock import patch
         self.path.write_bytes(b'{"profiles": ')
-        with patch('diagnostics.build', return_value=Path(self.temp.name) / 'bundle.zip') as build, \
+        with patch('diagnostics.build', return_value=self.temp / 'bundle.zip') as build, \
                 patch('tessera_app.os.startfile', create=True):
-            self.assertEqual(self.editor.export_diagnostics()['path'], str(Path(self.temp.name) / 'bundle.zip'))
+            self.assertEqual(self.editor.export_diagnostics()['path'], str(self.temp / 'bundle.zip'))
         self.assertIsNone(build.call_args.args[1])
 
     def test_a_tray_save_during_the_editor_save_is_kept_or_refused(self):
@@ -351,7 +346,3 @@ class EditorTests(unittest.TestCase):
             self.editor.command('run-key', {'profile': profile, 'page': page, 'button': 18})
         with self.assertRaisesRegex(ValueError, 'from 1 to 18'):
             self.editor.command('run-key', {'profile': profile, 'page': page, 'button': 19})
-
-
-if __name__ == '__main__':
-    unittest.main()

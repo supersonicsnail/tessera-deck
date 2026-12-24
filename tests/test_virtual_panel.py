@@ -5,17 +5,13 @@ starts its own panel with fresh flash, so they do not depend on each other. See 
 """
 import json
 import os
-from pathlib import Path
 import random
 import subprocess
 import sys
 import time
 import unittest
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
-sys.path.insert(0, str(HERE))
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import ROOT
 
 if sys.platform == 'linux':
     import virtual_panel as vp
@@ -190,7 +186,7 @@ class BringUp(PanelCase):
     def test_hardware_smoke_script_passes(self):
         """tests/hardware_smoke.py, written for the board, unchanged."""
         self.link.close()
-        run = subprocess.run([sys.executable, str(HERE / 'virtual_panel.py'), 'host-script', str(HERE / 'hardware_smoke.py'),
+        run = subprocess.run([sys.executable, str(ROOT / 'tests/virtual_panel.py'), 'host-script', str(ROOT / 'tests/hardware_smoke.py'),
                               '--port', self.panel.port, '--soak-seconds', '2'],
                              cwd=ROOT, capture_output=True, text=True, timeout=120)
         self.link = Link(self.panel)
@@ -1471,7 +1467,3 @@ class TodoScreen(PanelCase):
         self.assertIsNotNone(self.panel.find('Water the plants'))
         self.assertIsNotNone(self.panel.find('Sign-in needed on the PC'))
         self.assertAlive()
-
-
-if __name__ == '__main__':
-    unittest.main()

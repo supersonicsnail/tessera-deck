@@ -1,20 +1,14 @@
 """The screen action (clock or keys on demand) and quiet hours (a lower brightness at night)."""
-import json
-from pathlib import Path
-import sys
 import unittest
-from unittest.mock import Mock
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import default_config
 import tesserad as deck
-import host_support  # noqa: E402
+import host_support
 from action_preview import preview
 
 
 def make_daemon(protocol=3):
-    daemon = host_support.test_daemon(port='TEST', no_focus=True)
-    daemon.panel, daemon.log, daemon.publish_runtime = Mock(), Mock(), Mock()
+    daemon = host_support.mock_daemon()
     daemon.device_info = {'protocol': protocol}
     return daemon
 
@@ -25,7 +19,7 @@ def sent(daemon):
 
 class ScreenActionTests(unittest.TestCase):
     def test_the_action_is_validated(self):
-        config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+        config = default_config()
         button = config['profiles']['main']['pages']['main'][0]
         for show in ('clock', 'keys', 'toggle'):
             button['actions'] = [{'type': 'screen', 'show': show}]
@@ -160,7 +154,3 @@ class QuietHoursTests(unittest.TestCase):
         old.device_info = {}
         old.apply_brightness()
         self.assertFalse(any(line.startswith('AD_ROTATION') for line in sent(old)))
-
-
-if __name__ == '__main__':
-    unittest.main()

@@ -1,14 +1,9 @@
 """A profile file saved by the Wi-Fi beta: this version loads it, keeps its Wi-Fi and Home Assistant parts and skips
 the Home Assistant steps."""
 import json
-from pathlib import Path
-import sys
-import tempfile
 import unittest
-from unittest.mock import Mock
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import temp_folder
 import config_store
 import host_support
 import import_review
@@ -43,9 +38,7 @@ def lamp(config):
 
 class BetaFileTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.path = Path(self.temp.name) / 'profiles.json'
+        self.path = temp_folder(self) / 'profiles.json'
         self.path.write_text(json.dumps(beta_config()), encoding='utf-8')
 
     def test_a_beta_file_validates_and_home_assistant_steps_stay_on_keys(self):
@@ -76,8 +69,7 @@ class BetaFileTests(unittest.TestCase):
         self.assertFalse(self.path.with_name('profiles-unreadable.local.json').exists())
 
     def test_a_press_skips_the_home_assistant_step_and_runs_the_others(self):
-        daemon = host_support.test_daemon(self.path)
-        daemon.panel, daemon.log, daemon.publish_runtime = Mock(), Mock(), Mock()
+        daemon = host_support.mock_daemon(self.path)
         self.assertTrue(daemon.dispatch_press(1))
         self.assertEqual((daemon.custom_vars.get('before'), daemon.custom_vars.get('after')), ('1', '2'))
         self.assertTrue(daemon.dispatch_press(1))
@@ -159,7 +151,3 @@ return result;
         self.assertTrue(found['saved'], 'the step, ha_state and the panel settings are saved as they are')
         self.assertEqual(found['offered'], ['Main › First › Copy'] * 2, 'the host refuses Home Assistant steps in a rule or on the rail')
         self.assertEqual(found['states'], [['set', 'set'], ['set', 'set']])
-
-
-if __name__ == '__main__':
-    unittest.main()

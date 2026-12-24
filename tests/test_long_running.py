@@ -1,13 +1,12 @@
 """A host that runs for weeks: the log stays small and unchanged plugin folders are not read again every 3 s."""
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'host'))
-import plugins  # noqa: E402
-import tesserad  # noqa: E402
+import repo  # noqa: F401
+import plugins
+import tesserad
 
 
 class LogRotationTests(unittest.TestCase):
@@ -41,7 +40,3 @@ class PluginFolderTests(unittest.TestCase):
                 (root / 'other' / 'plugin.json').write_text('{}', encoding='utf-8')
                 manager.refresh()
             self.assertEqual(discover.call_count, 2)
-
-
-if __name__ == '__main__':
-    unittest.main()

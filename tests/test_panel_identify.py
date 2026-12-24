@@ -1,12 +1,10 @@
 """A port that does not answer as a Tessera panel: what it printed goes into the error, so a report shows why."""
-from pathlib import Path
 import sys
 import threading
 import unittest
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import ROOT
 sys.path.insert(0, str(ROOT / 'tools'))
 import panel_serial
 
@@ -57,7 +55,3 @@ class SilentPortTests(unittest.TestCase):
 
     def test_a_port_that_prints_nothing_says_only_that(self):
         self.assertEqual(self.rejected(b''), 'COM7 did not identify itself as a Tessera panel')
-
-
-if __name__ == '__main__':
-    unittest.main()

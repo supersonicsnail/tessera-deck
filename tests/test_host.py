@@ -8,14 +8,13 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
-from platform_marks import windows_only  # noqa: E402
+from repo import ROOT, default_config
+from platform_marks import windows_only
 import input_common
 import tesserad as deck
 from platform_windows import input as win_input
 from system_stats import select_hwinfo_metrics
-import deck_assets  # noqa: E402
+import deck_assets
 from deck_assets import Assets
 from host_support import HostCase, test_daemon
 
@@ -25,7 +24,7 @@ class HostTests(HostCase):
         deck.Daemon.load_profiles(ROOT / 'host/profiles.default.json')
 
     def test_default_home_is_a_lean_starter_set_without_personal_apps(self):
-        config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+        config = default_config()
         profile = config['profiles']['main']
         home = profile['pages']['main']
         labels = {button['label'] for button in home}
@@ -233,7 +232,7 @@ class HostTests(HostCase):
     def test_hot_reload_survives_wrongly_typed_config(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'profiles.json'
-            config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+            config = default_config()
             path.write_text(json.dumps(config), encoding='utf-8')
             daemon = test_daemon(path)
             daemon.log = Mock()
@@ -513,7 +512,7 @@ class HostTests(HostCase):
             daemon.config['display'] = {'clock': '24h'}
             self.assertEqual(daemon.clock_format(), '24h')
         self.assertIn(daemon_display.windows_clock(), ('12h', '24h'))
-        config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+        config = default_config()
         config['display'] = {'clock': '12h'}
         deck.validate_config(config)
         config['display'] = {'clock': 'am/pm'}
@@ -649,7 +648,3 @@ class HostTests(HostCase):
                 centers = [icon.getpixel((x + edge // 2, y + edge // 2))[:3] for x, y, edge in tiles]
                 expected = [color if tile is None else tile for tile in tray.TILE_COLORS]
                 self.assertEqual(centers, expected, f'{state} at {size}px')
-
-
-if __name__ == '__main__':
-    unittest.main()

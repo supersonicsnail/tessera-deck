@@ -14,8 +14,7 @@ import urllib.error
 import urllib.request
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import ROOT
 import tessera_app
 from tessera_app import Editor, make_server
 
@@ -711,6 +710,3 @@ return result;
         self.assertIn('JSON', found['toasts'][0])
         self.assertIn('object', found['toasts'][1])
         self.assertIn('1024', found['toasts'][2])
-
-if __name__ == '__main__':
-    unittest.main()

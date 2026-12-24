@@ -1,7 +1,6 @@
 """Firmware packages and installation, with a fake esptool; nothing is flashed."""
 import json
 from pathlib import Path
-import sys
 import tempfile
 import time
 from types import SimpleNamespace
@@ -9,12 +8,11 @@ import unittest
 import zipfile
 from unittest.mock import Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import one_page_config, temp_folder
 import firmware_update as fw
 from tessera_app import Editor
 from panel_serial import DeviceRejected
-import platform_marks  # noqa: E402
+import platform_marks
 
 SUPPORTED = (5,)
 
@@ -52,9 +50,7 @@ def rewrite(path: Path, files_data=None, **changes):
 
 class PackageTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.folder = Path(self.temp.name)
+        self.folder = temp_folder(self)
         self.package_path = fw.build_package(fake_build(self.folder), self.folder / 'dist', '1.2.3', 5)
 
     def test_a_built_package_loads_with_every_image_verified(self):
@@ -131,9 +127,8 @@ class PackageTests(unittest.TestCase):
 
 class InstallTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        folder = Path(self.temp.name)
+        self.temp = temp_folder(self)
+        folder = self.temp
         self.package = fw.load_package(fw.build_package(fake_build(folder), folder / 'dist', '1.2.3', 5), SUPPORTED)
 
     def test_a_verified_panel_is_flashed_with_progress_and_the_previous_version_is_reported(self):
@@ -182,7 +177,7 @@ class InstallTests(unittest.TestCase):
         self.assertIn('timed out', str(raised.exception))
 
     def ab_package(self):
-        folder = Path(tempfile.mkdtemp(dir=self.temp.name))
+        folder = Path(tempfile.mkdtemp(dir=self.temp))
         return fw.load_package(fw.build_package(fake_build(folder, slots=True), folder / 'dist', '2.0.0', 5), SUPPORTED)
 
     def test_the_first_ab_install_needs_everything(self):
@@ -232,7 +227,7 @@ class InstallTests(unittest.TestCase):
 
     def test_a_panel_with_a_protocol_this_host_does_not_speak_gets_only_the_full_install(self):
         runner, ota = Mock(return_value=(0, '')), Mock()
-        unknown = lambda port: {'boardId': fw.BOARD_ID, 'firmwareVersion': None, 'protocolUnknown': True}  # noqa: E731
+        unknown = lambda port: {'boardId': fw.BOARD_ID, 'firmwareVersion': None, 'protocolUnknown': True}
         with self.assertRaises(fw.InstallError) as raised:
             fw.install(self.ab_package(), 'COM4', unknown, runner=runner, ota=ota)
         self.assertIn('Wi-Fi beta', str(raised.exception))
@@ -249,21 +244,16 @@ class InstallTests(unittest.TestCase):
 
 class EditorFirmwareTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.folder = Path(self.temp.name)
+        self.folder = temp_folder(self)
         self.package_path = fw.build_package(fake_build(self.folder), self.folder / 'dist', '1.2.3', 5)
         profiles = self.folder / 'profiles.json'
-        profiles.write_text(json.dumps({'default_profile': 'Main', 'profiles': {'Main': {'match': [], 'pages': {
-            'First': []}}}}))
+        profiles.write_text(json.dumps(one_page_config()))
         self.controller = Mock()
         self.controller.processes.return_value = [object()]
         self.editor = Editor(profiles, self.controller, dashboard=lambda: {
             'running': True, 'device': {'connected': True, 'firmware': '1.0.0', 'protocol': 5}})
         self.flag = self.folder / 'firmware-install.local.json'
-        flag_patch = patch('tessera_app.FIRMWARE_FLAG_PATH', self.flag)  # never the real tray's flag
-        flag_patch.start()
-        self.addCleanup(flag_patch.stop)
+        self.enterContext(patch('tessera_app.FIRMWARE_FLAG_PATH', self.flag))  # never the real tray's flag
 
     def test_wifi_pair_sends_only_pairing_fields_and_status_omits_credentials(self):
         fields = {'ssid': 'Home', 'password': 'example-pass', 'name': 'Desk'}
@@ -348,7 +338,7 @@ class EditorFirmwareTests(unittest.TestCase):
     @platform_marks.linux_only
     def test_the_port_list_has_usb_devices_and_the_links_to_them_but_not_the_other_serial_ports(self):
         import types
-        links = Path(self.temp.name) / 'dev'
+        links = self.folder / 'dev'
         (links / 'serial/by-id').mkdir(parents=True)
         (links / 'ttyTesseraDeck').symlink_to('/dev/ttyUSB0')
         (links / 'serial/by-id/usb-1a86_USB_Serial-if00-port0').symlink_to('/dev/ttyUSB0')
@@ -593,10 +583,6 @@ class EditorFirmwareTests(unittest.TestCase):
         self.controller.stop.assert_not_called()
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 P4_V3 = ('esptool v5.6.0\nConnected to ESP32-P4 on COM7:\nChip type:          ESP32-P4 (revision v3.2)\n'
          'Features:           Dual Core + LP Core, 400MHz\nCrystal:            40MHz\nMAC:                30:ed:a0:e1:9c:11\n'
          '\nStub flasher running.\n\nMAC:                30:ed:a0:e1:9c:11\n\nHard resetting via RTS pin...\n')
@@ -628,17 +614,14 @@ class DetectTests(unittest.TestCase):
 
 class EditorDetectTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        profiles = Path(self.temp.name) / 'profiles.json'
-        profiles.write_text(json.dumps({'default_profile': 'Main', 'profiles': {'Main': {'match': [], 'pages': {'First': []}}}}))
+        self.temp = temp_folder(self)
+        profiles = self.temp / 'profiles.json'
+        profiles.write_text(json.dumps(one_page_config()))
         self.controller = Mock()
         self.controller.processes.return_value = [object()]
         self.editor = Editor(profiles, self.controller, dashboard=lambda: {'running': True, 'device': {'connected': False}})
-        self.flag = Path(self.temp.name) / 'firmware-install.local.json'
-        flag_patch = patch('tessera_app.FIRMWARE_FLAG_PATH', self.flag)
-        flag_patch.start()
-        self.addCleanup(flag_patch.stop)
+        self.flag = self.temp / 'firmware-install.local.json'
+        self.enterContext(patch('tessera_app.FIRMWARE_FLAG_PATH', self.flag))
 
     def detect(self, answer, esptool=(0, P4_V3)):
         with patch.object(self.editor, 'firmware_port', return_value='COM7'), \
@@ -731,7 +714,7 @@ class EditorDetectTests(unittest.TestCase):
 
     def test_an_install_restarts_a_lone_silent_usb_serial_adapter_only_after_the_user_said_yes(self):
         # Cancel in the look leaves the dialog open, and a full install would run esptool's reset on that device.
-        folder = Path(self.temp.name)
+        folder = self.temp
         install = ('firmware-install', {'package': str(fw.build_package(fake_build(folder), folder / 'dist', '1.2.3', 5)),
                                         'mode': 'full', 'force': True})
         (_, job), runs = self.on_a_lone_silent_port(0x1A86, [('firmware-detect', {}), install])

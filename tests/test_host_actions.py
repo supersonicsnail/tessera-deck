@@ -7,24 +7,17 @@ import sys
 import unittest
 from unittest.mock import Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
-from platform_marks import windows_only  # noqa: E402
+from repo import ROOT, default_config, temp_folder
+from platform_marks import windows_only
 import tesserad as deck
-import host_support  # noqa: E402
+from host_support import mock_daemon
 import import_review
 from platform_windows import input as win_input
 from action_preview import preview
 
 
-def make_daemon():
-    daemon = host_support.test_daemon(port='TEST', no_focus=True)
-    daemon.panel, daemon.log, daemon.publish_runtime = Mock(), Mock(), Mock()
-    return daemon
-
-
 def check(action):
-    config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+    config = default_config()
     config['profiles']['main']['pages']['main'][0]['actions'] = [action]
     deck.validate_config(config)
 
@@ -57,7 +50,7 @@ class ValidationTests(unittest.TestCase):
 
 class RunTests(unittest.TestCase):
     def test_toggle_flips_a_variable_starting_with_the_first_value(self):
-        daemon = make_daemon()
+        daemon = mock_daemon()
         action = {'type': 'toggle', 'variable': 'mic', 'values': ['live', 'muted']}
         seen = []
         for _ in range(3):
@@ -69,7 +62,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(daemon.custom_vars['mode'], 'on')
 
     def test_clipboard_expands_variables_and_pastes_only_when_asked(self):
-        daemon = make_daemon()
+        daemon = mock_daemon()
         daemon.custom_vars['name'] = 'Ada'
         with patch.object(deck, 'set_clipboard') as clip, patch.object(deck, 'send_hotkey') as keys:
             daemon.run_action({'type': 'clipboard', 'text': 'Hi $(var:name)'})
@@ -79,7 +72,7 @@ class RunTests(unittest.TestCase):
         keys.assert_called_once_with('ctrl+v')
 
     def test_window_runs_under_the_input_lock_and_a_missing_window_fails_the_key(self):
-        daemon = make_daemon()
+        daemon = mock_daemon()
         with patch.object(deck, 'window_action', return_value=True) as act:
             daemon.run_action({'type': 'window', 'op': 'focus', 'process': 'code.exe'})
         act.assert_called_once_with('focus', 'code.exe')
@@ -167,12 +160,10 @@ class EditorTests(unittest.TestCase):
 
 class ScriptStepTests(unittest.TestCase):
     def setUp(self):
-        import tempfile
-        self.folder = tempfile.TemporaryDirectory()
-        self.addCleanup(self.folder.cleanup)
+        self.folder = temp_folder(self)
 
     def make(self, name, text=''):
-        path = Path(self.folder.name) / name
+        path = self.folder / name
         path.write_text(text, encoding='utf-8')
         return str(path)
 
@@ -193,7 +184,7 @@ class ScriptStepTests(unittest.TestCase):
     @windows_only
     def test_a_variable_that_is_not_set_fails_the_key_and_not_the_configuration(self):
         from action_runner import script_path
-        with patch.dict(os.environ, {'TESSERA_SET': self.folder.name}):
+        with patch.dict(os.environ, {'TESSERA_SET': str(self.folder)}):
             os.environ.pop('TESSERA_UNSET', None)
             for name in ('a.bat', 'a.py'):  # the same configuration loads on a PC without the variable
                 check({'type': 'script', 'path': f'%TESSERA_UNSET%\\{name}'})
@@ -206,7 +197,7 @@ class ScriptStepTests(unittest.TestCase):
                 script_path('C:\\$TESSERA_SET\\a.py')
 
     def test_a_script_step_waits_on_the_slow_lane(self):
-        self.assertTrue(make_daemon().waits([{'type': 'script', 'path': 'C:\\a.py'}]))
+        self.assertTrue(mock_daemon().waits([{'type': 'script', 'path': 'C:\\a.py'}]))
 
     def test_interpreter_choice(self):
         from platform_windows.programs import script_command
@@ -240,7 +231,7 @@ class ScriptStepTests(unittest.TestCase):
     def test_a_per_user_autohotkey_is_found_without_the_file_association(self):
         # The per-user installer puts AutoHotkey in %LOCALAPPDATA%\Programs and adds neither App Paths nor PATH
         from platform_windows.programs import script_command
-        programs = Path(self.folder.name)
+        programs = self.folder
         (programs / 'AutoHotkey' / 'v2').mkdir(parents=True)
         (programs / 'AutoHotkey' / 'v2' / 'AutoHotkey64.exe').write_bytes(b'')
         found = script_command('C:\\s\\a.ahk', which=lambda name: None, registry=lambda name: None,
@@ -253,23 +244,23 @@ class ScriptStepTests(unittest.TestCase):
         import threading
         ok = self.make('ok.cmd', '@echo off\r\ncd > "%~dp0cwd.txt"\r\n')
         run_script(ok, 10, threading.Event())
-        self.assertEqual((Path(self.folder.name) / 'cwd.txt').read_text().strip().lower(), self.folder.name.lower())
+        self.assertEqual((self.folder / 'cwd.txt').read_text().strip().lower(), self.folder.name.lower())
         for folder in ('a&b', 'caret^x', 'x&mkdir,INJECTED&'):  # cmd must not parse these characters
-            (Path(self.folder.name) / folder).mkdir()
+            (self.folder / folder).mkdir()
             run_script(self.make(f'{folder}\\t.cmd', '@echo off\r\ncd > "%~dp0cwd.txt"\r\n'), 10, threading.Event())
-            self.assertTrue((Path(self.folder.name) / folder / 'cwd.txt').exists(), folder)
-        self.assertFalse((Path(self.folder.name) / 'INJECTED').exists())
+            self.assertTrue((self.folder / folder / 'cwd.txt').exists(), folder)
+        self.assertFalse((self.folder / 'INJECTED').exists())
         bad = self.make('bad.cmd', '@echo off\r\necho broken 1>&2\r\nexit /b 3\r\n')
         with self.assertRaisesRegex(CommandFailed, 'code 3.*broken'):
             run_script(bad, 10, threading.Event())
         with self.assertRaisesRegex(CommandFailed, 'not found'):
-            run_script(str(Path(self.folder.name) / 'missing.cmd'), 10, threading.Event())
+            run_script(str(self.folder / 'missing.cmd'), 10, threading.Event())
         with self.assertRaisesRegex(CommandFailed, 'full path'):
             run_script('relative.cmd', 10, threading.Event())
 
     def test_daemon_runs_the_step_and_turns_failures_into_errors(self):
         from action_runner import CommandFailed
-        daemon = make_daemon()
+        daemon = mock_daemon()
         with patch.object(deck, 'run_script') as run:
             daemon.run_action({'type': 'script', 'path': 'C:\\a.py', 'timeout': 7})
         self.assertEqual(run.call_args.args[:2], ('C:\\a.py', 7))
@@ -286,7 +277,7 @@ class ScriptStepTests(unittest.TestCase):
         batch = self.make('t 1.bat')
         with patch('action_preview.script_command', return_value=f'"{batch}"'):  # a batch file is one command line for cmd
             self.assertIn('with cmd (', preview([{'type': 'script', 'path': batch}], {})['steps'][0]['text'])
-        missing = preview([{'type': 'script', 'path': str(Path(self.folder.name) / 'none.js')}], {})
+        missing = preview([{'type': 'script', 'path': str(self.folder / 'none.js')}], {})
         self.assertFalse(missing['ok'])
         self.assertIn('not found', missing['steps'][0]['text'])
         with patch('action_preview.script_command', side_effect=ValueError('Node.js (node) was not found on this PC')):
@@ -321,7 +312,3 @@ class AgentTerminalTests(unittest.TestCase):
             # /u: cmd writes UTF-16 to the pipe, so a user folder with letters like ø reads back the same
             shown = subprocess.run(['cmd', '/u', '/c', f'echo {folder}'], cwd=ROOT, capture_output=True).stdout.decode('utf-16-le').strip()
             self.assertEqual(shown, os.environ['USERPROFILE'], folder)
-
-
-if __name__ == '__main__':
-    unittest.main()

@@ -2,20 +2,18 @@
 import json
 import os
 from pathlib import Path
-import sys
 import tempfile
 import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
-from platform_marks import windows_only  # noqa: E402
+from repo import ROOT, default_config, temp_folder
+from platform_marks import windows_only
 import deckctl
 import plugins
 import tesserad as deck
-import host_support  # noqa: E402
+from host_support import mock_daemon
 from control_api import ControlServer
 import deck_control
 import secrets_store
@@ -33,9 +31,7 @@ def write_plugin(root: Path, plugin_id='demo', **changes) -> Path:
 
 class ManifestTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = temp_folder(self)
 
     def test_the_bundled_example_is_a_valid_plugin(self):
         manifest = plugins.load_manifest(ROOT / 'plugins' / 'example-uptime')
@@ -121,17 +117,16 @@ class EventLogTests(unittest.TestCase):
 
 class ScopeTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
+        self.temp = temp_folder(self)
         self.daemon = Mock()
         self.daemon.state_lock, self.daemon.slow_lock = threading.RLock(), threading.Lock()  # real locks: the API takes them
         self.daemon.config = {'profiles': {}}
         self.daemon.events = plugins.EventLog()
         self.daemon.jobs.qsize.return_value = 0
-        self.api = ControlServer(self.daemon, Path(self.temp.name) / 'api.json')
+        self.api = ControlServer(self.daemon, self.temp / 'api.json')
         self.api.start()
         self.addCleanup(self.api.stop)
-        self.owner = deckctl.load_info(Path(self.temp.name) / 'api.json')
+        self.owner = deckctl.load_info(self.temp / 'api.json')
 
     def info(self, token):
         return dict(self.owner, token=token)
@@ -204,9 +199,7 @@ class FakeProcess:
 
 class ManagerTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = temp_folder(self)
         write_plugin(self.root / 'plugins')
         self.now = [100.0]
         self.spawned, self.grants, self.revoked = [], [], []
@@ -439,13 +432,8 @@ class ManagerTests(unittest.TestCase):
 
 
 class DaemonTests(unittest.TestCase):
-    def daemon(self):
-        daemon = host_support.test_daemon(port='TEST', no_focus=True)
-        daemon.panel, daemon.log, daemon.publish_runtime = Mock(), Mock(), Mock()
-        return daemon
-
     def test_the_plugin_action_sends_a_command_event_only_to_that_plugin(self):
-        daemon = self.daemon()
+        daemon = mock_daemon()
         daemon.run_action({'type': 'plugin', 'plugin': 'obs', 'command': 'toggle-recording',
                            'args': {'scene': 'Main'}})
         events = daemon.events.since(0, 'obs')
@@ -453,7 +441,7 @@ class DaemonTests(unittest.TestCase):
         self.assertEqual(daemon.events.since(0, 'other'), [])
 
     def test_presses_and_navigation_are_published_as_events(self):
-        daemon = self.daemon()
+        daemon = mock_daemon()
         daemon.profile, daemon.page = 'main', 'main'
         # Key 1 opens Chrome: the test must not bring the real browser to the front or start it.
         with patch.object(deck, 'focus_existing_process', return_value=True), \
@@ -465,7 +453,7 @@ class DaemonTests(unittest.TestCase):
         self.assertIn('page', kinds)
 
     def test_the_validator_checks_plugin_actions_and_the_plugins_block(self):
-        config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+        config = default_config()
         button = config['profiles']['main']['pages']['main'][0]
         button['actions'] = [{'type': 'plugin', 'plugin': 'demo', 'command': 'go', 'args': {'a': 1}}]
         config['plugins'] = {'demo': {'enabled': True, 'settings': {'interval': 5}}}
@@ -486,17 +474,16 @@ class DaemonTests(unittest.TestCase):
 
 class EndToEndTests(unittest.TestCase):
     def test_the_example_plugin_runs_for_real_sets_variables_and_obeys_commands(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
+        temp = temp_folder(self)
         daemon = Mock()
         daemon.state_lock, daemon.slow_lock = threading.RLock(), threading.Lock()  # real locks: the API takes them
         daemon.config = {'profiles': {}}
         daemon.events = plugins.EventLog()
         daemon.jobs.qsize.return_value = 0
-        api = ControlServer(daemon, Path(temp.name) / 'api.json')
+        api = ControlServer(daemon, temp / 'api.json')
         api.start()
         self.addCleanup(api.stop)
-        manager = plugins.PluginManager(ROOT / 'plugins', Path(temp.name) / 'logs',
+        manager = plugins.PluginManager(ROOT / 'plugins', temp / 'logs',
                                         lambda: f'http://127.0.0.1:{api.server.server_port}', api.add_grant,
                                         api.remove_grant, log=lambda message: None)
         self.addCleanup(manager.stop_all)
@@ -510,7 +497,7 @@ class EndToEndTests(unittest.TestCase):
             if published():
                 break
             time.sleep(0.1)
-        self.assertTrue(published(), (Path(temp.name) / 'logs' / 'example-uptime.log').read_text(errors='replace'))
+        self.assertTrue(published(), (temp / 'logs' / 'example-uptime.log').read_text(errors='replace'))
         self.assertEqual(published()[0][2], '0:00:00')
         # a command from a key makes the plugin restart its count
         time.sleep(2.2)
@@ -559,7 +546,7 @@ class ProcessTreeTests(unittest.TestCase):
 @unittest.skipUnless(os.name == 'nt', 'DPAPI is Windows only')
 class SecretSettingTests(unittest.TestCase):
     def config(self, **settings):
-        config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+        config = default_config()
         config['plugins'] = {'demo': {'enabled': True, 'settings': settings}}
         return config
 
@@ -604,7 +591,3 @@ class ConsentTests(unittest.TestCase):
         source = (ROOT / 'host/editor/dialogs.js').read_text(encoding='utf-8')
         self.assertIn("if (check.checked && !await pluginConsent(plugin))", source)
         self.assertIn("[plugin.id]: seal", source)  # remembered per id, version, command and permissions
-
-
-if __name__ == '__main__':
-    unittest.main()

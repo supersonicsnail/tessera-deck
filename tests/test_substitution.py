@@ -1,10 +1,8 @@
-import sys
 import unittest
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'host'))
+import repo  # noqa: F401
 
-from substitution import substitute  # noqa: E402
+from substitution import substitute
 
 
 class SubstituteTests(unittest.TestCase):
@@ -50,7 +48,3 @@ class SubstituteTests(unittest.TestCase):
 
     def test_url_mode_percent_encodes(self):
         self.assertEqual(substitute('/q?x=$(v)', {'v': 'a b&c'}, 'url'), '/q?x=a%20b%26c')
-
-
-if __name__ == '__main__':
-    unittest.main()

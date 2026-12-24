@@ -1,27 +1,22 @@
 """The control API's HTTP surface: tokens, browser and Host checks, body limit, scoped grants, rate limit and audit."""
 import json
-from pathlib import Path
 import socket
-import sys
 import threading
-import tempfile
 import time
 import unittest
 import urllib.error
 import urllib.request
 from unittest.mock import Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
-import control_api  # noqa: E402
-import plugins  # noqa: E402
-from control_api import ControlServer  # noqa: E402
+from repo import temp_folder
+import control_api
+import plugins
+from control_api import ControlServer
 
 
 class ControlApiTests(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
+        temp = temp_folder(self)
         self.daemon = Mock()
         self.daemon.state_lock, self.daemon.slow_lock = threading.RLock(), threading.Lock()  # real locks: the API takes them
         self.daemon.config = {'profiles': {}}
@@ -33,7 +28,7 @@ class ControlApiTests(unittest.TestCase):
             setattr(self.daemon, name, value)
         self.logged = []
         self.daemon.log = self.logged.append
-        self.api = ControlServer(self.daemon, Path(temp.name) / 'api.json')
+        self.api = ControlServer(self.daemon, temp / 'api.json')
         self.api.start()  # binds port 0: a free port
         self.addCleanup(self.api.stop)
         self.port = self.api.server.server_port
@@ -121,9 +116,8 @@ class ControlApiTests(unittest.TestCase):
 
     def test_a_client_that_stalls_is_disconnected(self):
         with patch.object(control_api, 'REQUEST_TIMEOUT', 0.3):
-            temp = tempfile.TemporaryDirectory()
-            self.addCleanup(temp.cleanup)
-            api = ControlServer(self.daemon, Path(temp.name) / 'slow.json')
+            temp = temp_folder(self)
+            api = ControlServer(self.daemon, temp / 'slow.json')
             api.start()
             self.addCleanup(api.stop)
         with socket.create_connection(('127.0.0.1', api.server.server_port), timeout=5) as client:
@@ -264,11 +258,10 @@ class OfflinePressTests(unittest.TestCase):
 
     def test_a_press_while_the_panel_is_not_connected_is_refused_with_the_reason(self):
         import host_support
-        daemon = host_support.test_daemon(port='COM4', no_focus=True)
+        daemon = host_support.test_daemon(port='COM4')
         daemon.log = Mock()
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        api = ControlServer(daemon, Path(temp.name) / 'api.json')
+        temp = temp_folder(self)
+        api = ControlServer(daemon, temp / 'api.json')
         api.start()
         self.addCleanup(api.stop)
         request = urllib.request.Request(f'http://127.0.0.1:{api.server.server_port}/v1/press', method='POST',
@@ -360,7 +353,3 @@ class DeckctlSayTests(unittest.TestCase):
                           ('POST', '/v1/notify', {'text': 'Tests ran', 'level': 'info', 'seconds': 6})])
         with self.assertRaises(SystemExit), patch('sys.stderr'):
             parse(['say', 'x', '--level', 'loud'])
-
-
-if __name__ == '__main__':
-    unittest.main()

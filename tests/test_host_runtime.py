@@ -3,18 +3,15 @@ from platform_windows import input as win_input
 import copy
 import json
 from pathlib import Path
-import sys
 import tempfile
 import threading
 import time
 import types
-import unittest
 from io import BytesIO
 from unittest.mock import Mock, call, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
-from platform_marks import windows_only  # noqa: E402
+from repo import ROOT, default_config, temp_folder
+from platform_marks import windows_only
 import psutil
 import tesserad as deck
 from system_stats import select_hwinfo_metrics
@@ -45,7 +42,7 @@ class HostRuntimeTests(HostCase):
     def test_runtime_file_publishes_widget_text_for_the_editor_tile(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'profiles.json'
-            config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+            config = default_config()
             profile = config['default_profile']
             page = next(iter(config['profiles'][profile]['pages']))
             config['profiles'][profile]['pages'][page] = [{'id': 1, 'label': 'Clock', 'icon': 'ok', 'span': 2, 'live': 'clock', 'actions': []},
@@ -226,12 +223,11 @@ class HostRuntimeTests(HostCase):
 
     def api_server(self):
         from control_api import ControlServer
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
+        directory = temp_folder(self)
         daemon = self.daemon()
         daemon.submit = Mock()
         daemon.connection_failed = threading.Event()
-        info = Path(directory.name) / 'api.json'
+        info = directory / 'api.json'
         server = ControlServer(daemon, info)
         server.start()
         self.addCleanup(server.stop)
@@ -560,7 +556,7 @@ class HostRuntimeTests(HostCase):
     def test_saving_only_display_settings_keeps_toggle_states_folder_and_dimming(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'profiles.json'
-            config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+            config = default_config()
             path.write_text(json.dumps(config), encoding='utf-8')
             daemon = test_daemon(path)
             daemon.log = Mock()
@@ -757,7 +753,7 @@ class HostRuntimeTests(HostCase):
         app.icon.run.assert_called_once_with()
 
     def test_trigger_targets_must_be_text_so_a_bad_one_cannot_stop_the_host(self):
-        config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+        config = default_config()
         for when in ({'type': 'file', 'path': ['x']}, {'type': 'file', 'path': 5},
                      {'type': 'file', 'path': 'a' + chr(0) + 'b'}, {'type': 'variable', 'name': ['x']},
                      {'type': 'variable', 'name': 'x', 'value': 1}):
@@ -770,7 +766,7 @@ class HostRuntimeTests(HostCase):
     def test_saving_the_configuration_does_not_rerun_a_daily_trigger(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'profiles.json'
-            config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+            config = default_config()
             config['triggers'] = [{'when': {'type': 'daily', 'at': '09:00'}, 'actions': [{'type': 'back'}]}]
             path.write_text(json.dumps(config), encoding='utf-8')
             clock, day = ['08:59'], ['2026-11-13']
@@ -812,7 +808,7 @@ class HostRuntimeTests(HostCase):
         """The editor's Automatic actions dialog moves and removes rules; a rule keeps its state wherever it ends up."""
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'profiles.json'
-            config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+            config = default_config()
             other = {'when': {'type': 'variable', 'name': 'other'}, 'actions': [{'type': 'text', 'text': 'other'}]}
             waiting = {'when': {'type': 'variable', 'name': 'claude', 'value': 'waiting'}, 'actions': [{'type': 'text', 'text': 'w'}]}
             config['triggers'] = [other, waiting]
@@ -836,7 +832,7 @@ class HostRuntimeTests(HostCase):
     def test_a_daily_run_a_full_queue_dropped_is_tried_again(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'profiles.json'
-            config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+            config = default_config()
             config['triggers'] = [{'when': {'type': 'daily', 'at': '08:30'}, 'actions': [{'type': 'back'}]}]
             path.write_text(json.dumps(config), encoding='utf-8')
             clock = ['08:29']
@@ -875,7 +871,7 @@ class HostRuntimeTests(HostCase):
     def test_a_save_whose_first_read_fails_is_read_again(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'profiles.json'
-            config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+            config = default_config()
             path.write_text(json.dumps(config), encoding='utf-8')
             daemon = test_daemon(path)
             daemon.log = Mock()
@@ -985,7 +981,7 @@ class HostRuntimeTests(HostCase):
         """Text a script cut in the middle of an emoji: the runtime file and the labels keep working."""
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'profiles.json'
-            config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+            config = default_config()
             config['profiles']['main']['pages']['main'][0]['label'] = 'Now $(var:plugin.np)'
             path.write_text(json.dumps(config), encoding='utf-8')
             daemon = test_daemon(path)
@@ -1059,7 +1055,3 @@ class HostRuntimeTests(HostCase):
         self.assertEqual(user32.AttachThreadInput.call_args_list[0].args[1:], (55, True))
         self.assertEqual(user32.AttachThreadInput.call_args_list[-1].args[1:], (55, False), 'the threads are detached again')
         self.assertEqual([call.args[0] for call in user32.keybd_event.call_args_list], [0x12, 0x12], 'Alt is pressed and released')
-
-
-if __name__ == '__main__':
-    unittest.main()

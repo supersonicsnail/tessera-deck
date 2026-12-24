@@ -1,15 +1,10 @@
 """Counters and timers: operations, persistence across restarts, and their use in labels, gauges and bindings."""
 import json
-from pathlib import Path
-import sys
-import tempfile
 import unittest
-from unittest.mock import Mock
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import default_config, temp_folder
 import tesserad as deck
-import host_support  # noqa: E402
+import host_support
 from live_state import LiveState, clock_text
 
 
@@ -23,9 +18,7 @@ class Clock:
 
 class StateCase(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.path = Path(self.temp.name) / 'state.local.json'
+        self.path = temp_folder(self) / 'state.local.json'
         self.clock = Clock()
         self.state = LiveState(self.path, self.clock)
 
@@ -168,8 +161,7 @@ class PersistenceTests(StateCase):
 
 class DaemonTests(StateCase):
     def daemon(self):
-        daemon = host_support.test_daemon(port='TEST', no_focus=True)
-        daemon.panel, daemon.log, daemon.publish_runtime = Mock(), Mock(), Mock()
+        daemon = host_support.mock_daemon()
         daemon.live = self.state
         return daemon
 
@@ -216,7 +208,7 @@ class DaemonTests(StateCase):
         self.assertTrue(self.path.exists())
 
     def test_the_validator_accepts_and_rejects_the_new_actions(self):
-        config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+        config = default_config()
         button = config['profiles']['main']['pages']['main'][0]
         button['actions'] = [{'type': 'counter', 'name': 'laps', 'op': 'inc'},
                              {'type': 'timer', 'name': 'tea', 'op': 'toggle', 'seconds': 60,
@@ -227,7 +219,3 @@ class DaemonTests(StateCase):
             button['actions'] = [bad]
             with self.assertRaises(ValueError, msg=repr(bad)):
                 deck.validate_config(config)
-
-
-if __name__ == '__main__':
-    unittest.main()

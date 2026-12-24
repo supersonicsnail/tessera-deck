@@ -1,13 +1,11 @@
 """Editor test mode (dry run), shared substitution and the editor's city search; nothing is executed."""
 import json
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import one_page_config, temp_folder
 import ambient
 import iconify
 from action_preview import preview
@@ -116,11 +114,8 @@ class LocateTests(unittest.TestCase):
 
 class EditorCommandTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        path = Path(self.temp.name) / 'profiles.json'
-        path.write_text(json.dumps({'default_profile': 'Main', 'profiles': {'Main': {'match': [], 'pages': {
-            'First': []}}}}))
+        path = temp_folder(self) / 'profiles.json'
+        path.write_text(json.dumps(one_page_config()))
         self.editor = Editor(path, dashboard=lambda: {'running': True, 'device': {},
                                                        'variables': {'var:who': 'Grace'}})
 
@@ -201,8 +196,7 @@ class IconifyTests(unittest.TestCase):
     def test_the_editor_proxies_both_commands_and_explains_an_offline_service(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'profiles.json'
-            path.write_text(json.dumps({'default_profile': 'Main', 'profiles': {'Main': {'match': [], 'pages': {
-                'First': []}}}}))
+            path.write_text(json.dumps(one_page_config()))
             editor = Editor(path, dashboard=lambda: {'running': False, 'device': {}})
             with patch.object(iconify, 'search', return_value=['mdi:home']):
                 self.assertEqual(editor.command('iconify-search', {'query': 'home'}), {'icons': ['mdi:home']})
@@ -214,7 +208,3 @@ class IconifyTests(unittest.TestCase):
                 with self.assertRaises(ValueError) as raised:
                     editor.command('iconify-search', {'query': 'home'})
             self.assertIn('internet connection', str(raised.exception))
-
-
-if __name__ == '__main__':
-    unittest.main()

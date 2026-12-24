@@ -2,13 +2,10 @@
 the panel's `nav` line, and the page and profile positions it sends in AD_CONTEXT."""
 import json
 from pathlib import Path
-import sys
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
-import host_support  # noqa: E402
-from daemon_ticks import swipe_pages  # noqa: E402
+import host_support
+from daemon_ticks import swipe_pages
 
 
 def key(number, *actions, **more):
@@ -144,7 +141,3 @@ class Navigate(host_support.HostCase):
         self.assertEqual((daemon.page, daemon.dimmed), ('main', False))
         daemon.handle_job(('nav', 'page', 1))
         self.assertEqual(daemon.page, 'second')
-
-
-if __name__ == '__main__':
-    unittest.main()

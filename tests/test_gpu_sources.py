@@ -1,13 +1,12 @@
 """GPU readings that need no admin rights: AMD through ADL, NVIDIA through nvidia-smi, and how they fill the gaps."""
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import types
 import unittest
 from unittest.mock import Mock, call, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'host'))
+import repo  # noqa: F401
 import gpu_sources as gpu
 from platform_windows import gpu_adl
 from system_stats import HINT_NOT_INSTALLED, SystemStats
@@ -213,7 +212,3 @@ class SensorHintTests(unittest.TestCase):
                            (HINT_NOT_INSTALLED, 'Remote Web Server > Run')):
             self.assertIn('Windows Firewall', hint)
             self.assertLess(hint.index('Windows Firewall'), hint.index(step))
-
-
-if __name__ == '__main__':
-    unittest.main()

@@ -1,7 +1,4 @@
 """Linux session pieces: the screen lock state, and that a timed-out command takes its children with it."""
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from platform_marks import linux_only_module
 linux_only_module(__name__)
 import os
@@ -12,8 +9,7 @@ import threading
 import time
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import temp_folder
 import action_runner
 from platform_linux import session
 
@@ -75,10 +71,6 @@ class CommandTreeTests(unittest.TestCase):
             time.sleep(0.3)
             with self.assertRaises(ProcessLookupError):
                 os.kill(child, 0)
-
-
-if __name__ == '__main__':
-    unittest.main()
 
 
 class FakeLink:
@@ -174,11 +166,10 @@ class StopEditorTests(unittest.TestCase):
         import json
         import subprocess
         import psutil
-        self.folder = tempfile.TemporaryDirectory()
-        self.addCleanup(self.folder.cleanup)
-        self.script = Path(self.folder.name, 'tessera_app.py')
+        self.folder = temp_folder(self)
+        self.script = self.folder / 'tessera_app.py'
         # the editor: it exits on SIGINT like the real one, and removes its record on the way out
-        self.record = Path(self.folder.name, 'editor.local.json')
+        self.record = self.folder / 'editor.local.json'
         self.script.write_text('import time\ntry:\n    time.sleep(60)\nexcept KeyboardInterrupt:\n    pass\n')
         self.process = subprocess.Popen([sys.executable, str(self.script)])
         self.addCleanup(lambda: self.process.poll() is None and self.process.kill())

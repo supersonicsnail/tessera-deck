@@ -18,8 +18,7 @@ import types
 import unittest
 import unittest.mock
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import temp_folder
 from platform_linux import BackendUnavailable, gnome_windows, keysyms, portal, tools, wayland, xkb
 import input_common
 
@@ -566,9 +565,7 @@ def remote(connection, folder):
 
 class PortalTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.folder = folder.name
+        self.folder = temp_folder(self)
 
     def test_the_session_is_opened_at_the_first_key_and_the_token_is_kept(self):
         connection = FakeConnection()
@@ -1030,7 +1027,3 @@ class TrayBackendTests(unittest.TestCase):
             with self.subTest(**missing):
                 env = {'XDG_SESSION_TYPE': 'wayland'}
                 self.assertEqual((self.choose(env, **missing)[0], env['PYSTRAY_BACKEND']), ('xorg', 'xorg'))
-
-
-if __name__ == '__main__':
-    unittest.main()

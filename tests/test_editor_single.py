@@ -14,7 +14,6 @@ import unittest
 from unittest.mock import MagicMock, Mock, patch
 import urllib.request
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'host'))
 import deckctl
 import tessera_app
 from control_api import proof
@@ -175,15 +174,11 @@ class ProxyTests(unittest.TestCase):
             spare.bind(('127.0.0.1', 0))
             dead = spare.getsockname()[1]
         environment = {name: f'http://127.0.0.1:{dead}' for name in ('HTTP_PROXY', 'http_proxy')}
-        patcher = patch.dict(os.environ, environment)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.enterContext(patch.dict(os.environ, environment))
         for name in ('NO_PROXY', 'no_proxy'):
             os.environ.pop(name, None)
         # urlopen keeps the first opener it builds, with the proxies of that moment; an earlier test may have built it
-        opener = patch.object(urllib.request, '_opener', None)
-        opener.start()
-        self.addCleanup(opener.stop)
+        self.enterContext(patch.object(urllib.request, '_opener', None))
 
     def test_the_second_start_reaches_the_running_editor_through_a_proxy(self):
         process = Mock()
@@ -218,7 +213,3 @@ class WindowSizeTests(unittest.TestCase):
             self.assertEqual(tessera_app.window_geometry(self.laptop, path), (1366, 640, 0, 0))
             tessera_app.save_window_geometry({'width': 1200}, path)  # incomplete: the earlier size is kept
             self.assertEqual(tessera_app.window_geometry(self.laptop, path), (1366, 640, 0, 0))
-
-
-if __name__ == '__main__':
-    unittest.main()

@@ -3,18 +3,16 @@ import errno
 import hashlib
 import json
 from pathlib import Path
-import sys
 import threading
 import types
 import unittest
 from unittest.mock import Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import temp_folder
 import panel_serial
 import tesserad as deck
-import host_support  # noqa: E402
-import platform_marks  # noqa: E402
+import host_support
+import platform_marks
 from host_runtime import candidate_ports
 
 
@@ -69,9 +67,7 @@ def panel(port, script):
 class HandshakeTests(unittest.TestCase):
     def setUp(self):
         FakeSerial.opened = []
-        patcher = patch.object(panel_serial, 'HANDSHAKE_SECONDS', 0.3)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.enterContext(patch.object(panel_serial, 'HANDSHAKE_SECONDS', 0.3))
 
     def test_a_tessera_panel_is_accepted_and_its_protocol_recorded(self):
         connected = panel('COM4', info(protocol=5))
@@ -133,7 +129,7 @@ class RestartTests(unittest.TestCase):
             self.assertIn('restarted after', notice)
 
     def test_the_daemon_logs_the_restart_and_adds_a_notice_for_a_crash(self):
-        daemon = host_support.test_daemon(port='COM4', no_focus=True)
+        daemon = host_support.test_daemon(port='COM4')
         daemon.log = Mock()
         daemon.device_info = {'bootId': 8, 'reset': 'task_wdt'}
         daemon.note_panel_restart(7)
@@ -151,7 +147,7 @@ class RestartOnTheSameLinkTests(unittest.TestCase):
     def connected(self, boot_after):
         FakeSerial.opened = []
         link = panel('COM9', info(bootId=7, protocol=5))
-        daemon = host_support.test_daemon(port='COM9', no_focus=True)
+        daemon = host_support.test_daemon(port='COM9')
         daemon.log, daemon.publish_runtime = Mock(), Mock()
         daemon.panel, daemon.device_info = link, link.info
         FakeSerial.script = info(bootId=boot_after, protocol=5)  # what the panel answers from now on
@@ -171,7 +167,7 @@ class RestartOnTheSameLinkTests(unittest.TestCase):
         self.assertFalse(self.connected(boot_after=7).connection_failed.wait(0.5))
 
     def test_an_answer_read_from_the_old_link_does_not_fail_the_new_one(self):
-        daemon = host_support.test_daemon(port='COM9', no_focus=True)
+        daemon = host_support.test_daemon(port='COM9')
         daemon.log, daemon.publish_runtime = Mock(), Mock()
         old, new = Mock(), Mock()
         daemon.panel, daemon.device_info = old, {'bootId': 7}
@@ -184,12 +180,10 @@ class RestartOnTheSameLinkTests(unittest.TestCase):
         self.assertFalse(daemon.connection_failed.is_set())
 
     def daemon_with_state(self):
-        import tempfile
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        daemon = host_support.test_daemon(port='COM9', no_focus=True)
+        folder = temp_folder(self)
+        daemon = host_support.test_daemon(port='COM9')
         daemon.log, daemon.publish_runtime = Mock(), Mock()
-        daemon.device_state_path = Path(folder.name) / 'deck-device.local.json'
+        daemon.device_state_path = folder / 'deck-device.local.json'
         return daemon
 
     def test_a_reconnect_while_the_old_reader_fails_its_link_does_not_fail_the_new_one(self):
@@ -328,7 +322,7 @@ class OtaUploadTests(unittest.TestCase):
 
 class PortSelectionTests(unittest.TestCase):
     def daemon(self):
-        daemon = host_support.test_daemon(port='COM4', no_focus=True)
+        daemon = host_support.test_daemon(port='COM4')
         daemon.log = Mock()
         return daemon
 
@@ -433,23 +427,19 @@ class ReconnectProbeTests(unittest.TestCase):
 
     def setUp(self):
         import os
-        import tempfile
         FakeSerial.opened, FakeSerial.script = [], b''  # nothing on any port answers get_info
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.state = Path(folder.name) / 'deck-device.local.json'
+        self.state = temp_folder(self) / 'deck-device.local.json'
         self.state.write_text(json.dumps({'serial': 'PANEL123'}), encoding='utf-8')  # a panel was used before
         self.listed = [self.DEVKIT, self.CLONE]
         for patcher in (patch.object(panel_serial, 'HANDSHAKE_SECONDS', 0.05),
                         patch.object(panel_serial, 'serial', types.SimpleNamespace(Serial=FakeSerial)),
                         patch('serial.tools.list_ports.comports', lambda: list(self.listed)),
                         patch.dict(os.environ)):
-            patcher.start()
-            self.addCleanup(patcher.stop)
+            self.enterContext(patcher)
         os.environ.pop('TESSERA_PORT', None)
 
     def daemon(self, port='COM4'):
-        daemon = host_support.test_daemon(port=port, no_focus=True)
+        daemon = host_support.test_daemon(port=port)
         daemon.log, daemon.device_state_path = Mock(), self.state
         return daemon
 
@@ -560,7 +550,6 @@ class ReconnectProbeTests(unittest.TestCase):
 
     def test_two_busy_ports_do_not_cut_the_blank_panel_out_of_the_editor_error(self):
         import serial
-        import tempfile
         from test_editor import run_editor
 
         class Ports(FakeSerial):
@@ -581,9 +570,7 @@ class ReconnectProbeTests(unittest.TestCase):
         with patch.object(panel_serial, 'serial', types.SimpleNamespace(Serial=Ports)), \
                 self.assertRaises(OSError) as raised:
             daemon.open_panel()
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        daemon.runtime_path = Path(folder.name) / 'runtime.json'
+        daemon.runtime_path = temp_folder(self) / 'runtime.json'
         daemon.publish_runtime(False, raised.exception, force=True)
         error = json.loads(daemon.runtime_path.read_text(encoding='utf-8'))['error']  # what the editor reads
         self.assertEqual(error, str(raised.exception))
@@ -754,7 +741,3 @@ class ReconnectProbeTests(unittest.TestCase):
         daemon = self.daemon()
         FakeSerial.script = info(boardId='other-esp32')
         self.assertEqual(self.attempts(daemon, 3), [str(link)], 'another board is not asked again until it is unplugged')
-
-
-if __name__ == '__main__':
-    unittest.main()

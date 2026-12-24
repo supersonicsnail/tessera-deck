@@ -6,15 +6,14 @@ writes land there and not in host/, and it reads no real Claude Code or Codex se
 import atexit
 from pathlib import Path
 import shutil
-import sys
 import tempfile
 import types
 import unittest
 from unittest.mock import Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
-import tesserad as deck  # noqa: E402
+from repo import ROOT
+import remote_devices
+import tesserad as deck
 
 
 class _NoRemoteDevices:
@@ -32,7 +31,6 @@ class _NoRemoteDevices:
     write_volume = send_action = read_device
 
 
-import remote_devices  # noqa: E402
 patch.object(remote_devices, '_system', return_value=_NoRemoteDevices).start()
 
 FOLDER = Path(tempfile.mkdtemp(prefix='tessera-tests-'))
@@ -63,6 +61,13 @@ def test_daemon(path=PROFILES, port='TEST', no_focus=True):
     return daemon
 
 
+def mock_daemon(path=PROFILES, **kwargs):
+    """A test daemon whose panel, log and runtime file are Mocks."""
+    daemon = test_daemon(path, **kwargs)
+    daemon.panel, daemon.log, daemon.publish_runtime = Mock(), Mock(), Mock()
+    return daemon
+
+
 class HostCase(unittest.TestCase):
     def setUp(self):
         """A test never opens a real file, folder or program (the host log in an editor, the data folder in the file
@@ -70,15 +75,10 @@ class HostCase(unittest.TestCase):
         super().setUp()
         self.opened = Mock(name='opened')
         for target in ('platform_linux.programs.launch', 'platform_windows.processes.open_path'):
-            patcher = patch(target, self.opened)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+            self.enterContext(patch(target, self.opened))
 
     def daemon(self, config=None):
-        daemon = test_daemon()
-        daemon.panel = Mock()
-        daemon.log = Mock()
-        daemon.publish_runtime = Mock()
+        daemon = mock_daemon()
         if config is not None:
             daemon.config = config
         return daemon

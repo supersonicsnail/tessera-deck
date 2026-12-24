@@ -1,15 +1,13 @@
 """Host side of the small editor features: profile page, weekday triggers, kept backups, more readings, state packs."""
 import json
 from pathlib import Path
-import sys
 import tempfile
 import time
 import types
 import unittest
 from unittest.mock import Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import ROOT, default_config, temp_folder
 import action_preview
 import cockpit
 import config_store
@@ -73,7 +71,7 @@ class DailyDaysTests(HostCase):
         fired = []
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'profiles.json'
-            config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+            config = default_config()
             when = {'type': 'daily', 'at': '09:00'}
             if days is not None:
                 when['days'] = days
@@ -107,7 +105,7 @@ class DailyDaysTests(HostCase):
     def test_a_listed_day_after_an_unlisted_one_runs_when_the_host_was_off_at_the_time(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'profiles.json'
-            config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+            config = default_config()
             config['triggers'] = [{'when': {'type': 'daily', 'at': '09:00', 'days': ['mon', 'tue']}, 'actions': [{'type': 'back'}]}]
             path.write_text(json.dumps(config), encoding='utf-8')
             day = ['2026-11-16']
@@ -135,9 +133,7 @@ class DailyDaysTests(HostCase):
 
 class KeepBackupTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.path = Path(self.temp.name) / 'profiles.json'
+        self.path = temp_folder(self) / 'profiles.json'
         self.now = [1_800_000_000.0]
 
     def make(self, label, **options):
@@ -286,7 +282,3 @@ class StatePackTests(unittest.TestCase):
         with patch('tessera_app.json.loads', return_value=real), self.assertRaises(ValueError):
             tessera_app.action_pack_catalog()
         tessera_app.action_pack_catalog.cache_clear()
-
-
-if __name__ == '__main__':
-    unittest.main()
