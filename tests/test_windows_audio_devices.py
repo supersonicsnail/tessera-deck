@@ -1,7 +1,5 @@
 """A program playing on another output device than the default one still has its volume found and controlled."""
 import os
-from pathlib import Path
-import sys
 import unittest
 from unittest.mock import Mock, patch
 
@@ -9,8 +7,7 @@ import psutil
 
 from platform_marks import windows_only
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+import repo  # noqa: F401
 
 
 @windows_only
@@ -52,7 +49,3 @@ class OtherDeviceTests(unittest.TestCase):
                 patch('pycaw.pycaw.AudioUtilities.GetDeviceEnumerator', return_value=self.enumerator):
             ids = [fader['id'] for fader in audio.read_mixer()]
         self.assertEqual(ids, ['speaker', 'app:' + self.program])
-
-
-if __name__ == '__main__':
-    unittest.main()

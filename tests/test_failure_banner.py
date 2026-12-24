@@ -1,14 +1,11 @@
 """Why a key failed: plugin keys whose plugin cannot take the command, and the reason on the panel's banner."""
-from pathlib import Path
-import sys
 import unittest
 from unittest.mock import Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
-import host_support  # noqa: E402
-import plugins  # noqa: E402
-from daemon_display import banner_text  # noqa: E402
+from repo import ROOT
+import host_support
+import plugins
+from daemon_display import banner_text
 
 OFF = 'OBS Studio is off: turn it on in More → Plugins'
 
@@ -183,7 +180,3 @@ class BannerTextTests(unittest.TestCase):
     def test_a_menu_path_uses_a_character_the_panel_font_has(self):
         self.assertEqual(banner_text('OBS Studio is off: turn it on in More → Plugins'),
                          'OBS Studio is off: turn it on in More > Plugins')
-
-
-if __name__ == '__main__':
-    unittest.main()

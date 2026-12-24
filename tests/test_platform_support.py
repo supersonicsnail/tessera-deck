@@ -1,15 +1,13 @@
 """The platform selector, and that the Windows and Linux packages offer the same functions to the shared code."""
 import importlib
 import inspect
-from pathlib import Path
 import re
 import subprocess
 import sys
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
-import platform_support  # noqa: E402
+from repo import ROOT
+import platform_support
 
 # module -> the names the shared code calls on both systems
 SHARED_FUNCTIONS = {
@@ -196,7 +194,3 @@ class LayeringTests(unittest.TestCase):
         offenders = [path.name for path in sorted((ROOT / 'host/platform_windows').glob('*.py'))
                      if 'platform_linux' in re.sub(r'#.*|""".*?"""', '', path.read_text(encoding='utf-8'), flags=re.S)]
         self.assertEqual(offenders, [])
-
-
-if __name__ == '__main__':
-    unittest.main()

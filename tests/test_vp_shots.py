@@ -3,11 +3,12 @@ from contextlib import redirect_stdout, redirect_stderr
 from io import StringIO
 from pathlib import Path
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
 from PIL import Image
+
+from repo import temp_folder
 
 if sys.platform == 'linux':
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
@@ -17,11 +18,10 @@ if sys.platform == 'linux':
 @unittest.skipUnless(sys.platform == 'linux', 'virtual panel runs on Linux')
 class BaselineTests(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.golden = Path(temp.name) / 'golden'
+        temp = temp_folder(self)
+        self.golden = temp / 'golden'
         self.golden.mkdir()
-        self.out = Path(temp.name) / 'out'
+        self.out = temp / 'out'
         self.image = Image.new('RGB', (4, 4), 'blue')
 
     def compare(self):
