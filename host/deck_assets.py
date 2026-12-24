@@ -1,4 +1,5 @@
 """Bounded, content-addressed button images. No user paths cross the HTTP API."""
+import contextlib
 import base64
 from platform_support import load
 import hashlib
@@ -219,8 +220,6 @@ class Assets:
         visit(config)
         images = {}
         for name in names:
-            try:
+            with contextlib.suppress(OSError):  # no file for this id: the rest of the profile still exports
                 images[name] = base64.b64encode(self.preview(name)).decode()
-            except OSError:  # no file for this id: the rest of the profile still exports
-                pass
         return images

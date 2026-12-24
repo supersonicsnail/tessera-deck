@@ -23,7 +23,7 @@ WIDGETS = {
 OLD_WIDGETS = {'agents': 't3'}  # a key saved with the old AI agents widget shows T3 Code
 
 
-def _percent(value) -> int:
+def percent(value) -> int:
     return max(0, min(100, round(value)))
 
 
@@ -42,14 +42,14 @@ def _load(name: str, raw: dict, load: str, temp: str, extra: str = '') -> dict:
     parts = [f'{raw[temp]:.0f} °C'] if raw.get(temp) is not None else []
     if extra:
         parts.append(extra)
-    return {'label': f'{name} {value:.0f}%', 'sub': ' · '.join(parts) or 'Load', 'progress': _percent(value)}
+    return {'label': f'{name} {value:.0f}%', 'sub': ' · '.join(parts) or 'Load', 'progress': percent(value)}
 
 
 def _level(level, name: str, missing: str, label: str, sub: str) -> dict:
     """A sound level: `name` and `missing` without a reading, else `label` with the level put in."""
     if level is None:
         return {'label': name, 'sub': missing}
-    return {'label': label.format(level), 'sub': sub, 'progress': _percent(level)}
+    return {'label': label.format(level), 'sub': sub, 'progress': percent(level)}
 
 
 def clock_text(now: datetime, twelve: bool = False) -> str:
@@ -63,7 +63,7 @@ def content(kind: str, now: datetime, raw: dict, audio: dict, t3: dict, twelve: 
     """The fields a wide key gets for this widget; an unknown kind gives nothing."""
     if kind == 'clock':
         day = (now.hour * 3600 + now.minute * 60 + now.second) / 864
-        return {'label': clock_text(now, twelve), 'sub': now.strftime('%A %d %b').replace(' 0', ' '), 'progress': _percent(day)}
+        return {'label': clock_text(now, twelve), 'sub': now.strftime('%A %d %b').replace(' 0', ' '), 'progress': percent(day)}
     if kind == 'date':
         # a two-slot key has 162 px: the weekday moves to the second line so the title fits in the large type
         return {'label': now.strftime('%d %b').lstrip('0'), 'sub': f'{now.strftime("%A")} · week {now.isocalendar()[1]}'}
@@ -74,7 +74,7 @@ def content(kind: str, now: datetime, raw: dict, audio: dict, t3: dict, twelve: 
         return _load('GPU', raw, 'gpu_load', 'gpu_temp', f'{raw["fps"]:.0f} fps' if raw.get('fps') else '')
     if kind == 'ram':
         value = raw.get('ram')
-        return {'label': 'RAM', 'sub': 'No reading'} if value is None else {'label': f'RAM {value:.0f}%', 'sub': 'Memory in use', 'progress': _percent(value)}
+        return {'label': 'RAM', 'sub': 'No reading'} if value is None else {'label': f'RAM {value:.0f}%', 'sub': 'Memory in use', 'progress': percent(value)}
     if kind == 'network':
         return {'label': _rate(raw.get('net_down') or 0), 'sub': 'Up ' + _rate(raw.get('net_up') or 0)}  # the title is the download; the panel font has no arrows
     if kind == 'discord_volume':

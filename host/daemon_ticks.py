@@ -295,15 +295,13 @@ class BackgroundMixin:
         # Reading the sound sessions takes 15-45 ms: every second on the mixer screen, every 5 s behind it.
         if self.panel_view == MIXER_VIEW or now - self.mixer_at >= 5:
             self.mixer_at = now
-            try:
+            with contextlib.suppress(OSError, ImportError):  # no sound device or no audio library: the mixer screen keeps what it had
                 with self.state_lock.suspended():  # a key press must not wait behind it
                     mixer = cockpit.read_mixer(choice.get('apps'), choice.get('mic', True), choice.get('remote'))
                 if self.panel is None:
                     return  # the link dropped meanwhile
                 self.cockpit_mixer = mixer
                 lines['AD_MIXER'] = cockpit.mixer_payload(mixer)
-            except (OSError, ImportError):
-                pass  # no sound device or no audio library: the mixer screen keeps what it had
         for command, payload in lines.items():
             self.send_changed(command, payload)
 

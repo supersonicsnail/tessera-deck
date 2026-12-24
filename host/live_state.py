@@ -8,6 +8,7 @@ values `counter:NAME` and `timer:NAME` (seconds left).
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import re
@@ -34,11 +35,15 @@ def _whole(value, low, high, message):
         raise ValueError(message)
 
 
-def check_counter(action: dict) -> None:
+def _check_name_and_op(action, kind, ops):
     if not isinstance(action.get('name'), str) or not NAME.fullmatch(action['name']):
-        raise ValueError('counter: name must be 1-64 letters, digits, dots, dashes or underscores')
-    if action.get('op', 'inc') not in COUNTER_OPS:
-        raise ValueError(f'counter: op must be one of {", ".join(COUNTER_OPS)}')
+        raise ValueError(f'{kind}: name must be 1-64 letters, digits, dots, dashes or underscores')
+    if action.get('op', ops[0]) not in ops:  # the default ('inc', 'toggle') is always one of them
+        raise ValueError(f'{kind}: op must be one of {", ".join(ops)}')
+
+
+def check_counter(action: dict) -> None:
+    _check_name_and_op(action, 'counter', COUNTER_OPS)
     _whole(action.get('step', 1), 1, MAX_VALUE, 'counter: step must be a whole number above 0')
     for key in ('value', 'min', 'max'):
         if key in action:
@@ -50,10 +55,7 @@ def check_counter(action: dict) -> None:
 
 
 def check_timer(action: dict) -> None:
-    if not isinstance(action.get('name'), str) or not NAME.fullmatch(action['name']):
-        raise ValueError('timer: name must be 1-64 letters, digits, dots, dashes or underscores')
-    if action.get('op', 'toggle') not in TIMER_OPS:
-        raise ValueError(f'timer: op must be one of {", ".join(TIMER_OPS)}')
+    _check_name_and_op(action, 'timer', TIMER_OPS)
     if 'seconds' in action:
         _whole(action['seconds'], 1, MAX_SECONDS, 'timer: seconds must be 1 to 604800')
     if not isinstance(action.get('notify', ''), str) or len(action.get('notify', '')) > MAX_NOTE:
@@ -126,11 +128,9 @@ class LiveState:
             if not self._dirty:
                 return
             payload = {'version': VERSION, 'counters': self.counters, 'timers': self.timers}
-            try:
+            with contextlib.suppress(OSError):  # try again on the next flush
                 write_atomic(self.path, json.dumps(payload).encode('utf-8'))
                 self._dirty = False
-            except OSError:
-                pass  # try again on the next flush
 
     # --- counters --------------------------------------------------------------------
     def apply_counter(self, action: dict) -> int:

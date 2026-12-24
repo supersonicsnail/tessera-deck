@@ -97,7 +97,7 @@ def shift_logs(path=None, keep=LOG_FILES):
 
 def rotate_log():
     """The host runs for weeks: keep the log it writes to (its stdout) under 5 MB, older parts in .1 .. .3."""
-    try:
+    with contextlib.suppress(OSError, ValueError, AttributeError):
         fd = sys.stdout.fileno()
         opened = os.fstat(fd)
         if opened.st_size <= LOG_KEEP_BYTES or not os.path.samestat(opened, os.stat(LOG_PATH)):
@@ -106,8 +106,6 @@ def rotate_log():
         shutil.copyfile(LOG_PATH, shift_logs(LOG_PATH))
         os.ftruncate(fd, 0)
         os.lseek(fd, 0, os.SEEK_SET)  # stdout and stderr share this position: write from the start again
-    except (OSError, ValueError, AttributeError):
-        pass
 
 
 PANEL_JOBS = ('press', 'api-press', 'feedback', 'push', 'force-push', 'brightness', 'dim', 'wake', 'panel-woke',
@@ -147,14 +145,10 @@ def panel_label(text):
     return text.encode('utf-8')[:24].decode('utf-8', 'ignore')
 
 
-def percent(part, whole):
-    return max(0, min(100, round(part / whole * 100)))
-
-
 def music_content(title, artist, status, position, duration):
     content = {'label': (title or 'No music')[:24], 'sub': (artist or (status or '').capitalize() or 'Nothing playing')[:40]}
     if (duration or 0) > 0:
-        content['progress'] = percent(position or 0, duration)
+        content['progress'] = widgets.percent((position or 0) / duration * 100)
     return content
 
 
@@ -290,6 +284,8 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
         self.runtime_path = Path(self.args.profiles).with_name('deck-runtime.local.json')
         self.runtime_lock = threading.Lock()  # publish_runtime runs on the main, reader and worker threads: one file
         self.runtime_written, self.runtime_body = 0.0, None
+        # Each snapshot takes a number under the state lock; one older than the last written is not written over it
+        self.runtime_turn, self.runtime_published = 0, 0
         self.notices = collections.deque(maxlen=5)
         self.logged = 0
         self.problems = {}  # topic -> the message log_problem wrote last
@@ -317,7 +313,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
 
     def restore_place(self):
         """Start on the page shown when the host last ran, if it still exists."""
-        try:
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
             saved = json.loads(self.place_path.read_bytes())
             pages = self.config['profiles'][saved['profile']]['pages']
             folders = saved['folders']
@@ -325,8 +321,6 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                     and all(name in pages for name in folders)):
                 self.profile, self.page, self.folder_stack = saved['profile'], saved['page'], folders
                 self.saved_place = saved
-        except (OSError, ValueError, KeyError, TypeError):
-            pass
 
     def remember_place(self):
         if self.auto_profile:
@@ -375,17 +369,16 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
             self.log(message)
         self.problems[topic] = message
 
-    def runtime_state(self, connected, error, now):
-        """What the editor, the tray and the terminal UI show of the host."""
-        with self.state_lock:  # one snapshot: the worker may switch the page between reading the keys and the page name
-            profile, page, buttons = self.profile, self.page, self.current_buttons()
-            hidden = len(self.placement().hidden)
+    def runtime_state(self, connected, error, now, services):
+        """What the editor, the tray and the terminal UI show of the host. The caller holds the state lock, for one
+        snapshot: the worker may switch the page between reading the keys and the page name."""
+        buttons, hidden = self.current_buttons(), len(self.placement().hidden)
         panel, info = self.panel, self.device_info
         layout_max = getattr(panel, 'layout_max', None)
         grids = panel.grids if isinstance(getattr(panel, 'grid', None), key_grid.Grid) else [self.grid]
         return {
             'pid': os.getpid(), 'updated': now, 'connected': bool(connected), 'error': str(error) if error else None,
-            'port': self.port, 'profile': profile, 'page': page, 'dimmed': self.dimmed,
+            'port': self.port, 'profile': self.profile, 'page': self.page, 'dimmed': self.dimmed,
             'gauges': {str(item['id']): dict(item['gauge'], color=item['color']) for item in buttons if 'gauge' in item},
             # what each widget key shows, so the editor tile can show the same text
             'widgets': {str(item['id']): {key: item[key] for key in ('label', 'sub', 'progress') if key in item}
@@ -399,8 +392,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
             'firmware': info.get('firmwareVersion'), 'protocol': info.get('protocol'), 'board': info.get('boardId'),
             'reset': info.get('reset'),
             'stats_max': cockpit.stats_limit(info) if info else None,  # None: no panel yet
-            'agents': self.agents, 't3': self.t3_status(), 'discord': {'status': self.discord.status},
-            'todo': self.todo.status(), 'spotify': self.spotify.status(), 'mixer': self.cockpit_mixer,
+            'agents': self.agents, 'discord': {'status': self.discord.status}, **services, 'mixer': self.cockpit_mixer,
             'remote_devices': [{'id': item['id'], 'name': item['name']} for item in remote_devices.known()],
             'stats': self.stats.display, 'sensor_hint': self.stats.hint, 'vars': self.custom_vars,
             'notices': list(self.notices), 'variables': self.variables(),
@@ -411,9 +403,24 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
         now = time.time()
         if not force and now - self.runtime_written < 1.5:
             return
-        state = self.runtime_state(connected, error, now)
-        body = json.dumps(dict(state, updated=0), ensure_ascii=False)
+        # These read files and the system's secret store, so they come before the lock
+        services = {'t3': self.t3_status(), 'todo': self.todo.status(), 'spotify': self.spotify.status()}
+        with self.state_lock:
+            # What the caller knew of the link may be over by now: the panel can go, or come back, at any time
+            if connected:
+                connected = self.panel_online
+            elif self.panel_online and not self.stop.is_set():
+                return
+            state = self.runtime_state(connected, error, now, services)
+            body = json.dumps(dict(state, updated=0), ensure_ascii=False)
+            text = json.dumps(state, ensure_ascii=False)
+            self.runtime_turn += 1
+            turn = self.runtime_turn
+        # Never the state lock inside this one: a press publishes while it holds the state lock
         with self.runtime_lock:  # two threads writing the one .tmp file at once could publish a mix of both
+            if turn < self.runtime_published:
+                return
+            self.runtime_published = turn
             # Nothing changed: write it anyway before readers call it stale (5 s), not every 1.5 s.
             if not force and body == self.runtime_body and now - self.runtime_written < 3:
                 return
@@ -421,7 +428,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
             # second for a reader to let go of the file. A write that fails is made good by the next one.
             temporary = self.runtime_path.with_suffix('.tmp')
             try:
-                temporary.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
+                temporary.write_text(text, encoding='utf-8')
                 os.replace(temporary, self.runtime_path)
                 self.runtime_written, self.runtime_body = now, body
                 self.log_problem('runtime')
@@ -571,7 +578,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
             left = self.live.remaining(name)
             result = {'label': self.live.variables().get(f'timer:{name}', '--:--'), 'sub': name[:40], 'ring': True}
             if timer and left is not None and timer['duration']:
-                result['progress'] = percent(left, timer['duration'])
+                result['progress'] = widgets.percent(left / timer['duration'] * 100)
                 result['sub'] = f'{name} · {timer["state"]}'[:40]
             return result
         if live == 'calendar':
@@ -1066,9 +1073,10 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                     elif self.args.verbose and line:
                         self.log('Panel: ' + line[:200])
         except Exception as exc:
-            self.fail_link(panel)  # first: publishing waits for the state lock, the reconnect must not
-            if not self.stop.is_set():
-                self.log(f'USB disconnected: {exc if isinstance(exc, OSError) else repr(exc)}')
+            current = self.fail_link(panel)  # first: publishing waits for the state lock, the reconnect must not
+            if current and not self.stop.is_set():  # the reader of a replaced link says nothing about the new one
+                link = 'Wi-Fi' if self.on_wifi_link() else 'USB'
+                self.log(f'{link} disconnected: {exc if isinstance(exc, OSError) else repr(exc)}')
                 self.publish_runtime(False, exc, force=True)
         finally:
             self.fail_link(panel)
@@ -1249,8 +1257,11 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
     def focus_tick(self):
         if self.profile_locked or self.args.no_focus or not self.config.get('auto_profiles', True):
             return
-        context = foreground_context()
+        with self.state_lock.suspended():  # on Linux this can wait for the desktop to answer
+            context = foreground_context()
         self.foreground = context
+        if self.profile_locked:  # locked in the meantime
+            return
         if not context.get('exe') or is_neutral_window(context):
             return
         if self.manual_focus_exe:
@@ -1316,8 +1327,9 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
             taken.unlink(missing_ok=True)
 
     def take_link(self, panel, port):
-        """Make `panel` the connected one. Under link_lock, so a thread of the old link cannot fail this one."""
-        with self.link_lock:
+        """Make `panel` the connected one. Under link_lock, so a thread of the old link cannot fail this one, and under
+        state_lock (always the outer of the two), so nobody sees the new panel with the old one's port or grid."""
+        with self.state_lock, self.link_lock:
             self.connection_failed.set()  # also on the first link: the API refuses presses until the old ones are dropped
             self.panel, self.port = panel, port
             previous_boot = self.device_info.get('bootId')
@@ -1494,13 +1506,18 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
         self.log(f'{"Wi-Fi" if self.on_wifi_link() else "USB"} ready on {self.port}'
                  + (f' after {missed} failed attempts' if missed > 1 else ''))
 
-    def connect(self):
-        """One attempt to connect; when it fails, retry_at says when to try again."""
+    def drop_panel(self):
+        """Let go of the panel, if there is one: its services stop writing to it and its port is closed."""
         with self.state_lock:  # the worker and the control API read self.panel under this lock
+            self.fail_link(self.panel)
             old, self.panel = self.panel, None
         if old:
-            with contextlib.suppress(OSError):  # a port that is gone can fail to close
+            with contextlib.suppress(Exception):  # a port that is gone can fail to close, with any error
                 old.close()
+
+    def connect(self):
+        """One attempt to connect; when it fails, retry_at says when to try again."""
+        self.drop_panel()
         try:
             self.set_up_link()
         except Exception as exc:  # whatever went wrong, try again: an error here used to end the host
@@ -1508,7 +1525,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
             wait, show = self.reconnect.failed(reason)
             if show:
                 self.log(f'USB: {reason}; retrying in {wait} seconds')
-            self.connection_failed.set()
+            self.drop_panel()  # it may have opened before something else failed: the next attempt needs its port
             self.retry_at, self.connect_error = time.monotonic() + wait, exc
             try:  # after the retry is set: what failed above can fail again here, and must not end the loop
                 self.publish_runtime(False, exc, force=True)
@@ -1538,9 +1555,13 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
         command_path = Path(__file__).with_name('deck-command.local.json')
         if command_path.exists():
             self.take_command(command_path)
+        locked = None
+        with self.background_task():  # not under the state lock: Linux asks other programs, which may be slow
+            locked = session_locked()
         with self.background_task(locked=True):
             self.trigger_tick(time.monotonic())
-            self.lock_tick(session_locked())
+            if locked is not None:
+                self.lock_tick(locked)
             self.idle_tick(time.monotonic())
 
     def run(self):

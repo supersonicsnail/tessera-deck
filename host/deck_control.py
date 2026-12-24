@@ -1,4 +1,5 @@
 """Lifecycle for the local Tessera USB host."""
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -158,7 +159,7 @@ class Controller:
 
     def processes(self, root=None):
         self.children = [child for child in self.children if child.poll() is None]
-        try:
+        with contextlib.suppress(OSError, ValueError, KeyError, psutil.Error):
             saved = json.loads(self.pid_path.read_text())
             # The editor asks every 1.5 s: a host already found is checked, not searched for again.
             if self.known and self.known[0] == (saved['pid'], saved['created']) and self.known[1].is_running():
@@ -172,8 +173,6 @@ class Controller:
                     saved = self.save_pid(actual)
                 self.known = ((saved['pid'], saved['created']), actual)
                 return [actual]
-        except (OSError, ValueError, KeyError, psutil.Error):
-            pass
         return self.adopted()
 
     def adopted(self):
@@ -182,13 +181,11 @@ class Controller:
         Without this the editor says "The host has stopped" while a host holds the USB port, and Start host
         launches a second one that exits at once.
         """
-        try:
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError, psutil.Error):
             process = psutil.Process(json.loads(self.runtime_path.read_text(encoding='utf-8'))['pid'])
             if self.runs_host(process):
                 self.save_pid(process)
                 return [process]
-        except (OSError, ValueError, KeyError, TypeError, psutil.Error):
-            pass
         return []
 
     def status(self):
@@ -198,7 +195,7 @@ class Controller:
         if not processes:
             return result
         result['connection'] = 'Waiting for the panel'
-        try:
+        with contextlib.suppress(OSError, ValueError, TypeError):
             runtime = json.loads(self.runtime_path.read_text(encoding='utf-8'))
             if runtime.get('pid') != processes[0].pid or time.time() - float(runtime.get('updated', 0)) > 5:
                 return result
@@ -212,8 +209,6 @@ class Controller:
             result.update({key: runtime.get(key, []) for key in ('mixer', 'remote_devices', 'notices', 'plugins')})
             result['connection'] = ('Panel connected' if runtime.get('connected')
                                     else runtime.get('error') or 'Waiting for the panel')
-        except (OSError, ValueError, TypeError):
-            pass
         return result
 
     def start(self, root=None, emit=lambda _: None, warn=None):
@@ -227,11 +222,9 @@ class Controller:
         from tesserad import Daemon, shift_logs
         profiles = ROOT / 'host/profiles.json'
         log_path = ROOT / 'host/deck.local.log'
-        try:  # the log is appended to on every start: keep three previous files instead of growing forever
+        with contextlib.suppress(OSError):  # the log is appended to on every start: keep three previous files instead of growing forever
             if log_path.stat().st_size > MAX_LOG_BYTES:
                 os.replace(log_path, shift_logs(log_path))
-        except OSError:
-            pass
         try:
             restored = config_store.recover(profiles)
         except OSError:
@@ -252,10 +245,8 @@ class Controller:
         finally:
             log.close()
         self.children.append(process)
-        try:
+        with contextlib.suppress(psutil.NoSuchProcess):  # it is gone already: no record of it, and the check below says so in plain words
             self.save_pid(psutil.Process(process.pid))
-        except psutil.NoSuchProcess:  # it is gone already: no record of it, and the check below says so in plain words
-            pass
         time.sleep(.3)
         if process.poll() is not None:
             raise RuntimeError('The host stopped right after it started. Open the host log (More → Host log) to see why.')

@@ -6,6 +6,7 @@ deck-api.local.json (readable by the same Windows user only), and browser reques
 call that changes something is logged with the caller's grant name.
 """
 
+import contextlib
 import atexit
 import hashlib
 import hmac
@@ -370,10 +371,8 @@ class ControlServer:
                 self.expiry.start()
 
             def expire(self):  # the timeout above counts each read: a client that trickles bytes in is cut off here
-                try:
+                with contextlib.suppress(OSError):
                     self.connection.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    pass
 
             def finish(self):
                 self.expiry.cancel()
@@ -470,11 +469,9 @@ class ControlServer:
         atexit.register(self.remove_own_info)  # a normal exit without stop() leaves no stale file
 
     def remove_own_info(self):
-        try:
+        with contextlib.suppress(OSError, ValueError, AttributeError):
             if json.loads(self.info_path.read_text(encoding='utf-8')).get('pid') == os.getpid():
                 self.info_path.unlink()
-        except (OSError, ValueError, AttributeError):
-            pass
 
     def stop(self):
         if self.server is not None:

@@ -2,6 +2,7 @@
 opening the panel over Wi-Fi when no USB cable is plugged in."""
 from __future__ import annotations
 
+import contextlib
 import json
 import queue
 import socket
@@ -11,6 +12,7 @@ from pathlib import Path
 
 
 ANSWER_SECONDS = 5
+LINK_CHECK_SECONDS = 0.25  # how soon a wait for an answer notices that the panel is gone
 SCAN_SECONDS = 35  # the panel gives up after 15 s, and the Wi-Fi chip may have to start first
 SCAN_POLL_SECONDS = 0.5
 PANEL_NAME_MAX = 24
@@ -56,10 +58,8 @@ class WifiMixin:
                                                                              '{"type":"devices"')):
             answers = getattr(panel, 'answers', None)
             if answers is not None:
-                try:
+                with contextlib.suppress(queue.Full):
                     answers.put_nowait(line)
-                except queue.Full:
-                    pass
             return True
         return False
 
@@ -76,13 +76,17 @@ class WifiMixin:
             except queue.Empty:
                 break
         panel.send_line(line)
-        try:
-            while True:
-                answer = answers.get(timeout=seconds)
-                if answer.startswith(prefix):
-                    return answer
-        except queue.Empty:
-            raise TimeoutError(f'The panel did not answer {line.split(" ", 1)[0]}; update its firmware') from None
+        deadline = time.monotonic() + seconds  # for the whole wait: other answers do not start it again
+        while (left := deadline - time.monotonic()) > 0:
+            try:
+                answer = answers.get(timeout=min(LINK_CHECK_SECONDS, left))
+            except queue.Empty:
+                if self.panel is not panel or self.connection_failed.is_set():
+                    raise OSError('The panel disconnected before it answered') from None
+                continue
+            if answer.startswith(prefix):
+                return answer
+        raise TimeoutError(f'The panel did not answer {line.split(" ", 1)[0]}; update its firmware')
 
     def wifi_status(self) -> dict:
         """What the editor shows: whether this computer is paired, how the panel is connected, its network and devices."""
@@ -159,11 +163,9 @@ class WifiMixin:
         device_id, key = _link().noise_link.new_device_id(), _link().noise_link.new_key()
         with self.wifi_lock:
             self.give_key(device_id, key, name[:PANEL_NAME_MAX], 'server')
-        status = {}
-        try:
-            status = json.loads(self.wifi_ask('AD_WIFI_STATUS', '{"type":"wifi"'))
-        except (OSError, ValueError):
-            pass
+            status = {}
+            with contextlib.suppress(OSError, ValueError):
+                status = json.loads(self.wifi_ask('AD_WIFI_STATUS', '{"type":"wifi"'))
         setup = {'panel': status.get('ip') or self.link_settings().read().get('address', ''), 'id': device_id.hex(),
                  'key': key.hex()}
         return {'setup': 'tessera-link:' + json.dumps(setup, separators=(',', ':')), 'id': device_id.hex()}
@@ -171,13 +173,17 @@ class WifiMixin:
     def wifi_forget(self, device_id: str | None = None) -> dict:
         """Forget a device on the panel (this computer when no id is given), and this computer's key if it was this one."""
         settings = self.link_settings()
+        with self.wifi_lock:  # to the end: a pairing in between would have its new key thrown away here
+            self._forget_device(settings, device_id)
+        return self.wifi_status()
+
+    def _forget_device(self, settings, device_id: str | None) -> None:
         own = settings.read().get('id')
         target = device_id or own
         if target:
             if self.panel_online:
                 try:
-                    with self.wifi_lock:
-                        answer = self.wifi_ask(f'AD_LINK_FORGET {target}', 'AD_LINK_FORGET')
+                    answer = self.wifi_ask(f'AD_LINK_FORGET {target}', 'AD_LINK_FORGET')
                 except OSError:
                     # Forgetting this computer over its own Wi-Fi link ends that link, sometimes before the answer
                     if not (target == own and self.on_wifi_link()):
@@ -187,7 +193,6 @@ class WifiMixin:
                     raise ValueError(f'The panel did not forget the device ({answer})')
             if target == own:
                 settings.forget()
-        return self.wifi_status()
 
     def wifi_clear(self) -> dict:
         try:

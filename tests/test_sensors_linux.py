@@ -94,6 +94,7 @@ class StatusSourcesTests(unittest.TestCase):
         stats = SystemStats(lhm=type('Silent', (), {'read': lambda self: []})())
         self.assertTrue(stats.native_sensors)
         self.assertIsInstance(stats.counters, sensors.LinuxSensors)
+        self.assertEqual(stats.gpu.readers, [], 'the counters ask nvidia-smi already')
 
 
 if __name__ == '__main__':

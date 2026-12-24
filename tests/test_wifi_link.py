@@ -194,6 +194,68 @@ class PanelLinkTests(unittest.TestCase):
                 settings.forget()
                 self.assertIsNone(settings.credentials())
 
+    def test_settings_that_cannot_be_read_now_are_never_stored_over(self):
+        with tempfile.TemporaryDirectory() as folder:
+            settings = panel_link.LinkSettings(Path(folder))
+            settings.keep(self.device_id, 'sealed')
+            with patch.object(Path, 'read_text', side_effect=PermissionError('in use')):  # another program has it open
+                self.assertEqual(settings.read(), {})
+                with self.assertRaises(PermissionError):
+                    settings.remember('192.168.1.40')
+            self.assertTrue(settings.paired(), 'the key is still there')
+
+    def test_settings_changed_from_several_threads_are_all_kept(self):
+        with tempfile.TemporaryDirectory() as folder:
+            load = panel_link.LinkSettings._load
+
+            def slow(settings):
+                data = load(settings)
+                time.sleep(0.05)
+                return data
+            with patch.object(panel_link.LinkSettings, '_load', slow):
+                threads = [threading.Thread(target=change, args=(panel_link.LinkSettings(Path(folder)),)) for change in (
+                    lambda s: s.keep(self.device_id, 'sealed'), lambda s: s.remember('a'), lambda s: s.set_manual('b'))]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join(5)
+            self.assertEqual(panel_link.LinkSettings(Path(folder)).read(),
+                             {'id': self.device_id.hex(), 'key': 'sealed', 'address': 'a', 'manual': 'b'})
+
+    def test_an_address_that_cannot_be_kept_does_not_lose_the_open_panel(self):
+        opened = SimpleNamespace(ser=SimpleNamespace(port='wifi:10.0.0.9'))
+        with patch.object(panel_link.LinkSettings, 'credentials', return_value=(self.device_id, self.key)), \
+                patch.object(panel_link.LinkSettings, 'addresses', return_value=['10.0.0.9']), \
+                patch.object(panel_link.LinkSettings, 'remember', side_effect=OSError('disk full')), \
+                patch.object(panel_link, 'PanelLink', return_value=opened):
+            self.assertEqual(panel_link.open_wifi(Path('unused'), print), (opened, 'wifi:10.0.0.9'))
+
+    def test_a_quiet_panel_outlasts_the_write_timeout(self):
+        with patch.object(panel_link, 'WRITE_SECONDS', 0.05):
+            panel = panel_link.PanelLink('127.0.0.1', print, self.device_id, self.key, port=self.fake.port)
+        self.addCleanup(panel.close)
+        time.sleep(0.3)
+        panel.send_line('{"cmd":"get_info"}')
+        deadline, lines = time.monotonic() + 3, []
+        while not lines and time.monotonic() < deadline:
+            lines = panel.read_lines()
+        self.assertIn('"type": "info"', lines[0])
+
+    def test_a_panel_that_takes_no_data_ends_the_link_instead_of_blocking_for_good(self):
+        ours, theirs = socket.socketpair()
+        self.addCleanup(theirs.close)
+        ours.settimeout(0.1)
+        port = panel_link.NoisePort.__new__(panel_link.NoisePort)
+        port.sock, port.closed, port.error, port.rx, port.timeout = ours, False, None, bytearray(), 0.1
+        port.ready, port.send_lock = threading.Condition(), threading.Lock()
+        port.send_cipher = SimpleNamespace(encrypt=lambda data: data)
+        with self.assertRaisesRegex(ConnectionResetError, 'timed out'):
+            port.write(bytes(64 * 1024 * 1024))  # far more than the system's buffers hold
+        with self.assertRaisesRegex(ConnectionResetError, 'timed out'):
+            port.read()  # the reader of the host hears why
+        with self.assertRaises(ConnectionResetError):
+            port.write(b'AD_PING')
+
     def test_an_mdns_answer_is_read(self):
         labels = b'\x07tessera\x05local\x00'
         answer = struct.pack('>HHHHHH', 0, 0x8400, 0, 1, 0, 0) + labels + struct.pack('>HHIH', 1, 0x8001, 120, 4)
@@ -288,6 +350,43 @@ class WifiPairing(unittest.TestCase):
         pair = json.loads(panel.sent[0].split(' ', 1)[1])
         self.assertEqual((pair['role'], pair['key'], given['panel']), ('server', given['key'], '192.168.1.40'))
         self.assertFalse(daemon.link_settings().paired())  # the server's key is not this computer's
+
+    def test_every_question_is_asked_under_the_lock(self):
+        panel = PairingPanel()
+        daemon = PairingDaemon(self.folder, panel)
+        send, held = panel.send_line, []
+
+        def checked(line):
+            held.append(daemon.wifi_lock.locked())
+            send(line)
+        panel.send_line = checked
+        daemon.wifi_add_server('Zima')
+        daemon.wifi_status()
+        self.assertEqual(held, [True] * 4)
+
+    def test_a_wait_for_an_answer_ends_soon_after_the_panel_goes(self):
+        panel = PairingPanel()
+        panel.send_line = lambda line: daemon.connection_failed.set()
+        daemon = PairingDaemon(self.folder, panel)
+        started = time.monotonic()
+        with self.assertRaisesRegex(OSError, 'disconnected'):
+            daemon.wifi_ask('AD_WIFI_STATUS', '{"type":"wifi"', seconds=30)
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_other_answers_do_not_start_the_wait_again(self):
+        panel = PairingPanel()
+        daemon = PairingDaemon(self.folder, panel)
+        stop = threading.Event()
+
+        def chatter():
+            while not stop.wait(0.02):
+                panel.answers.put('AD_WIFI_SCAN OK')
+        panel.send_line = lambda line: threading.Thread(target=chatter, daemon=True).start()
+        self.addCleanup(stop.set)
+        started = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            daemon.wifi_ask('AD_WIFI_STATUS', '{"type":"wifi"', seconds=0.2)
+        self.assertLess(time.monotonic() - started, 5)
 
     def test_an_old_firmware_is_told_to_update(self):
         daemon = PairingDaemon(self.folder, PairingPanel())

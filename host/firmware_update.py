@@ -329,10 +329,8 @@ def serial_ota(port: str, data: bytes, progress: Callable[[float], None], versio
             if attempt == 2:
                 raise
             sent_all = 'AD_OTA_END' in str(exc)
-            try:
+            with contextlib.suppress(OSError):
                 panel.send_line('AD_OTA_ABORT')
-            except OSError:
-                pass
         finally:
             panel.close()
         time.sleep(2)

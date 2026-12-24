@@ -996,6 +996,70 @@ class HostRuntimeTests(HostCase):
             self.assertEqual(json.loads(daemon.runtime_path.read_text(encoding='utf-8'))['vars']['plugin.np'], 'ab?')
             self.assertEqual(daemon.current_buttons()[0]['label'], 'Now ab?')
 
+    def published(self, daemon):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        daemon.runtime_path = Path(folder.name) / 'runtime.json'
+        daemon.publish_runtime = deck.Daemon.publish_runtime.__get__(daemon)
+        return lambda: json.loads(daemon.runtime_path.read_text(encoding='utf-8'))
+
+    def test_an_older_snapshot_is_never_written_over_a_newer_one(self):
+        daemon = self.daemon()
+        read = self.published(daemon)
+        real, waiting, resume = daemon.runtime_lock, threading.Event(), threading.Event()
+
+        class Gate:
+            def __enter__(self):
+                if threading.current_thread() is slow:
+                    waiting.set()
+                    resume.wait(5)
+                real.acquire()
+
+            def __exit__(self, *_):
+                real.release()
+        slow = threading.Thread(target=daemon.publish_runtime, args=(True,), kwargs={'force': True}, daemon=True)
+        daemon.runtime_lock = Gate()
+        daemon.custom_vars['turn'] = 'old'
+        slow.start()
+        self.assertTrue(waiting.wait(5))
+        daemon.custom_vars['turn'] = 'new'
+        daemon.publish_runtime(True, force=True)
+        resume.set()
+        slow.join(5)
+        self.assertEqual(read()['vars']['turn'], 'new')
+
+    def test_the_runtime_file_follows_the_link_not_what_the_caller_last_saw(self):
+        daemon = self.daemon()
+        read = self.published(daemon)
+        daemon.publish_runtime(True, force=True)
+        daemon.publish_runtime(False, 'gone', force=True)  # an old thread, after the host connected again
+        self.assertTrue(read()['connected'])
+        daemon.connection_failed.set()
+        daemon.publish_runtime(True, force=True)  # a press that ended after the panel went
+        self.assertFalse(read()['connected'])
+        daemon.connection_failed.clear()
+        daemon.stop.set()
+        daemon.publish_runtime(False, 'The host has stopped', force=True)
+        self.assertEqual((read()['connected'], read()['error']), (False, 'The host has stopped'))
+
+    def test_asking_for_the_window_in_front_leaves_the_state_free(self):
+        daemon = self.daemon()
+        daemon.args.no_focus = False
+        free = []
+
+        def context():
+            other = threading.Thread(target=lambda: free.append(daemon.state_lock.acquire(timeout=2)
+                                                                and not daemon.state_lock.release()))
+            other.start()
+            other.join(5)
+            daemon.profile_locked = True  # locked on the panel meanwhile: the answer no longer counts
+            return {'exe': 'code.exe', 'title': 'Editor', 'processes': ['code.exe']}
+        daemon.config['profiles']['coding']['match'] = ['code.exe']
+        with patch.object(deck, 'foreground_context', side_effect=context), daemon.state_lock:
+            daemon.focus_tick()
+        self.assertEqual(free, [True])
+        self.assertTrue(daemon.jobs.empty())
+
     def test_a_profile_picked_through_the_api_is_not_undone_by_the_focus_rules(self):
         daemon = self.daemon()
         daemon.args.no_focus = False
