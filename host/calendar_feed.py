@@ -23,6 +23,8 @@ MAX_URL = 500
 LOOK_AHEAD = timedelta(days=2)
 # Repeat periods (days, weeks, months, years) one feed may walk in total: a hostile invite or feed cannot keep the host busy for minutes.
 MAX_STEPS = 100_000
+MAX_PERIODS = 5000  # and one event
+FREQUENCIES = ('DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY')
 DAYS = ('MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU')
 DURATION = re.compile(r'([+-])?P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$')
 
@@ -160,106 +162,111 @@ def _nth_weekday(year: int, month: int, weekday: int, nth: int) -> date | None:
         return None
 
 
+def _until(rule: dict) -> datetime | None:
+    if not rule.get('UNTIL'):
+        return None
+    end = _when(rule['UNTIL'], {})
+    if isinstance(end, datetime):
+        return end
+    return _as_datetime(end) + timedelta(days=1) - timedelta(microseconds=1)  # a date includes that whole day
+
+
+def _by_day(rule: dict) -> list[tuple[int, int]]:
+    """BYDAY as (nth, weekday) pairs, duplicates dropped: thousands of items are still at most 77 pairs."""
+    pairs = sorted({(int(item[:-2]) if item[:-2] else 0, DAYS.index(item[-2:]))
+                    for item in rule.get('BYDAY', '').split(',') if item})
+    if any(not -5 <= nth <= 5 for nth, _ in pairs):
+        raise ValueError('BYDAY out of range')
+    return pairs
+
+
+def _month_days(rule: dict, by_day: list, first: date, year: int, month: int) -> list[date]:
+    """The days a monthly rule names in one month, in order: _starts stops at the first one past the window."""
+    if not by_day:
+        last = (date(year + month // 12, month % 12 + 1, 1) - timedelta(days=1)).day
+        wanted = (int(value) for value in str(rule.get('BYMONTHDAY', first.day)).split(',') if value)
+        numbers = sorted(last + item + 1 if item < 0 else item for item in wanted)  # -1: the last day
+        return [date(year, month, number) for number in numbers if 1 <= number <= last]
+    # BYDAY=2TU is one day; a bare BYDAY=FR is every Friday, which BYSETPOS (-1: the last) narrows.
+    found = {_nth_weekday(year, month, weekday, each) for nth, weekday in by_day for each in ([nth] if nth else range(1, 6))}
+    days = sorted(day for day in found if day)
+    positions = [int(value) for value in str(rule.get('BYSETPOS', '')).split(',') if value]
+    if not positions:
+        return days
+    indexes = {position - 1 if position > 0 else position for position in positions if position}
+    return sorted({days[index] for index in indexes if -len(days) <= index < len(days)})
+
+
+def _periods_to_skip(frequency: str, interval: int, first: date, target: date, by_day: list, days: list, counted: bool) -> tuple[int, int]:
+    """The periods before the window that need no walk, and the starts in them, which COUNT has used up."""
+    if frequency in ('DAILY', 'WEEKLY'):
+        skip = max(0, (target - first).days // (interval * (1 if frequency == 'DAILY' else 7)) - 1)
+        if frequency == 'DAILY' and by_day:  # BYDAY drops days, and every 7 steps land on each weekday the same way
+            skip -= skip % 7
+            return skip, skip // 7 * sum((first + timedelta(days=step * interval)).weekday() in days for step in range(7))
+        if frequency == 'DAILY' or not skip:
+            return skip, skip
+        return skip, skip * len(days) - sum(day < first.weekday() for day in days)
+    if counted:  # months and years differ: COUNT needs the walk
+        return 0, 0
+    if frequency == 'MONTHLY':
+        return max(0, ((target.year - first.year) * 12 + target.month - first.month) // interval - 1), 0
+    if frequency == 'YEARLY':
+        return max(0, (target.year - first.year) // interval - 1), 0
+    return 0, 0
+
+
 def _starts(event: dict, until: datetime, budget: list | None = None):
     """Every start of the event up to `until`, its repeat rule followed (daily, weekly, monthly, yearly).
 
     `budget` is a one-item list of repeat periods the whole feed may still walk; OverflowError when used up.
     """
-    start = event['start']
     rule = event.get('rrule')
     if not rule:
-        yield start
+        yield event['start']
         return
     utc = event.get('utc')  # a Z start repeats at the same UTC time, so its local time follows daylight saving
-    if utc:
-        start = utc
+    start = utc or event['start']
+    timed = isinstance(start, datetime)
+    first = start.date() if timed else start
     frequency, interval = rule.get('FREQ', ''), max(1, int(rule.get('INTERVAL', 1) or 1))
     count = int(rule['COUNT']) if rule.get('COUNT', '').isdigit() else None
-    end = _when(rule['UNTIL'], {}) if rule.get('UNTIL') else None
-    if end is not None and not isinstance(end, datetime):
-        end = _as_datetime(end) + timedelta(days=1) - timedelta(microseconds=1)  # a date UNTIL includes that whole day
-    # As (nth, weekday) pairs, duplicates dropped: a BYDAY of thousands of items is still at most 77 pairs.
-    by_day = sorted({(int(item[:-2]) if item[:-2] else 0, DAYS.index(item[-2:]))
-                     for item in rule.get('BYDAY', '').split(',') if item})
-    if any(not -5 <= nth <= 5 for nth, _ in by_day):
-        raise ValueError('BYDAY out of range')
-    clock = start - datetime.combine(start.date(), datetime.min.time()) if isinstance(start, datetime) else timedelta()
-    first = start.date() if isinstance(start, datetime) else start
+    end, by_day = _until(rule), _by_day(rule)
     days = sorted({weekday for _, weekday in by_day}) or [first.weekday()]
-    made = 0
+    skip, made = _periods_to_skip(frequency, interval, first, (until - LOOK_AHEAD * 2).date(), by_day, days, count is not None)
 
-    def at(day: date):
-        return datetime.combine(day, datetime.min.time()) + clock if isinstance(start, datetime) else day
-
-    skip = 0
-    if frequency in ('DAILY', 'WEEKLY'):  # jump over the years before the window instead of walking them
-        period = interval * (1 if frequency == 'DAILY' else 7)
-        skip = max(0, ((until - LOOK_AHEAD * 2).date() - first).days // period - 1)
-        if frequency == 'DAILY' and by_day:  # BYDAY drops days, and every 7 steps land on each weekday the same way
-            skip -= skip % 7
-            made = skip // 7 * sum((first + timedelta(days=step * interval)).weekday() in days for step in range(7))
-        elif skip:  # what COUNT has already used up in the skipped weeks or days
-            made = skip if frequency == 'DAILY' else skip * len(days) - sum(day < first.weekday() for day in days)
-    elif frequency in ('MONTHLY', 'YEARLY') and count is None:  # the same jump; COUNT needs the walk to count
-        target = (until - LOOK_AHEAD * 2).date()
+    def period(step: int) -> list[date]:
+        """The days of one repeat period; `step` counts intervals from the first."""
+        if frequency == 'DAILY':
+            day = first + timedelta(days=step * interval)
+            return [day] if not by_day or day.weekday() in days else []  # DAILY;BYDAY=MO,TU,... is "every weekday"
+        if frequency == 'WEEKLY':
+            monday = first - timedelta(days=first.weekday()) + timedelta(weeks=step * interval)
+            return [monday + timedelta(days=weekday) for weekday in days]
         if frequency == 'MONTHLY':
-            skip = max(0, ((target.year - first.year) * 12 + target.month - first.month) // interval - 1)
-        else:
-            skip = max(0, (target.year - first.year) // interval - 1)
+            return _month_days(rule, by_day, first, *_add_months(first, step * interval))
+        try:
+            return [first.replace(year=first.year + step * interval)]
+        except ValueError:  # 29 February
+            return []
 
     def candidates():
-        step = skip
-        for _ in range(5000):
+        for step in range(skip, skip + MAX_PERIODS):
             if budget is not None:
                 budget[0] -= 1 + len(by_day)  # a month of BYDAY items is that much more work
                 if budget[0] < 0:
                     raise OverflowError('The calendar repeats too much')
-            if frequency == 'DAILY':
-                day = first + timedelta(days=step * interval)
-                if not by_day or day.weekday() in days:  # DAILY;BYDAY=MO,TU,... is "every weekday"
-                    yield day
-            elif frequency == 'WEEKLY':
-                monday = first - timedelta(days=first.weekday()) + timedelta(weeks=step * interval)
-                for weekday in days:
-                    yield monday + timedelta(days=weekday)
-            elif frequency == 'MONTHLY':
-                year, month = _add_months(first, step * interval)
-                if by_day:
-                    # BYDAY=2TU is one day; a bare BYDAY=FR is every Friday, which BYSETPOS (-1: the last) narrows.
-                    # Sorted, because the early stop below assumes the dates come in order.
-                    month_days = set()
-                    for nth, weekday in by_day:
-                        if nth:
-                            month_days.add(_nth_weekday(year, month, weekday, nth))
-                        else:
-                            month_days.update(_nth_weekday(year, month, weekday, nth) for nth in range(1, 6))
-                    month_days = sorted(day for day in month_days if day)
-                    positions = [int(value) for value in str(rule.get('BYSETPOS', '')).split(',') if value]
-                    if positions:
-                        month_days = sorted({month_days[pos - 1 if pos > 0 else pos] for pos in positions
-                                             if pos and -len(month_days) <= (pos - 1 if pos > 0 else pos) < len(month_days)})
-                    yield from month_days
-                else:
-                    last = (date(year + month // 12, month % 12 + 1, 1) - timedelta(days=1)).day
-                    wanted = (int(value) for value in str(rule.get('BYMONTHDAY', first.day)).split(',') if value)
-                    for day_of_month in sorted(last + item + 1 if item < 0 else item for item in wanted):  # -1: last day
-                        if 1 <= day_of_month <= last:
-                            yield date(year, month, day_of_month)
-            elif frequency == 'YEARLY':
-                year = first.year + step * interval
-                try:
-                    yield first.replace(year=year)
-                except ValueError:  # 29 February
-                    pass
-            else:
+            if frequency not in FREQUENCIES:
                 yield first
                 return
-            step += 1
+            yield from period(step)
 
     for day in candidates():
         if day < first:
             continue
-        moment = _local(at(day)) if utc else at(day)
+        moment = datetime.combine(day, start.time()) if timed else day
+        if utc:
+            moment = _local(moment)
         if _as_datetime(moment) > until or (end and _as_datetime(moment) > end):
             return
         made += 1
