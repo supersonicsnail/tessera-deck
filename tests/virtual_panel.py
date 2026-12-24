@@ -428,7 +428,7 @@ class VirtualPanel:
         box = self.find(text)
         if box is None:
             raise LookupError(f'nothing on screen says {text!r}; visible text: {self.texts()}')
-        self.tap((box[0] + box[2]) / 2, (box[1] + box[3]) / 2, **kw)
+        self.tap(*center(box), **kw)
 
     def texts(self):
         return [item['text'] for item in self.ui_tree() if item.get('text')]
@@ -520,6 +520,14 @@ class VirtualPanel:
                 return
         raise TimeoutError(f'the screen kept redrawing for {timeout} s')
 
+    def settled(self, quiet_ms=400, timeout=5):
+        """wait_idle for a picture: False when the screen is still moving, which some screens always are."""
+        try:
+            self.wait_idle(quiet_ms, timeout)
+            return True
+        except TimeoutError:
+            return False
+
     # ------------------------------------------------------------------------------------------------ touch
     def to_raw(self, x, y):
         """A landscape UI point to the raw GT9271 point on the portrait panel (tests/native/test_ui.cpp's math)."""
@@ -570,6 +578,21 @@ class VirtualPanel:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
             image.save(path)
         return image
+
+
+# ------------------------------------------------------------------------------------------- what a host sends
+HEARTBEAT = '{"cmd":"get_info","heartbeat":true}'  # every second; without it the panel refuses key presses
+
+
+def layout_lines(body, step=0):
+    """The lines that send a page of keys, or with step -1 or +1 the page kept ahead on that side."""
+    payload = json.dumps(body, separators=(',', ':'))
+    return [f'AD_CFG_BEGIN {step:+d}' if step else 'AD_CFG_BEGIN',
+            *('AD_CFG_DATA ' + payload[i:i + 380] for i in range(0, len(payload), 380)), 'AD_CFG_END']
+
+
+def center(box):
+    return (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
 
 
 # ---------------------------------------------------------------------------------------------------- command line

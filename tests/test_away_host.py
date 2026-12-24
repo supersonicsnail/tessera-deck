@@ -1,14 +1,9 @@
 """What the host gives the panel for the time it is away (docs/WIFI.md, presence): the night hours, and moving from
 Wi-Fi to USB when the cable is plugged in."""
-from pathlib import Path
-import sys
-import unittest
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
-import host_support  # noqa: E402
-import tesserad as deck  # noqa: E402
+import host_support
+import tesserad as deck
 
 
 class NightHours(host_support.HostCase):
@@ -68,7 +63,3 @@ class UsbWhileOnWifi(host_support.HostCase):
         with patch.object(deck, '_espressif_ports') as listed:
             daemon.usb_tick()
         listed.assert_not_called()
-
-
-if __name__ == '__main__':
-    unittest.main()

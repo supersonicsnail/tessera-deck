@@ -7,10 +7,7 @@ no Secret Service) the keyring is replaced by a reversible stand-in.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import re
-import sys
-import tempfile
 import threading
 import time
 import unittest
@@ -19,13 +16,12 @@ import urllib.request
 from contextlib import ExitStack
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'host'))
-from fake_t3_server import FakeT3Server  # noqa: E402
-from platform_marks import IS_WINDOWS  # noqa: E402
-import secrets_store  # noqa: E402
-import t3_service  # noqa: E402
-from tessera_app import Editor, make_server  # noqa: E402
+from repo import temp_folder
+from fake_t3_server import FakeT3Server
+from platform_marks import IS_WINDOWS
+import secrets_store
+import t3_service
+from tessera_app import Editor, make_server
 
 # Nothing here may go through a proxy that HTTP_PROXY names
 DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -46,9 +42,7 @@ class T3DesktopTest(unittest.TestCase):
     def setUp(self):
         stack = ExitStack()
         self.addCleanup(stack.close)
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.folder = Path(folder.name)
+        self.folder = temp_folder(self)
         if not IS_WINDOWS:  # a stand-in keyring: CI's Linux has no Secret Service
             vault = {}
 
@@ -269,7 +263,3 @@ class T3DesktopTest(unittest.TestCase):
             self.command('t3-sign-out')
             until(lambda: not self.status()['t3']['lanes'])
         self.assertGreaterEqual(len(calls), 2, 'read again on the next tick')
-
-
-if __name__ == '__main__':
-    unittest.main()

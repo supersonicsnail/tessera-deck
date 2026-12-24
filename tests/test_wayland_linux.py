@@ -11,29 +11,16 @@ import subprocess
 import sys
 from pathlib import Path
 import os
-import tempfile
 import threading
 import time
 import types
 import unittest
 import unittest.mock
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from fakes import FakeRun
+from repo import temp_folder
 from platform_linux import BackendUnavailable, gnome_windows, keysyms, portal, tools, wayland, xkb
 import input_common
-
-
-class FakeRun:
-    def __init__(self, answers=None):
-        self.calls, self.answers = [], answers or {}
-
-    def __call__(self, args, **kwargs):
-        self.calls.append(args)
-        for key, value in self.answers.items():
-            if key in args:
-                return value
-        return ''
 
 
 def keymap(layout):
@@ -99,25 +86,25 @@ class SessionLayoutTests(unittest.TestCase):
         self.assertEqual(self.names({'XKB_DEFAULT_LAYOUT': 'no', 'XKB_DEFAULT_VARIANT': 'nodeadkeys'})['variant'], 'nodeadkeys')
 
     def test_plasma_uses_its_keyboard_settings_and_without_them_the_layout_of_the_system(self):
-        with tempfile.TemporaryDirectory() as folder:
-            environ = {'XDG_CURRENT_DESKTOP': 'KDE', 'XDG_CONFIG_HOME': folder}
-            localectl = lambda *a, **k: done('   System Locale: LANG=nb_NO.UTF-8\n    VC Keymap: no\n   X11 Layout: no\n'
-                                             '    X11 Model: pc105\n  X11 Variant: winkeys\n')
-            self.assertEqual(self.names(environ, ['localectl'], localectl), {'layout': 'no', 'model': 'pc105', 'variant': 'winkeys'})
-            Path(folder, 'kxkbrc').write_text('[Layout]\nLayoutList=us,no\nUse=true\nVariantList=,\n', encoding='utf-8')
-            self.assertEqual(self.names(environ)['layout'], 'us,no')
-            Path(folder, 'kxkbrc').write_text('[Layout]\nLayoutList=us,no\nUse=false\n', encoding='utf-8')
-            self.assertEqual(self.names(environ, ['localectl'], localectl)['layout'], 'no')
+        folder = temp_folder(self)
+        environ = {'XDG_CURRENT_DESKTOP': 'KDE', 'XDG_CONFIG_HOME': str(folder)}
+        localectl = lambda *a, **k: done('   System Locale: LANG=nb_NO.UTF-8\n    VC Keymap: no\n   X11 Layout: no\n'
+                                         '    X11 Model: pc105\n  X11 Variant: winkeys\n')
+        self.assertEqual(self.names(environ, ['localectl'], localectl), {'layout': 'no', 'model': 'pc105', 'variant': 'winkeys'})
+        (folder / 'kxkbrc').write_text('[Layout]\nLayoutList=us,no\nUse=true\nVariantList=,\n', encoding='utf-8')
+        self.assertEqual(self.names(environ)['layout'], 'us,no')
+        (folder / 'kxkbrc').write_text('[Layout]\nLayoutList=us,no\nUse=false\n', encoding='utf-8')
+        self.assertEqual(self.names(environ, ['localectl'], localectl)['layout'], 'no')
 
     def test_a_layout_nobody_names_is_not_guessed(self):
         self.assertIsNone(self.names({'XDG_CURRENT_DESKTOP': 'sway'}, ['localectl']))  # the system's may not be sway's
-        with tempfile.TemporaryDirectory() as folder:
-            environ = {'XDG_CURRENT_DESKTOP': 'KDE', 'XDG_CONFIG_HOME': folder}
-            self.assertIsNone(self.names(environ))
-            self.assertIsNone(self.names(environ, ['localectl'], lambda *a, **k: done('   X11 Layout: (unset)\n')))
-            with unittest.mock.patch.object(xkb.shutil, 'which', lambda tool: None), \
-                    self.assertRaisesRegex(BackendUnavailable, 'XKB_DEFAULT_LAYOUT'):
-                xkb.session_keymap(environ=environ, group=0)
+        folder = temp_folder(self)
+        environ = {'XDG_CURRENT_DESKTOP': 'KDE', 'XDG_CONFIG_HOME': str(folder)}
+        self.assertIsNone(self.names(environ))
+        self.assertIsNone(self.names(environ, ['localectl'], lambda *a, **k: done('   X11 Layout: (unset)\n')))
+        with unittest.mock.patch.object(xkb.shutil, 'which', lambda tool: None), \
+                self.assertRaisesRegex(BackendUnavailable, 'XKB_DEFAULT_LAYOUT'):
+            xkb.session_keymap(environ=environ, group=0)
 
     def test_with_several_layouts_and_no_way_to_tell_which_is_in_use_typing_is_refused(self):
         keymap('us')  # skips without libxkbcommon
@@ -239,18 +226,18 @@ class InputTests(unittest.TestCase):
         self.assertEqual(fake.calls[0][4:], ['30:1', '30:0', '42:1', '30:1', '30:0', '42:0'])
 
     def test_caps_lock_is_read_from_the_keyboard_leds(self):
-        with tempfile.TemporaryDirectory() as folder:
-            pattern = os.path.join(folder, '*-capslock')
-            self.assertIsNone(wayland.caps_lock_on(pattern))  # no keyboard with the LED: nothing tells
-            os.mkdir(os.path.join(folder, 'input1-capslock'))  # one that cannot be read does not tell either
-            self.assertIsNone(wayland.caps_lock_on(pattern))
-            Path(folder, 'input2-capslock').write_text('0\n')
-            self.assertIs(wayland.caps_lock_on(pattern), False)
-            Path(folder, 'input3-capslock').write_text('0\n')
-            Path(folder, 'input9-capslock').write_text('1\n')
-            self.assertTrue(wayland.caps_lock_on(pattern))
-            Path(folder, 'input9-capslock').write_text('0\n')
-            self.assertFalse(wayland.caps_lock_on(pattern))
+        folder = temp_folder(self)
+        pattern = os.path.join(folder, '*-capslock')
+        self.assertIsNone(wayland.caps_lock_on(pattern))  # no keyboard with the LED: nothing tells
+        os.mkdir(os.path.join(folder, 'input1-capslock'))  # one that cannot be read does not tell either
+        self.assertIsNone(wayland.caps_lock_on(pattern))
+        (folder / 'input2-capslock').write_text('0\n')
+        self.assertIs(wayland.caps_lock_on(pattern), False)
+        (folder / 'input3-capslock').write_text('0\n')
+        (folder / 'input9-capslock').write_text('1\n')
+        self.assertTrue(wayland.caps_lock_on(pattern))
+        (folder / 'input9-capslock').write_text('0\n')
+        self.assertFalse(wayland.caps_lock_on(pattern))
 
     def test_an_unknown_key_is_refused_before_anything_is_pressed(self):
         backend, fake = self.backend()
@@ -495,16 +482,16 @@ class PortalInputTests(unittest.TestCase):
 
     def test_ydotool_is_used_where_it_is_installed_and_its_daemon_is_up_and_the_portal_where_it_is_not(self):
         # the client looks for the daemon at $YDOTOOL_SOCKET, else $XDG_RUNTIME_DIR/.ydotool_socket (ydotool 1.0, Client/ydotool.c)
-        with tempfile.TemporaryDirectory() as runtime:
-            socket = Path(runtime, '.ydotool_socket')
-            with unittest.mock.patch.object(wayland.shutil, 'which', return_value='/usr/bin/ydotool'):
-                self.assertIsInstance(wayland.session_backend({'XDG_RUNTIME_DIR': runtime}).remote, portal.RemoteDesktop)
-                socket.touch()  # the daemon is up
-                self.assertIsNone(wayland.session_backend({'XDG_RUNTIME_DIR': runtime}).remote)
-                self.assertIsNone(wayland.session_backend({'YDOTOOL_SOCKET': str(socket)}).remote)
-                self.assertIsInstance(wayland.session_backend({'YDOTOOL_SOCKET': runtime + '/other'}).remote, portal.RemoteDesktop)
-            with unittest.mock.patch.object(wayland.shutil, 'which', return_value=None):
-                self.assertIsInstance(wayland.session_backend({'XDG_RUNTIME_DIR': runtime}).remote, portal.RemoteDesktop)
+        runtime = temp_folder(self)
+        socket = runtime / '.ydotool_socket'
+        with unittest.mock.patch.object(wayland.shutil, 'which', return_value='/usr/bin/ydotool'):
+            self.assertIsInstance(wayland.session_backend({'XDG_RUNTIME_DIR': str(runtime)}).remote, portal.RemoteDesktop)
+            socket.touch()  # the daemon is up
+            self.assertIsNone(wayland.session_backend({'XDG_RUNTIME_DIR': str(runtime)}).remote)
+            self.assertIsNone(wayland.session_backend({'YDOTOOL_SOCKET': str(socket)}).remote)
+            self.assertIsInstance(wayland.session_backend({'YDOTOOL_SOCKET': str(runtime / 'other')}).remote, portal.RemoteDesktop)
+        with unittest.mock.patch.object(wayland.shutil, 'which', return_value=None):
+            self.assertIsInstance(wayland.session_backend({'XDG_RUNTIME_DIR': str(runtime)}).remote, portal.RemoteDesktop)
 
     def test_a_tool_that_explains_itself_on_stdout_is_shown_to_the_user(self):
         # ydotool 1.0 prints "Please check if ydotoold is running." on stdout and exits 2
@@ -566,9 +553,7 @@ def remote(connection, folder):
 
 class PortalTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.folder = folder.name
+        self.folder = temp_folder(self)
 
     def test_the_session_is_opened_at_the_first_key_and_the_token_is_kept(self):
         connection = FakeConnection()
@@ -1030,7 +1015,3 @@ class TrayBackendTests(unittest.TestCase):
             with self.subTest(**missing):
                 env = {'XDG_SESSION_TYPE': 'wayland'}
                 self.assertEqual((self.choose(env, **missing)[0], env['PYSTRAY_BACKEND']), ('xorg', 'xorg'))
-
-
-if __name__ == '__main__':
-    unittest.main()

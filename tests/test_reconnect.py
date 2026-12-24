@@ -1,11 +1,8 @@
 """USB reconnects wait a little longer after each failure and log an outage once, not every attempt."""
-from pathlib import Path
-import sys
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'host'))
+import host_support
 from tesserad import ReconnectBackoff
-import host_support  # noqa: E402
 
 
 class BackoffTests(unittest.TestCase):
@@ -35,7 +32,7 @@ class ClosedPortTests(unittest.TestCase):
 
     def daemon(self):
         from unittest.mock import Mock
-        daemon = host_support.test_daemon(port='TEST', no_focus=True)
+        daemon = host_support.test_daemon()
         daemon.log, daemon.publish_runtime = Mock(), Mock()
         return daemon
 
@@ -149,7 +146,3 @@ class LayoutAcknowledgeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             panel.push_buttons([{'id': 1, 'label': 'A'}])
         self.assertEqual(panel.attempts, 1)
-
-
-if __name__ == '__main__':
-    unittest.main()

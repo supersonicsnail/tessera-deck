@@ -1,15 +1,13 @@
 """What the host asks KDE Connect, the same on Windows and Linux (host/kdeconnect.py): which devices count, how a device's
 player is read, how the volume and the media actions are sent, and that a daemon that is missing or silent is left alone. Also
 the shared D-Bus call (host/dbus_client.py): an error reply or a timeout is an error. The D-Bus is a fake."""
-from pathlib import Path
-import sys
 import threading
 import time
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'host'))
-import kdeconnect  # noqa: E402
-from dbus_client import Bus, DBusError, NotRunning  # noqa: E402
+import repo  # noqa: F401
+import kdeconnect
+from dbus_client import Bus, DBusError, NotRunning
 
 PHONE, LAPTOP, TABLET = 'ce7eff39_phone', 'a1b2c3_laptop', 'ffeedd_tablet'
 DEVICE = {PHONE: {'name': ('s', 'OnePlus 12'), 'type': ('s', 'phone')}, LAPTOP: {'name': ('s', 'Work laptop'), 'type': ('s', 'laptop')},
@@ -357,7 +355,7 @@ class BusTests(unittest.TestCase):
                     bus.call('org.kde.kdeconnect', '/x', 'org.kde.kdeconnect.device', 'loadedPlugins')
                     if turn == 5:
                         bus.close()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 errors.append(exc)
         threads = [threading.Thread(target=ask) for _ in range(6)]
         for thread in threads:
@@ -383,7 +381,3 @@ class BusTests(unittest.TestCase):
                 bus.call('org.kde.kdeconnect', '/x', 'org.kde.kdeconnect.device', 'loadedPlugins')
             self.assertTrue(connection.closed)
             self.assertIsNone(bus._connection)
-
-
-if __name__ == '__main__':
-    unittest.main()

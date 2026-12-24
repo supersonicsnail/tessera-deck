@@ -1,21 +1,15 @@
 """Host side of the small editor features: profile page, weekday triggers, kept backups, more readings, state packs."""
 import json
-from pathlib import Path
-import sys
-import tempfile
-import time
-import types
 import unittest
 from unittest.mock import Mock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import ROOT, default_config, temp_folder
 import action_preview
 import cockpit
 import config_store
 import tessera_app
 import tesserad as deck
-from host_support import HostCase, test_daemon
+from host_support import HostCase, logged_daemon, profiles_file, trigger_clock, idle_editor
 
 
 def two_profiles():
@@ -48,18 +42,15 @@ class ProfilePageTests(HostCase):
         self.assertIn('Two', str(raised.exception))
 
     def test_running_the_step_goes_straight_to_the_page(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'profiles.json'
-            path.write_text(json.dumps(two_profiles()), encoding='utf-8')
-            daemon = test_daemon(path)
-            daemon.panel, daemon.log = Mock(), Mock()
-            daemon.profile, daemon.page = 'One', 'first'
-            daemon.run_action({'type': 'profile', 'profile': 'Two', 'page': 'extra'})
-            self.assertEqual((daemon.profile, daemon.page), ('Two', 'extra'))
-            daemon.run_action({'type': 'profile', 'profile': 'One'})
-            self.assertEqual((daemon.profile, daemon.page), ('One', 'first'))
-            daemon.run_action({'type': 'profile', 'profile': 'One', 'page': 'second'})  # already in that profile
-            self.assertEqual((daemon.profile, daemon.page), ('One', 'second'))
+        daemon = logged_daemon(profiles_file(self, two_profiles()))
+        daemon.panel = Mock()
+        daemon.profile, daemon.page = 'One', 'first'
+        daemon.run_action({'type': 'profile', 'profile': 'Two', 'page': 'extra'})
+        self.assertEqual((daemon.profile, daemon.page), ('Two', 'extra'))
+        daemon.run_action({'type': 'profile', 'profile': 'One'})
+        self.assertEqual((daemon.profile, daemon.page), ('One', 'first'))
+        daemon.run_action({'type': 'profile', 'profile': 'One', 'page': 'second'})  # already in that profile
+        self.assertEqual((daemon.profile, daemon.page), ('One', 'second'))
 
     def test_the_dry_run_names_the_page(self):
         report = action_preview.preview([{'type': 'profile', 'profile': 'Two', 'page': 'extra'}], {})
@@ -70,27 +61,20 @@ class ProfilePageTests(HostCase):
 class DailyDaysTests(HostCase):
     def run_days(self, days, schedule):
         """schedule: (day, time) pairs, each a new tick; returns the days on which the trigger fired."""
+        config = default_config()
+        when = {'type': 'daily', 'at': '09:00'}
+        if days is not None:
+            when['days'] = days
+        config['triggers'] = [{'when': when, 'actions': [{'type': 'back'}]}]
+        now = trigger_clock(self, day='2026-11-16', clock='08:00')  # a Monday
+        daemon = logged_daemon(profiles_file(self, config))
         fired = []
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'profiles.json'
-            config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
-            when = {'type': 'daily', 'at': '09:00'}
-            if days is not None:
-                when['days'] = days
-            config['triggers'] = [{'when': when, 'actions': [{'type': 'back'}]}]
-            path.write_text(json.dumps(config), encoding='utf-8')
-            clock, day = ['08:00'], ['2026-11-16']  # a Monday
-            fake_time = types.SimpleNamespace(time=time.time, strftime=lambda pattern: day[0] if pattern == '%Y-%m-%d' else clock[0])
-            with patch('daemon_ticks.time', fake_time):
-                daemon = test_daemon(path)
-                daemon.log = Mock()
-                for number, (when_day, when_time) in enumerate(schedule, 1):
-                    day[0], clock[0] = when_day, when_time
-                    daemon.trigger_tick(number)
-                    while not daemon.jobs.empty():
-                        daemon.jobs.get_nowait()
-                        fired.append(when_day)
-                self.runs = dict(daemon.daily_runs())
+        for number, (now.day, now.clock) in enumerate(schedule, 1):
+            daemon.trigger_tick(number)
+            while not daemon.jobs.empty():
+                daemon.jobs.get_nowait()
+                fired.append(now.day)
+        self.runs = dict(daemon.daily_runs())
         return fired
 
     def test_only_the_listed_days_run_and_an_unlisted_day_is_not_recorded(self):
@@ -105,21 +89,15 @@ class DailyDaysTests(HostCase):
         self.assertEqual(self.run_days(None, schedule), ['2026-11-16', '2026-11-17'])
 
     def test_a_listed_day_after_an_unlisted_one_runs_when_the_host_was_off_at_the_time(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'profiles.json'
-            config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
-            config['triggers'] = [{'when': {'type': 'daily', 'at': '09:00', 'days': ['mon', 'tue']}, 'actions': [{'type': 'back'}]}]
-            path.write_text(json.dumps(config), encoding='utf-8')
-            day = ['2026-11-16']
-            fake_time = types.SimpleNamespace(time=time.time, strftime=lambda pattern: day[0] if pattern == '%Y-%m-%d' else '10:00')
-            with patch('daemon_ticks.time', fake_time):
-                first = test_daemon(path)
-                first.log = Mock()
-                first.trigger_tick(1)  # Monday: the host started after 09:00 and never ran it, so it waits
-                self.assertTrue(first.jobs.empty())
-                day[0] = '2026-11-17'
-                first.trigger_tick(2)
-                self.assertEqual(first.jobs.get_nowait()[0], 'actions')
+        config = default_config()
+        config['triggers'] = [{'when': {'type': 'daily', 'at': '09:00', 'days': ['mon', 'tue']}, 'actions': [{'type': 'back'}]}]
+        now = trigger_clock(self, day='2026-11-16', clock='10:00')
+        first = logged_daemon(profiles_file(self, config))
+        first.trigger_tick(1)  # Monday: the host started after 09:00 and never ran it, so it waits
+        self.assertTrue(first.jobs.empty())
+        now.day = '2026-11-17'
+        first.trigger_tick(2)
+        self.assertEqual(first.jobs.get_nowait()[0], 'actions')
 
     def test_days_must_be_a_list_of_weekday_names_without_repeats(self):
         base = two_profiles()
@@ -135,9 +113,7 @@ class DailyDaysTests(HostCase):
 
 class KeepBackupTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.path = Path(self.temp.name) / 'profiles.json'
+        self.path = temp_folder(self) / 'profiles.json'
         self.now = [1_800_000_000.0]
 
     def make(self, label, **options):
@@ -183,7 +159,7 @@ class KeepBackupTests(unittest.TestCase):
 
     def test_the_editor_command_answers_with_the_new_name(self):
         first = self.make('a')
-        editor = tessera_app.Editor(self.path, dashboard=lambda: {'running': False, 'device': {}})
+        editor = idle_editor(self.path)
         answer = editor.command('keep-backup', {'name': first.name, 'keep': True})
         self.assertEqual(answer, {'name': first.name[:-5] + '-keep.json'})
         self.assertTrue(editor.command('backups', {})['backups'][0]['kept'])
@@ -286,7 +262,3 @@ class StatePackTests(unittest.TestCase):
         with patch('tessera_app.json.loads', return_value=real), self.assertRaises(ValueError):
             tessera_app.action_pack_catalog()
         tessera_app.action_pack_catalog.cache_clear()
-
-
-if __name__ == '__main__':
-    unittest.main()

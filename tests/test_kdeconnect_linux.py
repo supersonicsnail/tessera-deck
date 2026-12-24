@@ -2,14 +2,12 @@
 paired device are not the PC's media session. What is asked of KDE Connect is tested in test_kdeconnect.py."""
 from platform_marks import linux_only_module
 linux_only_module(__name__)
-from pathlib import Path
-import sys
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'host'))
-from dbus_client import Bus  # noqa: E402
-from platform_linux import media, remote  # noqa: E402
-from platform_linux.dbus import SessionBus  # noqa: E402
+import repo  # noqa: F401
+from dbus_client import Bus
+from platform_linux import media, remote
+from platform_linux.dbus import SessionBus
 
 
 class PcMediaTests(unittest.TestCase):
@@ -29,7 +27,3 @@ class BusTests(unittest.TestCase):
         with patch('jeepney.io.blocking.open_dbus_connection', side_effect=KeyError('DBUS_SESSION_BUS_ADDRESS')):
             with self.assertRaisesRegex(OSError, 'no D-Bus session bus'):
                 SessionBus().connect()
-
-
-if __name__ == '__main__':
-    unittest.main()

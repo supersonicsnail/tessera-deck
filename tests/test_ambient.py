@@ -1,38 +1,13 @@
 """Ambient clock and weather line, per-key colors; no network and no hardware."""
-import json
-from pathlib import Path
-import sys
 import time
 import unittest
 from unittest.mock import Mock
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from fakes import Reply, replying
+from repo import default_config
 import ambient
 import tesserad as deck
-import host_support  # noqa: E402
-
-
-class FakeReply:
-    def __init__(self, payload):
-        self.payload = json.dumps(payload).encode()
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_):
-        return False
-
-    def read(self, limit):
-        return self.payload[:limit]
-
-
-def opener_for(payload, calls=None):
-    def opener(request, timeout):
-        if calls is not None:
-            calls.append(request.full_url)
-        return FakeReply(payload)
-    return opener
+import host_support
 
 
 class SettingsTests(unittest.TestCase):
@@ -48,7 +23,7 @@ class SettingsTests(unittest.TestCase):
                 ambient.check_ambient(bad)
 
     def test_the_config_validator_checks_ambient_and_key_colors(self):
-        config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+        config = default_config()
         config['ambient'] = {'enabled': True, 'after': 90}
         deck.validate_config(config)
         config['ambient'] = {'enabled': True, 'after': 1}
@@ -90,16 +65,16 @@ class WeatherTests(unittest.TestCase):
     def test_search_returns_places_and_rejects_short_queries(self):
         reply = {'results': [{'name': 'Oslo', 'admin1': 'Oslo', 'country': 'Norway', 'latitude': 59.9,
                               'longitude': 10.7}, {'name': 'Broken'}]}
-        places = ambient.search_places('Oslo', opener_for(reply))
+        places = ambient.search_places('Oslo', replying(reply))
         self.assertEqual(places, [{'name': 'Oslo', 'region': 'Oslo', 'country': 'Norway', 'latitude': 59.9,
                                    'longitude': 10.7}])
-        self.assertEqual(ambient.search_places('Nowhere', opener_for({})), [])
+        self.assertEqual(ambient.search_places('Nowhere', replying({})), [])
         with self.assertRaises(ValueError):
             ambient.search_places('O')
 
     def test_the_weather_line_refreshes_in_the_background_and_is_cached(self):
         calls = []
-        weather = ambient.Weather(opener_for({'current': {'temperature_2m': 3.2, 'weather_code': 71}}, calls))
+        weather = ambient.Weather(replying({'current': {'temperature_2m': 3.2, 'weather_code': 71}}, calls))
         settings = {'enabled': True, 'weather': {'name': 'Tromso', 'latitude': 69.6, 'longitude': 18.9}}
         self.assertEqual(weather.line(settings), '')
         for _ in range(100):
@@ -112,7 +87,7 @@ class WeatherTests(unittest.TestCase):
 
     def test_disabled_or_unset_weather_never_touches_the_network(self):
         calls = []
-        weather = ambient.Weather(opener_for({}, calls))
+        weather = ambient.Weather(replying({}, calls))
         self.assertEqual(weather.line({'enabled': False, 'weather': {'latitude': 1, 'longitude': 1}}), '')
         self.assertEqual(weather.line({'enabled': True}), '')
         self.assertEqual(weather.line(None), '')
@@ -129,7 +104,7 @@ class WeatherTests(unittest.TestCase):
             calls.append(request)
             if not answers:
                 raise OSError('offline')
-            return FakeReply(answers.pop())
+            return Reply(answers.pop())
 
         def settled():
             for _ in range(250):
@@ -159,8 +134,7 @@ class WeatherTests(unittest.TestCase):
 
 class DaemonAmbientTests(unittest.TestCase):
     def daemon(self, protocol=3, **ambient_settings):
-        daemon = host_support.test_daemon(port='TEST', no_focus=True)
-        daemon.panel, daemon.log, daemon.publish_runtime = Mock(), Mock(), Mock()
+        daemon = host_support.mock_daemon()
         daemon.device_info = {'protocol': protocol}
         daemon.config['ambient'] = dict({'enabled': True, 'after': 60}, **ambient_settings)
         daemon.weather = Mock(line=Mock(return_value='12 C, Clear sky - Oslo'))
@@ -261,14 +235,10 @@ class ThemeTests(unittest.TestCase):
         self.assertEqual((own['bg'], own['text_color']), ('#FF0000', '#EEEEEE'))
 
     def test_a_bad_theme_is_rejected(self):
-        config = json.loads((ROOT / 'host/profiles.default.json').read_text(encoding='utf-8'))
+        config = default_config()
         for bad in ([], {'bg': 'blue'}, {'color': '#FFFFFF'}, {'border': 5}):
             config['theme'] = bad
             with self.assertRaises(ValueError, msg=repr(bad)):
                 deck.validate_config(config)
         config['theme'] = {}
         deck.validate_config(config)
-
-
-if __name__ == '__main__':
-    unittest.main()

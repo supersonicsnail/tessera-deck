@@ -1,16 +1,11 @@
 """Linux sensors from a fake /sys tree: hwmon temperatures, the amdgpu files and the fallbacks."""
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from platform_marks import linux_only_module
 linux_only_module(__name__)
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+import repo  # noqa: F401
 from platform_linux import sensors
 
 
@@ -95,7 +90,3 @@ class StatusSourcesTests(unittest.TestCase):
         self.assertTrue(stats.native_sensors)
         self.assertIsInstance(stats.counters, sensors.LinuxSensors)
         self.assertEqual(stats.gpu.readers, [], 'the counters ask nvidia-smi already')
-
-
-if __name__ == '__main__':
-    unittest.main()

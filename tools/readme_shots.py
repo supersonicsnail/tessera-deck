@@ -12,14 +12,8 @@ from pathlib import Path
 import sys
 import time
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'tools'))
-sys.path.insert(0, str(ROOT / 'tests'))
-sys.path.insert(0, str(ROOT / 'host'))
-import cockpit  # noqa: E402
-import t3_link  # noqa: E402
-import virtual_panel as vp  # noqa: E402
-from vp_shots import T3_MESSAGE, T3_PROJECTS, T3_QUESTION, T3_THREADS, T3_ACTIVITY, layout, send  # noqa: E402
+from vp_shots import (ROOT, T3_ACTIVITY, T3_MESSAGE, T3_PROJECTS, T3_QUESTION, T3_THREADS, cockpit, layout, send, t3_link,
+                      vp)
 
 CODEPOINTS = json.loads((ROOT / 'vendor' / 'lucide' / 'codepoints.json').read_text('utf-8'))
 
@@ -75,7 +69,6 @@ def main(argv=None):
     if out == ROOT or out in ROOT.parents or out == Path.home():
         raise SystemExit(f'refusing to write into {out}')
     out.mkdir(parents=True, exist_ok=True)
-    heartbeat = '{"cmd":"get_info","heartbeat":true}'
     buttons, slot = [], 1  # a key's id is its first slot; a wide key covers the slots after it
     for b in SHOWCASE:
         buttons.append(dict(b, id=slot))
@@ -85,14 +78,11 @@ def main(argv=None):
         link = panel.serial(timeout=0.05)
 
         def shot(name):
-            try:
-                panel.wait_idle(quiet_ms=400, timeout=5)
-            except TimeoutError:
-                pass
+            panel.settled()
             panel.screenshot(out / f'panel-{name}.png')
             print('panel-' + name)
 
-        send(link, heartbeat)
+        send(link, vp.HEARTBEAT)
         send(link, 'AD_TIME 2026-12-13T14:32:00 0')
         rail = cockpit.rail_items({'screens': ['keys', 't3', 'todo', 'mixer', 'status']}, {})
         print('rail', send(link, 'AD_RAIL ' + cockpit.rail_payload(rail), wait='AD_RAIL'))
@@ -100,11 +90,11 @@ def main(argv=None):
         send(link, 'AD_CONTEXT ' + json.dumps({'profile': 'Work', 'page': 'Main'}), wait='AD_CONTEXT')
         send(link, 'AD_T3 ' + t3_link.lanes_payload(T3_THREADS, T3_PROJECTS, T3_ACTIVITY), wait='AD_T3')
         print('todo', send(link, 'AD_TODO ' + json.dumps(TODO, separators=(',', ':')), wait='AD_TODO'))
-        send(link, heartbeat)
+        send(link, vp.HEARTBEAT)
         shot('main')
 
         send(link, 'AD_VIEW t3', wait='AD_VIEW')
-        send(link, heartbeat)
+        send(link, vp.HEARTBEAT)
         shot('t3-list')
         panel.tap(450, 128)  # open the waiting thread, as a finger would
         panel.sleep(60)
@@ -112,11 +102,11 @@ def main(argv=None):
         for line in t3_link.text_payloads(T3_THREADS[0]['threadId'], T3_MESSAGE):
             send(link, 'AD_T3_TEXT ' + line, wait='AD_T3_TEXT')
         panel.sleep(100)
-        send(link, heartbeat)
+        send(link, vp.HEARTBEAT)
         shot('t3')
 
         send(link, 'AD_VIEW todo', wait='AD_VIEW')
-        send(link, heartbeat)
+        send(link, vp.HEARTBEAT)
         shot('todo')
 
         faders = [{'id': 'speaker', 'name': 'Speakers', 'level': 64, 'color': '#58E09B'},
@@ -126,7 +116,7 @@ def main(argv=None):
                   {'id': 'mic', 'name': 'Microphone', 'level': 70, 'mic': True, 'color': '#FF7070'}]
         send(link, 'AD_MIXER ' + cockpit.mixer_payload(faders))
         send(link, 'AD_VIEW mixer', wait='AD_VIEW')
-        send(link, heartbeat)
+        send(link, vp.HEARTBEAT)
         shot('mixer')
 
         raw = {'cpu_load': 37, 'cpu_temp': 61, 'ram': 58, 'disk': 71, 'gpu_load': 24, 'gpu_temp': 52, 'vram': 31,
@@ -135,7 +125,7 @@ def main(argv=None):
                      net_down='3.4 MB', net_up='120 KB', uptime='1d 1h', cpu_clock='4800', cpu_power='88')
         send(link, 'AD_STATS ' + cockpit.stats_payload(shown, raw, limit=12))
         send(link, 'AD_VIEW status', wait='AD_VIEW')
-        send(link, heartbeat)
+        send(link, vp.HEARTBEAT)
         shot('status')
 
         send(link, 'AD_VIEW keys', wait='AD_VIEW')

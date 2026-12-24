@@ -6,13 +6,10 @@ import os
 import shutil
 import stat
 import subprocess
-import sys
-import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+from repo import ROOT, temp_folder
 
 FAKE_PYTHON = '#!/bin/sh\nexit 0\n'  # `setup_tool.py ensure` and the like: nothing to do
 # The launcher starts the tray and the editor with `setsid nohup <python> <script> &` and does not wait for them. A fake setsid
@@ -23,9 +20,7 @@ FAKE_SETSID = '#!/bin/sh\necho "$*" >> "$(dirname "$0")/../calls.txt"\n'
 @unittest.skipUnless(shutil.which('bash'), 'needs bash')
 class LauncherTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.folder = Path(folder.name)
+        self.folder = temp_folder(self)
         script = self.folder / 'Tessera.sh'
         script.write_text("trap 'wait' EXIT\n" + (ROOT / 'Tessera.sh').read_text())
         python = self.folder / 'host/.venv/bin/python'
@@ -125,9 +120,7 @@ class MenuEntryTests(unittest.TestCase):
     """The two application menu entries are made from the files in linux/, which the Arch package installs as well."""
 
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.folder = Path(folder.name)
+        self.folder = temp_folder(self)
         shutil.copytree(ROOT / 'host/linux', self.folder / 'host/linux')
         self.apps = self.folder / 'applications'
 
@@ -175,7 +168,3 @@ class MenuEntryTests(unittest.TestCase):
                 self.assertEqual((keys['Exec'], keys['Icon'], keys['Type'], keys['Terminal']), (f'Tessera.sh {option}', 'tessera', 'Application', 'false'))
                 if shutil.which('desktop-file-validate'):
                     self.assertEqual(subprocess.run(['desktop-file-validate', str(ROOT / 'host/linux' / name)], capture_output=True).returncode, 0)
-
-
-if __name__ == '__main__':
-    unittest.main()

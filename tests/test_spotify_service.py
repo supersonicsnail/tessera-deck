@@ -1,16 +1,13 @@
 """The Spotify screen inside the PC host (host/spotify_service.py, host/spotify_api.py), against a stand-in Spotify that
 keeps the Personal tier's limits: PKCE without a secret, 50 rows a request, 10 search results, 403 for foreign lists."""
 import json
-import sys
-import tempfile
 import unittest
 import urllib.parse
-from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'host'))
-import spotify_api  # noqa: E402
-import spotify_service  # noqa: E402
+from repo import temp_folder
+import spotify_api
+import spotify_service
 
 CLIENT = '0123456789abcdef0123456789abcdef'
 
@@ -78,13 +75,9 @@ class FakeSpotify:
 
 class SpotifyServiceTest(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.folder = Path(folder.name)
+        self.folder = temp_folder(self)
         for name, fake in (('protect', lambda text: f'S:{text}'), ('unprotect', lambda value: value[2:])):
-            patcher = patch.object(spotify_service.secrets_store, name, side_effect=fake)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+            self.enterContext(patch.object(spotify_service.secrets_store, name, side_effect=fake))
         self.spotify, self.now, self.lines = FakeSpotify(), 1000.0, []
         self.service = spotify_service.SpotifyService(self.folder, log=lambda text: None, fetch=self.spotify, clock=lambda: self.now)
 
@@ -271,7 +264,3 @@ class SpotifyServiceTest(unittest.TestCase):
         self.open()
         self.assertEqual(len(self.last('LIST')['rows']), 6)
         self.assertTrue(self.last('LIST')['rows'][0]['t'].endswith('…'))
-
-
-if __name__ == '__main__':
-    unittest.main()

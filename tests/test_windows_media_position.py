@@ -1,15 +1,12 @@
 """The progress of the playing track keeps moving: Windows gives the position as it was at its last update time."""
 import asyncio
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
-import sys
 import unittest
 from unittest.mock import Mock
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'host'))
+import repo  # noqa: F401
 
-from platform_windows import media  # noqa: E402
+from platform_windows import media
 
 
 def read(status, position, end, start=0, updated_ago=10):
@@ -37,7 +34,3 @@ class PositionTests(unittest.TestCase):
 
     def test_an_update_time_in_the_future_adds_nothing(self):
         self.assertEqual(read(4, 30, 200, updated_ago=-60)['position'], 30)
-
-
-if __name__ == '__main__':
-    unittest.main()
