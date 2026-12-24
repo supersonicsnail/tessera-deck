@@ -614,81 +614,101 @@ class T3Link:
 
     def act(self, message: dict) -> str:
         """Carry out one tap from the panel. Returns '' or a short reason it could not be done, for a notice."""
-        what, tag = message.get('do'), str(message.get('id', ''))
+        what, tag = str(message.get('do')), str(message.get('id', ''))
         try:
-            if what == 'settled':
-                self._history_page([0])
-                return ''
-            if what == 'older' and self.next_cursor is not None:
-                self._history_page([*self.cursors, self.next_cursor])
-                return ''
-            if what == 'newer' and len(self.cursors) > 1:
-                self._history_page(self.cursors[:-1])
-                return ''
-            if what == 'restore':
-                if tag not in self.history:
-                    return 'Refresh settled threads'
-                self.client.call('t3_thread_organize', {'threadId': self.history.pop(tag), 'action': 'unsettle'})
-                self.listed_at = 0
-                self._history_page(self.cursors)
-                return ''
             if what == 'close':
                 self.close()
                 return ''
-            thread = self._thread(tag)
-            if not thread and tag:
-                # A host that has just started has not listed the threads yet (a panel re-sends the thread it has
-                # open at once), or the thread is newer than the last list: look again before saying it is gone.
-                self.listed_at = self.clock()
-                self._poll(self.listed_at)
-                thread = self._thread(tag)
-            if not thread:
+            if self._act_on_history(what):
+                return ''
+            if what == 'restore':
+                return self._restore(tag)
+            tid = self._find(tag)
+            if not tid:
                 return 'That thread is gone'
-            tid = thread['threadId']
-            if what == 'open':
-                self.width = message.get('w') if type(message.get('w')) is int else 0
-                self.opened, self.opened_key = tid, None
-                self._send_detail(force=True)
-            elif what == 'answer':
-                request = self._request(tid)
-                if not request:
-                    return 'The question was already answered'
-                if tid != self.opened or message.get('k') != request_key(request):
-                    self.opened_key = None  # refresh even if the thread timestamp hasn't changed
-                    return 'The question changed. Please check it again'
-                picks = message.get('a') if isinstance(message.get('a'), list) else []
-                self.client.call('t3_pending_request', {'action': 'respond', 'threadId': tid,
-                                                        'requestId': request['requestId'],
-                                                        'answers': answers_for(request, picks)})
-                self.waiting.discard(tid)
-                self.checked[tid] = 0
-            elif what == 'reply':
-                # 'r': 0 is the suggestion the panel was shown (the full text, not the panel's shortened button)
-                text = str(message.get('t', '')).strip()
-                if message.get('r') == 0 and tid == self.opened and self.offered:
-                    if message.get('k') != tap_key(self.offered) or self.feed.watch(tid) != self.offered:
-                        return 'The suggestion changed. Please check it again'
-                    text = self.offered.strip()
-                if not text:
-                    return 'Nothing to send'
-                self.client.call('t3_thread_send', {'threadId': tid, 'message': text[:4000], 'mode': 'auto'})
-                self.offered = ''
-            elif what == 'settle':
-                self.client.call('t3_thread_organize', {'threadId': tid, 'action': 'settle'})
-            elif what == 'snooze':
-                until = snooze_until(str(message.get('for', '')), self.clock())
-                if not until:
-                    return 'Unknown snooze time'
-                self.client.call('t3_thread_organize', {'threadId': tid, 'action': 'snooze', 'snoozedUntil': until})
-            elif what == 'stop':
-                self.client.call('t3_thread_interrupt', {'threadId': tid, 'reason': 'Stopped from the Tessera panel'})
-            else:
+            if what not in ('open', 'answer', 'reply', 'settle', 'snooze', 'stop'):
                 return 'Unknown T3 action'
-        except ValueError as error:
+            reason = getattr(self, f'_tap_{what}')(tid, message)
+        except (ValueError, T3Error) as error:
             return _clip(error, 60)
-        except T3Error as error:
-            return _clip(error, 60)
-        self.listed_at = 0  # show the result on the next tick
+        if not reason:
+            self.listed_at = 0  # show the result on the next tick
+        return reason
+
+    def _act_on_history(self, what: str) -> bool:
+        """The pages of settled threads."""
+        if what == 'settled':
+            self._history_page([0])
+        elif what == 'older' and self.next_cursor is not None:
+            self._history_page([*self.cursors, self.next_cursor])
+        elif what == 'newer' and len(self.cursors) > 1:
+            self._history_page(self.cursors[:-1])
+        else:
+            return False
+        return True
+
+    def _restore(self, tag: str) -> str:
+        if tag not in self.history:
+            return 'Refresh settled threads'
+        self.client.call('t3_thread_organize', {'threadId': self.history.pop(tag), 'action': 'unsettle'})
+        self.listed_at = 0
+        self._history_page(self.cursors)
+        return ''
+
+    def _find(self, tag: str) -> str | None:
+        if tag and tag not in self.by_handle:
+            # A host that has just started has not listed the threads yet (a panel re-sends the thread it has
+            # open at once), or the thread is newer than the last list: look again before saying it is gone.
+            self.listed_at = self.clock()
+            self._poll(self.listed_at)
+        return self.by_handle.get(tag)
+
+    def _tap_open(self, tid: str, message: dict) -> str:
+        self.width = message.get('w') if type(message.get('w')) is int else 0
+        self.opened, self.opened_key = tid, None
+        self._send_detail(force=True)
+        return ''
+
+    def _tap_answer(self, tid: str, message: dict) -> str:
+        request = self._request(tid)
+        if not request:
+            return 'The question was already answered'
+        if tid != self.opened or message.get('k') != request_key(request):
+            self.opened_key = None  # refresh even if the thread timestamp hasn't changed
+            return 'The question changed. Please check it again'
+        picks = message.get('a') if isinstance(message.get('a'), list) else []
+        self.client.call('t3_pending_request', {'action': 'respond', 'threadId': tid, 'requestId': request['requestId'],
+                                                'answers': answers_for(request, picks)})
+        self.waiting.discard(tid)
+        self.checked[tid] = 0
+        return ''
+
+    def _tap_reply(self, tid: str, message: dict) -> str:
+        # 'r': 0 is the suggestion the panel was shown (the full text, not the panel's shortened button)
+        text = str(message.get('t', '')).strip()
+        if message.get('r') == 0 and tid == self.opened and self.offered:
+            if message.get('k') != tap_key(self.offered) or self.feed.watch(tid) != self.offered:
+                return 'The suggestion changed. Please check it again'
+            text = self.offered.strip()
+        if not text:
+            return 'Nothing to send'
+        self.client.call('t3_thread_send', {'threadId': tid, 'message': text[:4000], 'mode': 'auto'})
+        self.offered = ''
+        return ''
+
+    def _tap_settle(self, tid: str, _message: dict) -> str:
+        self.client.call('t3_thread_organize', {'threadId': tid, 'action': 'settle'})
+        return ''
+
+    def _tap_snooze(self, tid: str, message: dict) -> str:
+        until = snooze_until(str(message.get('for', '')), self.clock())
+        if not until:
+            return 'Unknown snooze time'
+        self.client.call('t3_thread_organize', {'threadId': tid, 'action': 'snooze', 'snoozedUntil': until})
+        return ''
+
+    def _tap_stop(self, tid: str, _message: dict) -> str:
+        self.client.call('t3_thread_interrupt', {'threadId': tid, 'reason': 'Stopped from the Tessera panel'})
         return ''
 
     def start(self, project_id: str, text: str) -> str:
