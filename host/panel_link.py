@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import os
-import queue
 import random
 import socket
 import struct
@@ -62,9 +61,9 @@ class LinkSettings:
 
     def credentials(self) -> tuple[bytes, bytes] | None:
         """(device id, key), or None when this laptop was never paired or the key cannot be unsealed."""
-        data = self.read()
         if not self.paired():
             return None
+        data = self.read()
         try:
             key = bytes.fromhex(secrets_store.unprotect(data['key']))
             device_id = bytes.fromhex(data['id'])
@@ -104,12 +103,8 @@ class LinkSettings:
     def addresses(self) -> list[str]:
         """Where to look, in order: the last address that worked, tessera.local, the typed one."""
         data = self.read()
-        found = [data.get('address'), mdns_lookup(MDNS_NAME), data.get('manual')]
-        out = []
-        for item in found:
-            if isinstance(item, str) and item and item not in out:
-                out.append(item)
-        return out
+        found = (data.get('address'), mdns_lookup(MDNS_NAME), data.get('manual'))
+        return list(dict.fromkeys(item for item in found if isinstance(item, str) and item))
 
 
 def mdns_lookup(name: str, seconds: float = MDNS_SECONDS) -> str | None:
@@ -206,7 +201,7 @@ class NoisePort:
             self.send_cipher, self.recv_cipher = initiator.finish(message2)
         except (OSError, noise_link.NoiseError, struct.error) as exc:
             self.sock.close()
-            if isinstance(exc, (ConnectionError, socket.timeout)) or isinstance(exc, noise_link.NoiseError):
+            if isinstance(exc, (ConnectionError, socket.timeout, noise_link.NoiseError)):
                 raise ConnectionRefusedError(f'The panel at {address} did not accept this computer\'s key; pair it '
                                              'again over USB') from exc
             raise
@@ -242,19 +237,22 @@ class NoisePort:
     def in_waiting(self) -> int:
         return len(self.rx)
 
+    def _lost(self) -> ConnectionResetError:
+        return ConnectionResetError(f'Wi-Fi link to the panel lost: {self.error or "closed"}')
+
     def read(self, size: int = 1) -> bytes:
         with self.ready:
             if not self.rx and not self.closed:
                 self.ready.wait(self.timeout)
             if not self.rx and self.closed:
-                raise ConnectionResetError(f'Wi-Fi link to the panel lost: {self.error or "closed"}')
+                raise self._lost()
             data = bytes(self.rx[:size])
             del self.rx[:size]
             return data
 
     def write(self, data: bytes) -> int:
         if self.closed:
-            raise ConnectionResetError(f'Wi-Fi link to the panel lost: {self.error or "closed"}')
+            raise self._lost()
         with self.send_lock:
             for at in range(0, len(data), FRAME_MAX):
                 sealed = self.send_cipher.encrypt(data[at:at + FRAME_MAX])
@@ -280,25 +278,7 @@ class PanelLink(PanelSerial):
     carries_binary = True
 
     def __init__(self, address, log, device_id: bytes, key: bytes, port: int = PORT):
-        from collections import OrderedDict
-        self.log = log
-        self.write_lock = threading.RLock()
-        self.rx = bytearray()
-        self.cfg_done = threading.Event()
-        self.cfg_reply = ''
-        self.grid_done = threading.Event()
-        self.grid_reply = ''
-        self.asset_done = threading.Event()
-        self.asset_reply = ''
-        self.assets_sent = OrderedDict()
-        self.answers = queue.Queue(maxsize=32)
-        self.ser = NoisePort(address, device_id, key, port)
-        self.info = {}
-        try:
-            self.verify()
-        except BaseException:
-            self.ser.close()
-            raise
+        self.start_session(NoisePort(address, device_id, key, port), log)
 
     def resets_on_open(self):
         return False  # no DTR/RTS over Wi-Fi
