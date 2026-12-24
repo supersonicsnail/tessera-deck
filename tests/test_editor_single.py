@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -81,6 +82,45 @@ class RunningEditorTests(unittest.TestCase):
             with patch('psutil.Process', return_value=stranger), patch.object(tessera_app.LOCAL, 'open') as urlopen:
                 self.assertFalse(tessera_app.show_running_editor(self.record(folder), 'b1'))
                 urlopen.assert_not_called()
+
+
+class BuildIdTests(unittest.TestCase):
+    def test_every_host_module_the_editor_loads_is_part_of_the_build(self):
+        script = '''
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import tessera_app
+host, files = Path(sys.argv[1]).resolve(), {path.resolve() for path in tessera_app.editor_build_files()}
+loaded = {Path(module.__file__).resolve() for module in list(sys.modules.values()) if getattr(module, '__file__', None)}
+print(len(loaded & files), sorted(str(path) for path in loaded - files if host in path.parents))
+'''
+        host = Path(tessera_app.__file__).resolve().parent
+        result = subprocess.run([sys.executable, '-c', script, str(host)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        count, missing = result.stdout.strip().split(' ', 1)
+        self.assertGreater(int(count), 30)
+        self.assertEqual(missing, '[]')
+
+    def test_a_change_in_any_of_its_files_is_another_build(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            names = ['host/tessera_app.py', 'host/key_grid.py', 'host/platform_linux/input.py', 'host/platform_windows/input.py',
+                     'host/action_packs.json', 'host/editor/core.js', 'vendor/lucide/catalog.json']
+            for name in names:
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text('one', encoding='utf-8')
+            with patch.object(tessera_app, 'ROOT', root), patch.object(tessera_app, 'WEB', root / 'host/editor'):
+                builds = [tessera_app.editor_build_id()]
+                self.assertEqual(tessera_app.editor_build_id(), builds[0])
+                for name in names:
+                    (root / name).write_text('two', encoding='utf-8')
+                    builds.append(tessera_app.editor_build_id())
+                (root / 'host/new_module.py').write_text('', encoding='utf-8')
+                builds.append(tessera_app.editor_build_id())
+                (root / 'host/profiles.local.json').write_text('{}', encoding='utf-8')  # the user's data is not the program
+                self.assertEqual(tessera_app.editor_build_id(), builds[-1])
+        self.assertEqual(len(set(builds)), len(names) + 2)
 
 
 class SecondStartTests(unittest.TestCase):

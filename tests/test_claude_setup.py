@@ -3,6 +3,7 @@
 The PermissionRequest hook (the panel answering Claude's questions) went with the agents screen: it is never added
 any more, only found and removed. old_install() writes what an older Tessera installed."""
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -79,6 +80,43 @@ class SetupTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.update(True, True)
         self.assertEqual(self.file.read_text(encoding='utf-8'), '{broken')
+
+    @unittest.skipIf(os.name == 'nt', 'Windows has no permission bits')
+    def test_backups_and_temp_files_are_private_and_settings_keep_their_mode(self):
+        replace = os.replace
+        replaced = []
+
+        def swap(source, target):
+            replaced.append(Path(source).stat().st_mode & 0o777)
+            replace(source, target)
+
+        for mode in (0o600, 0o644):
+            with self.subTest(mode=oct(mode)):
+                self.write({'env': {'TOKEN': 'secret'}})
+                self.file.chmod(mode)
+                replaced.clear()
+                old = os.umask(0)  # the least private default an account can have
+                try:
+                    with patch.object(claude_setup.os, 'replace', swap):
+                        self.update(True, False)
+                finally:
+                    os.umask(old)
+                self.assertEqual(replaced, [0o600])
+                self.assertEqual(self.file.stat().st_mode & 0o777, mode)
+                backups = list(self.file.parent.glob('settings.tessera-backup-*.json'))
+                self.assertEqual(len(backups), 1)
+                for backup in backups:
+                    self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+                    backup.unlink()
+
+    def test_a_file_waiting_at_the_old_temporary_name_is_left_alone(self):
+        self.write({'model': 'opus'})
+        bait = self.file.with_suffix('.tmp')
+        bait.write_text('mine', encoding='utf-8')
+        self.update(True, False)
+        self.assertEqual(bait.read_text(encoding='utf-8'), 'mine')
+        self.assertTrue(claude_setup.state(self.home)['events'])
+        self.assertEqual(list(self.file.parent.glob('settings.json.*')), [])
 
     def test_two_changes_in_the_same_second_keep_the_original_in_a_backup(self):
         original = {'model': 'opus'}

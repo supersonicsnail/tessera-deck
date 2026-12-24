@@ -222,7 +222,7 @@ class ButtonEditor(ModalScreen):
             elif identifier == 'step-remove':
                 del self.draft['actions'][index]
                 self.refresh_steps()
-            else:
+            elif identifier in ('step-up', 'step-down'):
                 self.move_step(index, index + (-1 if identifier == 'step-up' else 1))
 
     def save(self):
@@ -412,10 +412,10 @@ class DeckPane(TabPane):
 
     def on_button_pressed(self, event):
         event.stop()
-        identifier = event.button.id
+        identifier = event.button.id or ''
         if identifier.startswith('deck-slot-'):
             self.edit_slot(int(identifier.rsplit('-', 1)[-1]))
-        else:
+        elif identifier in self.BUTTONS:
             self.BUTTONS[identifier](self)
 
     def ask(self, form, saved):

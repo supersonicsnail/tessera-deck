@@ -114,6 +114,29 @@ class TerminalAppTests(unittest.IsolatedAsyncioTestCase):
             await self.press(pilot, app.screen.query_one('#button-save', Button))
             self.assertEqual(self.saved()['profiles']['Main']['pages']['First'][0]['actions'], [step])
 
+    async def test_a_button_the_editor_does_not_know_changes_nothing(self):
+        steps = [{'type': 'hotkey', 'keys': 'ctrl+c'}, {'type': 'delay', 'ms': 5}]
+        data = config()
+        data['profiles']['Main']['pages']['First'][0]['actions'] = steps
+        self.write(data)
+        app = self.app()
+        async with app.run_test(size=(140, 48)) as pilot:
+            await pilot.pause()
+            pane = app.query_one(DeckPane)
+            for button in (Button('?'), Button('?', id='unknown')):
+                await pane.mount(button)
+                await self.press(pilot, button)
+            await self.press(pilot, pane.query_one('#deck-slot-1', Button))
+            for button in (Button('?'), Button('?', id='unknown')):
+                await app.screen.mount(button)
+                await self.press(pilot, button)
+            await self.press(pilot, app.screen.query_one('#button-save', Button))
+            self.assertEqual(self.saved()['profiles']['Main']['pages']['First'][0]['actions'], steps)
+            await self.press(pilot, pane.query_one('#deck-slot-1', Button))
+            await self.press(pilot, app.screen.query_one('#step-down', Button))  # the real one still moves the step
+            await self.press(pilot, app.screen.query_one('#button-save', Button))
+            self.assertEqual(self.saved()['profiles']['Main']['pages']['First'][0]['actions'], steps[::-1])
+
     async def test_renaming_a_page_keeps_its_place_and_points_every_action_and_shortcut_at_it(self):
         data = config()
         data['panel'] = {'shortcuts': [{'profile': 'Main', 'page': 'First', 'icon': 'lc:e0ff'}]}

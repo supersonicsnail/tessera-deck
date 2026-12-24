@@ -56,17 +56,19 @@ from import_review import adapt_to_this_system, export_left_out, redact_secrets,
 WEB = Path(__file__).with_name('editor')
 
 
+def editor_build_files():
+    """Every file the long-lived editor imports or caches. Whole folders, so a new module cannot be left out."""
+    host = ROOT / 'host'
+    return sorted([*host.glob('*.py'), *host.glob('platform_*/*.py'), host / 'action_packs.json',
+                   ROOT / 'vendor/lucide/catalog.json', *(path for path in WEB.iterdir() if path.is_file())])
+
+
 def editor_build_id():
-    """Fingerprint every file cached or imported by the long-lived editor."""
+    """Fingerprint of editor_build_files(): a running editor with another one is stopped and started again."""
     digest = hashlib.sha256()
-    files = [Path(__file__), ROOT / 'host/deck_control.py', ROOT / 'host/deck_assets.py',
-             ROOT / 'host/tesserad.py', ROOT / 'host/config_check.py', ROOT / 'host/panel_serial.py',
-             ROOT / 'host/input_common.py', ROOT / 'host/desktop.py', ROOT / 'host/t3_link.py', ROOT / 'host/t3_service.py', ROOT / 'host/todo_service.py', ROOT / 'host/google_tasks.py', ROOT / 'host/account_service.py', ROOT / 'host/spotify_api.py', ROOT / 'host/spotify_service.py', ROOT / 'host/discord_rpc.py', ROOT / 'host/default_profile.py', ROOT / 'host/action_packs.json',
-             *sorted((ROOT / 'host/platform_windows').glob('*.py')), *sorted((ROOT / 'host/platform_linux').glob('*.py')),
-             WEB / 'index.html', WEB / 'style.css', WEB / 'streamdeck.css', WEB / 'cockpit.css', WEB / 'core.js', WEB / 'app.js', WEB / 'dialogs.js']
-    for path in files:
-        digest.update(path.name.encode('utf-8'))
-        digest.update(path.read_bytes())
+    for path in editor_build_files():
+        digest.update(path.relative_to(ROOT).as_posix().encode('utf-8') + b'\0')
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
     return digest.hexdigest()
 
 

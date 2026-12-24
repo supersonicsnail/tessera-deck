@@ -1017,11 +1017,29 @@ class TrayBackendTests(unittest.TestCase):
         self.assertFalse(loop.is_alive())
 
     def test_the_tray_program_takes_none_as_no_icon_before_it_imports_pystray(self):
-        source = (Path(__file__).resolve().parents[1] / 'host/tessera_tray.py').read_text(encoding='utf-8')
-        chosen, imported = source.index("BACKEND == 'none'"), source.index('import pystray')
-        self.assertLess(chosen, imported)
-        self.assertNotIn("PYSTRAY_BACKEND'] = 'none'", source)
-        self.assertIn("del os.environ['PYSTRAY_BACKEND']", source)  # a tray started from this one chooses again
+        # a process of its own, with a pystray that says which backend it was imported with
+        script = '''
+import os, sys
+sys.path[:0] = sys.argv[1:3]
+from platform_linux import tray
+os.environ.pop('PYSTRAY_BACKEND', None)
+def choose():
+    print('chosen')
+    if sys.argv[3] != 'none':
+        os.environ['PYSTRAY_BACKEND'] = sys.argv[3]
+    return sys.argv[3]
+tray.choose_backend = choose
+import tessera_tray
+print('after', os.environ.get('PYSTRAY_BACKEND'))
+'''
+        host = Path(__file__).resolve().parents[1] / 'host'
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / 'pystray.py').write_text("import os\nprint('imported', os.environ.get('PYSTRAY_BACKEND'))\n", encoding='utf-8')
+            # 'dummy' is pystray's own name for none; it is gone afterwards, so a tray started from this one chooses again
+            for backend, imported, after in (('none', 'dummy', 'None'), ('xorg', 'xorg', 'xorg')):
+                with self.subTest(backend=backend):
+                    result = subprocess.run([sys.executable, '-c', script, folder, str(host), backend], capture_output=True, text=True, timeout=60)
+                    self.assertEqual(result.stdout.splitlines(), ['chosen', f'imported {imported}', f'after {after}'], result.stderr)
 
     def test_wayland_without_gi_or_the_typelib_names_the_x11_icon(self):
         # pystray's own choice would not do: with the system gi on the path its appindicator backend stops on the missing

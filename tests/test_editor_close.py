@@ -1,6 +1,9 @@
 """Closing the editor: unsaved edits and unfinished keys must not vanish without a question, and neither closing the
 window nor a program update may cut off a firmware install that is running."""
+import ctypes
+from ctypes import wintypes
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -137,6 +140,49 @@ class WindowCloseTests(unittest.TestCase):
         self.assertTrue(outcome['closed'])
         self.assertEqual(window.closes, 1)
         self.assertEqual(window.scripts, ['flushBeforeClose()'])  # the second closing, from destroy, does not ask the page again
+
+
+class WindowHandleTests(unittest.TestCase):
+    """Finding the editor's window among others with the same title, by a handle that does not fit in 32 bits."""
+    EXPLORER, EDITOR = 0x1_0000_0010, 0x1_0000_0020
+
+    def setUp(self):
+        owners = {self.EXPLORER: os.getpid() + 1, self.EDITOR: os.getpid()}
+        self.user32 = user32 = Mock()
+
+        def owner(hwnd, pid):
+            pid._obj.value = owners[hwnd]
+            return 1
+
+        def text(hwnd, buffer, size):
+            buffer.value = 'Tessera'
+            return 7
+        user32.EnumWindows.side_effect = lambda visit, value: all(visit(hwnd, value) for hwnd in owners)
+        user32.GetWindowThreadProcessId.side_effect = owner
+        user32.GetWindowTextLengthW.return_value = 7
+        user32.GetWindowTextW.side_effect = text
+        for name, value in (('WinDLL', Mock(return_value=user32)), ('WINFUNCTYPE', getattr(ctypes, 'WINFUNCTYPE', ctypes.CFUNCTYPE))):
+            patcher = patch.object(ctypes, name, value, create=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_the_first_size_goes_to_the_editors_own_window(self):
+        from platform_windows import editor_window
+        window = types.SimpleNamespace(events=types.SimpleNamespace(shown=threading.Event()))
+        window.events.shown.set()
+        editor_window.fit_to_work_area(window)
+        self.assertEqual([call.args[0] for call in self.user32.SetWindowPos.call_args_list], [self.EDITOR])
+        self.assertEqual(self.user32.SetWindowPos.argtypes[0], wintypes.HWND)
+
+    def test_a_running_editor_is_raised_by_its_whole_handle(self):
+        from platform_windows import editor_window, input as windows_input
+        with patch('os.name', 'nt'), patch.object(windows_input, 'bring_to_front') as front:
+            self.assertTrue(editor_window.activate_window(os.getpid()))
+            front.assert_called_once_with(self.user32, self.EDITOR)
+            self.assertFalse(editor_window.activate_window(os.getpid() + 2))
+        for name in ('IsIconic', 'ShowWindow', 'SetForegroundWindow', 'BringWindowToTop'):
+            self.assertEqual(getattr(self.user32, name).argtypes[0], wintypes.HWND, name)
+        self.assertEqual(self.user32.GetForegroundWindow.restype, wintypes.HWND)
 
 
 class FirmwareInstallTests(unittest.TestCase):
