@@ -366,6 +366,17 @@ class VirtualPanelWifi(unittest.TestCase):
         panel.send_line('AD_CFG_DATA ' + payload)
         self.assertEqual(self.answer(panel, 'AD_CFG_END', 'AD_CFG_END'), 'AD_CFG_END OK 1')
 
+    def test_a_stray_byte_on_usb_does_not_silence_wifi(self):
+        """Pulling the cable leaves noise: half a line on USB used to keep every Wi-Fi line waiting for good."""
+        device_id, key = self.pair()
+        for stray in (b'x', b'\0', b'x' * 2000):  # the last is longer than a line may be
+            with self.subTest(stray=stray[:4]):
+                self.usb.ser.write(stray)
+                time.sleep(0.2)
+                panel = self.connect(device_id, key)
+                self.assertEqual(self.answer(panel, 'AD_LINK_LIST', '{"type":"devices"')[:17], '{"type":"devices"')
+                panel.close()
+
     def test_the_about_sheet_shows_the_network_and_the_link(self):
         self.panel.tap(52, 50, hold_ms=900)  # a long press on the logo
         self.panel.wait_for(lambda _: any('Wi-Fi off' in text for text in self.panel.texts()), 5, 'the Wi-Fi line')
