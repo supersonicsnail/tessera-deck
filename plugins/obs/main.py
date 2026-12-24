@@ -30,6 +30,7 @@ when you export your keys.
 """
 import re
 import base64
+import contextlib
 import hashlib
 import json
 import os
@@ -104,9 +105,25 @@ class Obs:
     """Just enough WebSocket (RFC 6455) for OBS on localhost: text frames, ping and close."""
 
     def __init__(self, port):
-        self.sock = socket.create_connection(('127.0.0.1', port), timeout=5)
+        self.sock = socket.create_connection(('127.0.0.1', port), timeout=ANSWER_SECONDS)
         self.lock = threading.Lock()
         self.buffer = b''
+        self.requests = 0
+        self.ids = threading.Lock()
+        self.pending = {}
+        try:
+            self._upgrade(port)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        """End the connection. The shutdown wakes a thread that waits in recv(); on Linux close() alone does not."""
+        with contextlib.suppress(OSError):
+            self.sock.shutdown(socket.SHUT_RDWR)
+        self.sock.close()
+
+    def _upgrade(self, port):
         key = base64.b64encode(os.urandom(16)).decode()
         self.sock.sendall((f'GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
                            f'Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n'
@@ -118,10 +135,6 @@ class Obs:
         head, self.buffer = self.buffer.split(b'\r\n\r\n', 1)
         if b' 101 ' not in head.split(b'\r\n', 1)[0]:
             raise ConnectionError('OBS refused the connection')
-        self.sock.settimeout(None)
-        self.requests = 0
-        self.ids = threading.Lock()
-        self.pending = {}
 
     def _receive(self):
         data = self.sock.recv(65536)
@@ -195,6 +208,7 @@ class Obs:
         self.send({'op': 1, 'd': identify})
         if self.read().get('op') != 2:
             raise ConnectionError('OBS did not accept the password')
+        self.sock.settimeout(None)  # signed in: from here OBS may stay silent for hours
 
 
 def on_off(active):
@@ -206,6 +220,8 @@ def follow_keys(obs, stop):
     since = newest_event()
     while not stop.is_set():
         reply = tessera('GET', f'/v1/events?since={since}&wait=20')
+        if stop.is_set():  # the session ended during the wait: these keys belong to the next one, or get the warning
+            return
         for event in reply['events']:
             if event['type'] != 'command':
                 continue
@@ -413,8 +429,16 @@ def show_scene(name):
 
 
 def session():
-    global refused_since
     obs = Obs(PORT)
+    try:
+        follow(obs)
+    finally:
+        obs.close()
+
+
+def follow(obs):
+    """Sign in, then show what OBS says and pass keys on, until the connection ends."""
+    global refused_since
     obs.identify()
     refused_since = None  # keys from now on go to OBS; after this session, only newer ones get the warning
     state.volumes.clear()
@@ -429,7 +453,7 @@ def session():
     def keys_or_reconnect():
         _guarded(follow_keys, obs, stop)
         if not stop.is_set():  # keys no longer reach OBS: close, so the session starts again
-            obs.sock.close()
+            obs.close()
     keys = threading.Thread(target=keys_or_reconnect, daemon=True)
     keys.start()
     try:

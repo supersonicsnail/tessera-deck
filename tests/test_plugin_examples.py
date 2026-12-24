@@ -212,6 +212,7 @@ class ObsTests(unittest.TestCase):
         obs = module.Obs(fake.port)
         self.addCleanup(obs.sock.close)
         obs.identify()
+        self.assertIsNone(obs.sock.gettimeout(), 'OBS may be silent for hours')
         obs.request('GetCurrentProgramScene')
         answer = obs.read()
         self.assertEqual((answer['op'], answer['d']['responseData']['currentProgramSceneName']), (7, 'Gaming'))
@@ -224,6 +225,35 @@ class ObsTests(unittest.TestCase):
         obs = module.Obs(fake.port)
         self.addCleanup(obs.sock.close)
         with self.assertRaisesRegex(ConnectionError, 'did not accept the password'):
+            obs.identify()
+
+    def test_close_wakes_a_read_that_waits(self):
+        module = load('obs', {'port': 1})
+        obs = object.__new__(module.Obs)
+        obs.sock, peer = socket.socketpair()
+        self.addCleanup(peer.close)
+        obs.buffer, obs.lock = b'', threading.Lock()
+        ended = threading.Event()
+
+        def wait():
+            try:
+                obs.read()
+            except OSError:
+                ended.set()
+        threading.Thread(target=wait, daemon=True).start()
+        self.assertFalse(ended.wait(0.2))
+        obs.close()
+        self.assertTrue(ended.wait(5))
+
+    def test_a_program_that_never_answers_the_sign_in_does_not_hold_the_plugin(self):
+        module = load('obs', {'port': 1})
+        obs = object.__new__(module.Obs)
+        obs.sock, peer = socket.socketpair()
+        self.addCleanup(peer.close)
+        self.addCleanup(obs.close)
+        obs.buffer, obs.lock = b'', threading.Lock()
+        obs.sock.settimeout(0.05)  # as __init__ leaves it, only shorter
+        with self.assertRaises(TimeoutError):
             obs.identify()
 
     def test_a_huge_frame_from_whatever_holds_the_port_is_refused_before_buffering(self):
@@ -541,6 +571,25 @@ class ObsAwayTests(unittest.TestCase):
                 patch.object(self.module, 'follow_keys'), self.assertRaises(ConnectionError):
             self.module.session()
         self.assertIsNone(self.module.refused_since)
+
+    def test_the_connection_is_closed_when_the_sign_in_fails(self):
+        obs = MagicMock()
+        obs.identify.side_effect = ConnectionError('OBS did not accept the password')
+        with patch.object(self.module, 'Obs', return_value=obs), self.assertRaises(ConnectionError):
+            self.module.session()
+        obs.close.assert_called_once_with()
+
+    def test_keys_that_arrive_after_the_session_ended_are_not_sent(self):
+        stop = threading.Event()
+
+        def tessera(method, path):
+            if 'wait=' in path:
+                stop.set()  # OBS closed during the long wait
+                return {'events': [{'type': 'command', 'command': 'record', 'button': 2}], 'last': 2}
+            return {'events': [], 'last': 1}
+        with patch.object(self.module, 'tessera', tessera):
+            self.module.follow_keys(self.obs, stop)
+        self.assertEqual(self.sent, [])
 
     def test_a_warning_is_one_short_line(self):
         with self.fake_tessera([]):

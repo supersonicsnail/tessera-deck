@@ -25,6 +25,7 @@ class FakeGoogle:
         self.tasks = {}
         self.down = False
         self.reads_fail = False
+        self.refuse = None  # (status, body, headers) for every Tasks call
         self.revoked = False
         self.calls = []
 
@@ -49,6 +50,8 @@ class FakeGoogle:
             return 200, b'{}'
         if headers.get('Authorization') != 'Bearer access-1':
             return 401, b'{}'
+        if self.refuse:
+            return self.refuse
         path = url.split('?')[0].removeprefix(google_tasks.API)
         if method == 'GET' and path == '/lists/%40default/tasks':
             if self.reads_fail:
@@ -191,6 +194,48 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.google.tasks['t1']['status'], 'completed')
         self.assertEqual(self.sent()['ack'], 1)
         self.assertNotIn('e', self.sent())
+
+    def test_google_asking_to_slow_down_is_obeyed_and_is_no_lost_sign_in(self):
+        self.google.add('t1', 'Water the plants')
+        self.sign_in()
+        self.attach()
+        self.service.tick()
+        old = json.dumps({'error': {'code': 403, 'message': 'Rate Limit Exceeded', 'errors': [{'reason': 'rateLimitExceeded'}]}}).encode()
+        new = json.dumps({'error': {'code': 429, 'status': 'RESOURCE_EXHAUSTED'}}).encode()
+        for number, (answer, wait) in enumerate((((429, new, {'retry-after': '120'}), 120), ((403, old, {}), google_tasks.RATE_SECONDS),
+                                                 ((429, new, {'Retry-After': '99999999'}), 900)), 1):
+            with self.subTest(answer=answer):
+                self.google.refuse = answer
+                self.service.tick({'do': 'done', 'id': todo_service.handle('t1'), 'n': number})
+                self.assertFalse(self.service.state['auth'])
+                self.assertIn('slow down', self.sent()['e'])
+                calls = len(self.google.calls)
+                self.now += wait - 1
+                self.service.tick()
+                self.service.tick()
+                self.assertEqual(len(self.google.calls), calls, 'nothing is asked during the pause')
+                self.google.refuse = None
+                self.now += 1
+                self.service.tick()
+                self.assertEqual(self.sent()['ack'], number)
+
+    def test_a_403_for_a_missing_permission_still_asks_for_a_new_sign_in(self):
+        self.sign_in()
+        self.attach()
+        self.google.refuse = 403, b'{"error":{"status":"PERMISSION_DENIED","message":"no scope"}}', {}
+        self.service.tick()
+        self.assertTrue(self.service.state['auth'])
+
+    def test_clearing_a_list_that_is_gone_does_not_hold_up_the_ticks_after_it(self):
+        self.google.add('t1', 'Water the plants')
+        self.sign_in()
+        self.attach()
+        self.service.tick()
+        with patch.object(self.service.tasks, 'clear', side_effect=LookupError('gone')):
+            self.service.tick({'do': 'clear', 'n': 1})
+        self.service.tick({'do': 'done', 'id': todo_service.handle('t1'), 'n': 2})
+        self.assertEqual(self.google.tasks['t1']['status'], 'completed')
+        self.assertEqual(self.sent()['ack'], 2)
 
     def test_a_tick_is_acknowledged_only_with_a_list_that_shows_it(self):
         self.google.add('t1', 'Water the plants')

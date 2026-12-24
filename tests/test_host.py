@@ -116,6 +116,13 @@ class HostTests(HostCase):
                 win_input.send_hotkey('ctrl+c')
             self.assertEqual(key.call_args_list[-1].kwargs, {'vk': 0x11, 'flags': 2})
 
+    def test_a_release_that_fails_does_not_leave_the_other_keys_down(self):
+        with patch.object(win_input, '_key') as key:
+            key.side_effect = [None, None, OSError('first'), OSError('second')]
+            with self.assertRaisesRegex(OSError, 'first'):
+                win_input.send_hotkey('ctrl+c')
+            self.assertEqual([item.kwargs for item in key.call_args_list[2:]], [{'vk': 0x43, 'flags': 2}, {'vk': 0x11, 'flags': 2}])
+
     def test_unicode_sends_utf16_surrogates(self):
         with patch.object(win_input, '_key') as key:
             win_input.send_text('\U0001f680')

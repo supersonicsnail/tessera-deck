@@ -11,7 +11,7 @@ import json
 import re
 import urllib.parse
 
-from account_service import http_request, json_answer, oauth_answer, start_oauth
+from account_service import http_request, json_answer, oauth_answer, retry_after, start_oauth
 
 AUTH_URL = 'https://accounts.spotify.com/authorize'
 TOKEN_URL = 'https://accounts.spotify.com/api/token'
@@ -20,6 +20,7 @@ SCOPES = ('user-read-playback-state user-modify-playback-state user-read-recentl
           'playlist-read-collaborative user-library-read user-library-modify')
 TIMEOUT = 12
 CLIENT_ID = re.compile(r'[0-9a-f]{32}')
+RATE_SECONDS = 5  # the pause after a 429 that names none
 
 
 class SpotifyError(Exception):
@@ -51,12 +52,18 @@ def begin_login(client_id: str, redirect_uri: str) -> tuple[str, dict]:
     return start_oauth(AUTH_URL, client_id, redirect_uri, SCOPES)
 
 
+def _slow_down(headers: dict, reason: str = '') -> SpotifyError:
+    return SpotifyError('Spotify asks Tessera to slow down', 429, reason or 'RATE', retry_after(headers, RATE_SECONDS))
+
+
 def _token(fetch, fields: dict) -> dict:
-    status, raw, _ = fetch('POST', TOKEN_URL, urllib.parse.urlencode(fields).encode('ascii'),
+    status, raw, got = fetch('POST', TOKEN_URL, urllib.parse.urlencode(fields).encode('ascii'),
                            {'Content-Type': 'application/x-www-form-urlencoded'})
     data = json_answer(raw)
     if status == 200 and data.get('access_token'):
         return data
+    if status == 429:
+        raise _slow_down(got)
     if status in (400, 401) and data.get('error') in ('invalid_grant', 'invalid_client', 'unauthorized_client'):
         raise SpotifyAuthError('The Spotify sign-in is over: sign in again', status)
     raise SpotifyError(f'Spotify did not accept the sign-in ({data.get("error_description") or data.get("error") or status})', status)
@@ -116,8 +123,6 @@ class Spotify:
             if status == 401:
                 raise SpotifyAuthError('The Spotify sign-in is over: sign in again', status)
             if status == 429:
-                after = next((value for key, value in got.items() if key.lower() == 'retry-after'), '')
-                wait = float(after) if str(after).isdigit() else 5.0
-                raise SpotifyError('Spotify asks Tessera to slow down', status, reason or 'RATE', max(1.0, wait))
+                raise _slow_down(got, reason)
             raise SpotifyError(message or f'Spotify answered {status}', status, reason)
         raise SpotifyError('Spotify refused the renewed sign-in', 401)

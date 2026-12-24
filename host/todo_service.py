@@ -95,6 +95,7 @@ class TodoService(AccountService):
         self.items: list[dict] | None = None  # the last list read from Google
         self.synced = ''                      # HH:MM of that read
         self.sent: tuple | None = None        # what the panel was sent last, to send only changes
+        self.wait_until = 0.0                 # Google is not asked before this: it is away, or asked for a pause
         self.state = {'problem': '', 'auth': False, 'items': [], 'synced': ''}
 
     def set_client(self, client_id: str, client_secret: str) -> None:
@@ -160,14 +161,14 @@ class TodoService(AccountService):
         stamp = self._stamp()
         if stamp != self.seen_file:  # signed in or out, or another client, from the editor
             self.seen_file = stamp
-            self.tasks, self.items, self.poll_at = None, None, 0.0
+            self.tasks, self.items, self.poll_at, self.wait_until = None, None, 0.0, 0.0
         if self.tasks is None:
             self.tasks = self._make_tasks()
         if self.tasks is not None and self.items is None and self.clock() >= self.poll_at:
             self._read_list()  # the ticks name tasks by handle: Google's ids come from a read
-        if self.tasks is not None and self.items is not None:
+        if self.tasks is not None and self.items is not None and self.clock() >= self.wait_until:
             changed = self._apply_ops()
-            if self.tasks is not None and (changed or self.clock() >= self.poll_at):
+            if self.tasks is not None and self.clock() >= self.wait_until and (changed or self.clock() >= self.poll_at):
                 self._read_list()
         self._send()
 
@@ -203,8 +204,10 @@ class TodoService(AccountService):
                 return went
             except google_tasks.GoogleError as error:
                 self._problem(str(error))
-                self.poll_at = self.clock() + RETRY_SECONDS
+                self._pause(error)
                 return went
+            except LookupError:
+                pass  # the list is gone: nothing left to clear, and the next read says so
             self.ops.pop(0)
             self.acked = max(self.acked, op['n'])
             went = True
@@ -214,7 +217,11 @@ class TodoService(AccountService):
         self.log(f'Google Tasks: {error}')
         self.tasks = None
         self._problem(str(error), auth=True)
-        self.poll_at = self.clock() + RETRY_SECONDS
+        self._pause(error)
+
+    def _pause(self, error: Exception) -> None:
+        """Ask Google nothing for a while, neither the list nor the ticks that wait."""
+        self.poll_at = self.wait_until = self.clock() + max(RETRY_SECONDS, getattr(error, 'wait', 0.0))
 
     def _read_list(self) -> None:
         self.poll_at = self.clock() + POLL_SECONDS
@@ -226,7 +233,7 @@ class TodoService(AccountService):
             return
         except (google_tasks.GoogleError, LookupError) as error:
             self._problem(str(error) if isinstance(error, google_tasks.GoogleError) else 'The task list is gone')
-            self.poll_at = self.clock() + RETRY_SECONDS
+            self._pause(error)
             return
         self.items, self.ids = panel_items(tasks)
         self.read_ack = acked  # until now the panel keeps showing its ticks itself: an older list must not undo them

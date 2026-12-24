@@ -3,8 +3,10 @@ exposes what the rest of the host expects, and shared code names no Windows API 
 import importlib
 from pathlib import Path
 import re
+import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'host'))
@@ -65,6 +67,15 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(set(windows_input.VK), set(input_common.KEY_NAMES))
         for name in ('IS_WINDOWS', 'MOUSE_OPERATIONS', 'WINDOW_OPERATIONS', 'child_names', 'dry_hotkey'):
             self.assertTrue(hasattr(windows_input, name), name)
+
+
+class ProcessTests(unittest.TestCase):
+    def test_a_taskkill_that_hangs_is_given_up(self):
+        from platform_windows import processes
+        with patch.object(processes.os, 'name', 'nt'), \
+                patch.object(processes.subprocess, 'run', side_effect=subprocess.TimeoutExpired('taskkill', 10)) as run:
+            processes.kill_tree(1234)
+        self.assertEqual(run.call_args.kwargs['timeout'], processes.TASKKILL_SECONDS)
 
 
 class LayeringTests(unittest.TestCase):

@@ -22,6 +22,7 @@ from platform_support import load
 
 LOGIN_SECONDS = 600      # a sign-in left open in the browser longer than this has to be started again
 RETRY_SECONDS = 15       # after the account could not be reached
+MAX_WAIT = 900           # the longest pause an account's Retry-After gets: a wrong one must not end the screen for days
 MAX_LINE = 1050          # bytes: the panel keeps a line in an 1100-byte buffer
 
 
@@ -79,6 +80,12 @@ def http_request(name: str, error_type, timeout: float, method: str, url: str, b
         return error.code, error.read(), dict(error.headers or {})
     except (urllib.error.URLError, OSError, ValueError) as error:
         raise error_type(f'{name} could not be reached: {getattr(error, "reason", error)}') from None
+
+
+def retry_after(headers: dict, default: float) -> float:
+    """The seconds an account asks to wait: its Retry-After, 1 to MAX_WAIT. `default` without one, or when it is a date."""
+    asked = next((str(value).strip() for key, value in headers.items() if key.lower() == 'retry-after'), '')
+    return min(MAX_WAIT, max(1.0, float(asked) if asked.isdecimal() else default))
 
 
 def json_answer(raw: bytes, kinds=dict):

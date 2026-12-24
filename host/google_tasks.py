@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import urllib.parse
 
-from account_service import http_request, json_answer, oauth_answer, start_oauth
+from account_service import http_request, json_answer, oauth_answer, retry_after, start_oauth
 
 AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth'
 TOKEN_URL = 'https://oauth2.googleapis.com/token'
@@ -21,26 +21,51 @@ REVOKE_URL = 'https://oauth2.googleapis.com/revoke'
 API = 'https://tasks.googleapis.com/tasks/v1'
 SCOPE = 'https://www.googleapis.com/auth/tasks'
 TIMEOUT = 15
+RATE_SECONDS = 60  # the pause after a refusal for too many requests that names none
+RATE_REASONS = {'rateLimitExceeded', 'userRateLimitExceeded', 'quotaExceeded', 'dailyLimitExceeded', 'RATE_LIMIT_EXCEEDED',
+                'RESOURCE_EXHAUSTED'}
 MARKS = ('!', '⭐', '★', '☆')  # ! ⭐ ★ ☆ at the start of a title: important
 
 
 class GoogleError(Exception):
-    """Google could not be reached or refused a call; the next try may work."""
+    """Google could not be reached or refused a call; the next try may work, after `wait` seconds when Google asks for a pause."""
+
+    def __init__(self, message: str, wait: float = 0.0):
+        super().__init__(message)
+        self.wait = wait
 
 
 class GoogleAuthError(GoogleError):
     """The sign-in is missing, was withdrawn or expired: only signing in again helps."""
 
 
-def http_fetch(method: str, url: str, body: bytes | None = None, headers: dict | None = None) -> tuple[int, bytes]:
-    """One HTTPS request: (status, body). Network trouble raises GoogleError."""
-    return http_request('Google', GoogleError, TIMEOUT, method, url, body, headers)[:2]
+def http_fetch(method: str, url: str, body: bytes | None = None, headers: dict | None = None) -> tuple[int, bytes, dict]:
+    """One HTTPS request: (status, body, headers). Network trouble raises GoogleError."""
+    return http_request('Google', GoogleError, TIMEOUT, method, url, body, headers)
+
+
+def _exchange(fetch, method: str, url: str, body: bytes | None, headers: dict) -> tuple[int, dict]:
+    """(status, JSON answer). GoogleError with a wait when Google asks for fewer requests, which it does with a 429 or,
+    in the older form, a 403 that a missing permission shares."""
+    status, raw, *rest = fetch(method, url, body, headers)  # the headers may be left out
+    data = json_answer(raw)
+    if status == 429 or (status == 403 and _reasons(data) & RATE_REASONS):
+        raise GoogleError('Google asks Tessera to slow down', retry_after(rest[0] if rest else {}, RATE_SECONDS))
+    return status, data
+
+
+def _reasons(data: dict) -> set[str]:
+    """Google's own words for a refusal, from the old (`errors`) and the new (`status`, `details`) form of an answer."""
+    error = data.get('error')
+    if not isinstance(error, dict):
+        return set()
+    items = [item for name in ('errors', 'details') if isinstance(error.get(name), list) for item in error[name]]
+    return {str(item.get('reason')) for item in items if isinstance(item, dict)} | {str(error.get('status'))}
 
 
 def _post_form(fetch, url: str, fields: dict) -> tuple[int, dict]:
-    status, raw = fetch('POST', url, urllib.parse.urlencode(fields).encode('ascii'),
-                        {'Content-Type': 'application/x-www-form-urlencoded'})
-    return status, json_answer(raw)
+    return _exchange(fetch, 'POST', url, urllib.parse.urlencode(fields).encode('ascii'),
+                     {'Content-Type': 'application/x-www-form-urlencoded'})
 
 
 def clean_client(client_id: str, client_secret: str) -> tuple[str, str]:
@@ -115,19 +140,19 @@ class GoogleTasks:
             if body is not None:
                 headers['Content-Type'] = 'application/json'
                 data = json.dumps(body).encode('utf-8')
-            status, raw = self.fetch(method, url, data, headers)
+            status, answer = _exchange(self.fetch, method, url, data, headers)
             if status == 401 and attempt == 0:  # the hour-long access token ran out: renew it once
                 self.access_token = ''
                 continue
             if status == 401 or status == 403:
-                reason = json_answer(raw).get('error', {})
+                reason = answer.get('error', {})
                 message = reason.get('message') if isinstance(reason, dict) else ''
                 raise GoogleAuthError(f'Google Tasks refused Tessera: {message or status}')
             if status == 404:
                 raise LookupError(path)
             if status >= 300:
                 raise GoogleError(f'Google Tasks answered {status}')
-            return json_answer(raw)
+            return answer
         raise GoogleError('Google Tasks refused the renewed sign-in')
 
     def tasks(self) -> list[dict]:

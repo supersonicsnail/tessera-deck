@@ -52,25 +52,29 @@ def check_settings(settings) -> None:
 
 def _lines(text: str):
     """Unfolded property lines: a line that starts with a space or a tab continues the one before."""
-    lines: list[str] = []
+    lines: list[list[str]] = []  # joined at the end: an attachment is folded into many thousands of pieces
     for raw in text.replace('\r\n', '\n').replace('\r', '\n').split('\n'):
         if raw[:1] in (' ', '\t') and lines:
-            lines[-1] += raw[1:]
+            lines[-1].append(raw[1:])
         elif raw:
-            lines.append(raw)
-    return lines
+            lines.append([raw])
+    return [''.join(pieces) for pieces in lines]
 
 
 def _property(line: str):
     """'DTSTART;TZID=Europe/Oslo:20261113T090000' -> ('DTSTART', {'TZID': 'Europe/Oslo'}, '20261113T090000')."""
     # The value starts at the first ':' outside double quotes: Outlook writes TZID="(UTC+01:00) Amsterdam ...".
-    quoted, split = False, len(line)
-    for index, char in enumerate(line):
-        if char == '"':
-            quoted = not quoted
-        elif char == ':' and not quoted:
-            split = index
-            break
+    split = line.find(':')
+    if split < 0:
+        split = len(line)
+    elif '"' in line[:split]:
+        quoted, split = False, len(line)
+        for index, char in enumerate(line):
+            if char == '"':
+                quoted = not quoted
+            elif char == ':' and not quoted:
+                split = index
+                break
     head, value = line[:split], line[split + 1:]
     name, *params = head.split(';')
     return name.upper(), dict(param.partition('=')[::2] for param in params), value
@@ -180,17 +184,23 @@ def _by_day(rule: dict) -> list[tuple[int, int]]:
     return pairs
 
 
-def _month_days(rule: dict, by_day: list, first: date, year: int, month: int) -> list[date]:
+def _numbers(rule: dict, name: str, most: int) -> list[int]:
+    """BYMONTHDAY or BYSETPOS, duplicates dropped: however long the list is, few numbers are left for each month."""
+    numbers = sorted({int(item) for item in rule.get(name, '').split(',') if item})
+    if any(abs(number) > most for number in numbers):
+        raise ValueError(f'{name} out of range')
+    return numbers
+
+
+def _month_days(by_day: list, month_days: list[int], positions: list[int], year: int, month: int) -> list[date]:
     """The days a monthly rule names in one month, in order: _starts stops at the first one past the window."""
     if not by_day:
         last = (date(year + month // 12, month % 12 + 1, 1) - timedelta(days=1)).day
-        wanted = (int(value) for value in str(rule.get('BYMONTHDAY', first.day)).split(',') if value)
-        numbers = sorted(last + item + 1 if item < 0 else item for item in wanted)  # -1: the last day
+        numbers = sorted({last + item + 1 if item < 0 else item for item in month_days})  # -1: the last day
         return [date(year, month, number) for number in numbers if 1 <= number <= last]
     # BYDAY=2TU is one day; a bare BYDAY=FR is every Friday, which BYSETPOS (-1: the last) narrows.
     found = {_nth_weekday(year, month, weekday, each) for nth, weekday in by_day for each in ([nth] if nth else range(1, 6))}
     days = sorted(day for day in found if day)
-    positions = [int(value) for value in str(rule.get('BYSETPOS', '')).split(',') if value]
     if not positions:
         return days
     indexes = {position - 1 if position > 0 else position for position in positions if position}
@@ -233,6 +243,10 @@ def _starts(event: dict, until: datetime, budget: list | None = None):
     count = int(rule['COUNT']) if rule.get('COUNT', '').isdigit() else None
     end, by_day = _until(rule), _by_day(rule)
     days = sorted({weekday for _, weekday in by_day}) or [first.weekday()]
+    monthly = frequency == 'MONTHLY'  # read once here, not again for each month
+    month_days = _numbers(rule, 'BYMONTHDAY', 31) if monthly and not by_day else []
+    positions = _numbers(rule, 'BYSETPOS', 366) if monthly and by_day else []
+    work = 1 + len(by_day) + len(month_days) + len(positions)  # a month with many items is that much more work
     skip, made = _periods_to_skip(frequency, interval, first, (until - LOOK_AHEAD * 2).date(), by_day, days, count is not None)
 
     def period(step: int) -> list[date]:
@@ -244,7 +258,7 @@ def _starts(event: dict, until: datetime, budget: list | None = None):
             monday = first - timedelta(days=first.weekday()) + timedelta(weeks=step * interval)
             return [monday + timedelta(days=weekday) for weekday in days]
         if frequency == 'MONTHLY':
-            return _month_days(rule, by_day, first, *_add_months(first, step * interval))
+            return _month_days(by_day, month_days or [first.day], positions, *_add_months(first, step * interval))
         try:
             return [first.replace(year=first.year + step * interval)]
         except ValueError:  # 29 February
@@ -253,7 +267,7 @@ def _starts(event: dict, until: datetime, budget: list | None = None):
     def candidates():
         for step in range(skip, skip + MAX_PERIODS):
             if budget is not None:
-                budget[0] -= 1 + len(by_day)  # a month of BYDAY items is that much more work
+                budget[0] -= work
                 if budget[0] < 0:
                     raise OverflowError('The calendar repeats too much')
             if frequency not in FREQUENCIES:
@@ -275,10 +289,11 @@ def _starts(event: dict, until: datetime, budget: list | None = None):
         yield moment
 
 
-def upcoming(text: str, now: datetime) -> list[dict]:
-    """The events from twelve hours ago to two days ahead, sorted, as {'start', 'end', 'summary', 'all_day'}."""
+def upcoming(calendar: str | list[dict], now: datetime) -> list[dict]:
+    """The events from twelve hours ago to two days ahead, sorted, as {'start', 'end', 'summary', 'all_day'}.
+    `calendar` is the iCal text, or what _events made of it."""
     until = now + LOOK_AHEAD
-    events = _events(text)
+    events = _events(calendar) if isinstance(calendar, str) else calendar
     moved = {(event.get('uid'), event['recurrence']) for event in events if 'recurrence' in event}
     found, budget = [], [MAX_STEPS]
     for event in events:
@@ -353,11 +368,11 @@ class Feed:
         self._opener, self._clock = opener, clock
         self._lock = threading.Lock()
         self._url = None
-        self._text = None
+        self._calendar: list[dict] | None = None  # every event of the last good read, taken apart on the refresh thread
         self._error = ''
         self._next = 0.0
         self._busy = False
-        self._parsed = (None, None, None)  # (text, minute, events): read once a minute, not on every refresh
+        self._parsed = (None, None, None)  # (calendar, minute, upcoming events): worked out once a minute, not on every call
 
     def events(self, settings: dict | None, now: datetime) -> tuple[list[dict] | None, str]:
         """The upcoming events and an error text; (None, '') without an address. Starts a refresh when due."""
@@ -366,25 +381,25 @@ class Feed:
             return None, ''
         with self._lock:
             if url != self._url:
-                self._url, self._text, self._error, self._next = url, None, '', 0.0
+                self._url, self._calendar, self._error, self._next = url, None, '', 0.0
             if self._clock() >= self._next and not self._busy:
                 self._busy = True
                 threading.Thread(target=self._refresh, args=(url,), name='calendar', daemon=True).start()
-            text, error = self._text, self._error
-        if text is None:
+            calendar, error = self._calendar, self._error
+        if calendar is None:
             return None, error or 'Reading the calendar …'
         minute = now.replace(second=0, microsecond=0)
-        if self._parsed[0] is text and self._parsed[1] == minute:
+        if self._parsed[0] is calendar and self._parsed[1] == minute:
             return self._parsed[2], ''
         try:
-            found = upcoming(text, minute)
-            self._parsed = (text, minute, found)
+            found = upcoming(calendar, minute)
+            self._parsed = (calendar, minute, found)
             return found, ''
         except (ValueError, KeyError, IndexError, OSError, OverflowError) as exc:
             return None, f'The calendar could not be read: {exc}'[:60]
 
     def _refresh(self, url: str) -> None:
-        text, error = None, ''
+        calendar, error = None, ''
         try:
             request = urllib.request.Request(fetch_url(url), headers={'User-Agent': 'Tessera'})
             with self._opener(request, timeout=10) as response:
@@ -393,17 +408,19 @@ class Feed:
                 error = f'The calendar is over {MAX_BYTES >> 20} MB'  # short: the panel cuts the text at 60 characters
             else:
                 text = data.decode('utf-8', 'replace')
-            if text is not None and 'BEGIN:VCALENDAR' not in text[:2000].upper():
-                text, error = None, 'That address is not an iCal calendar'
+                if 'BEGIN:VCALENDAR' in text[:2000].upper():
+                    calendar = _events(text)
+                else:
+                    error = 'That address is not an iCal calendar'
         except Exception as exc:  # any failure must clear _busy below, or the calendar would never refresh again
             error = f'Could not read the calendar: {exc}'[:60]
         with self._lock:
             if url == self._url:
-                if text is not None:
-                    self._text, self._error = text, ''
-                elif self._text is None:
+                if calendar is not None:
+                    self._calendar, self._error = calendar, ''
+                elif self._calendar is None:
                     self._error = error
-                self._next = self._clock() + (REFRESH_SECONDS if text is not None else RETRY_SECONDS)
+                self._next = self._clock() + (REFRESH_SECONDS if calendar is not None else RETRY_SECONDS)
             else:  # the address changed while this ran: fetch the new one on the next call, not in 5 minutes
                 self._next = 0.0
             self._busy = False

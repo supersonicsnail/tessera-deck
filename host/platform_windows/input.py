@@ -144,14 +144,20 @@ def _extended_flag(vk):
 
 
 def send_hotkey(combo):
-    pressed = []
+    pressed, error = [], None
     try:
         for vk in parse_hotkey(combo):
             _key(vk=vk, flags=_extended_flag(vk))
             pressed.append(vk)
-    finally:
-        for vk in reversed(pressed):
+    except OSError as exc:
+        error = exc
+    for vk in reversed(pressed):  # every one, also after a release that failed: Ctrl must not stay down
+        try:
             _key(vk=vk, flags=KEYEVENTF_KEYUP | _extended_flag(vk))
+        except OSError as exc:
+            error = error or exc
+    if error:
+        raise error
 
 
 TEXT_KEYS = {'\n': 0x0D, '\t': 0x09}  # a unicode U+000A is no Enter for browsers and chat boxes: press the real key

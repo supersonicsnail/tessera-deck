@@ -38,11 +38,14 @@ from account_service import MAX_LINE, fit_line, oauth_answer, panel_line, start_
 MAX_LANES = 6               # DECK_T3_MAX in esp/main/deck_model.h
 RECENT_SECONDS = 3 * 3600   # a finished thread stays on the screen this long
 MAX_REPLY = 64 * 1024       # register and token answers are a few hundred bytes
+MAX_ANSWER = 8 * 1024 * 1024  # one answer of the MCP endpoint; a thread's latest messages are far smaller
 MAX_REDIRECT = 4096         # the address the browser lands on after approving, pasted by the user
 MAX_QUESTIONS = 3           # DECK_T3_QUESTIONS_MAX
 MAX_OPTIONS = 4             # DECK_T3_OPTIONS_MAX
 TEXT_CHUNK = 700            # characters of message text per AD_T3_TEXT line (escaping can grow it)
 TEXT_MAX = 6000             # the longest message the panel scrolls through; longer ones end with a note
+TEXT_PIECES = 64            # the most AD_T3_TEXT lines the panel takes for one message
+TEXT_REST = '\n\n… the rest is in T3 Code'
 SNOOZES = {'1h': 3600, '3h': 3 * 3600}  # and 'morning': the next 9:00 on the host's clock
 MORNING_HOUR = 9
 LIST_EVERY = 2.0            # seconds between thread-list polls
@@ -109,7 +112,10 @@ class McpClient:
             with self._open(request, timeout=self.timeout) as reply:
                 self.session = reply.headers.get('Mcp-Session-Id') or self.session
                 kind = reply.headers.get('Content-Type', '')
-                body = reply.read().decode('utf-8', 'replace')
+                raw = reply.read(MAX_ANSWER + 1)
+                if len(raw) > MAX_ANSWER:
+                    raise T3Error(f'T3 Code sent more than {MAX_ANSWER >> 20} MB')
+                body = raw.decode('utf-8', 'replace')
         except urllib.error.HTTPError as error:
             if error.code in (401, 403):
                 raise T3AuthError('T3 Code needs Tessera approved again') from None
@@ -280,19 +286,21 @@ def pick_threads(threads: list[dict], waiting: set[str], now: float) -> list[dic
     return [dict(thread, _state=state) for state, thread in shown[:MAX_LANES]]
 
 
-def lanes_payload(threads: list[dict], projects: dict, activity: dict) -> str:
-    """AD_T3: one lane per shown thread. `activity` maps a thread id to its latest line of work."""
+def lanes_payload(threads: list[dict], projects: dict, activity: dict, **extra) -> str:
+    """AD_T3: one lane per shown thread. `activity` maps a thread id to its latest line of work; `extra` are fields
+    beside the lanes, which must fit the line too."""
     def build(sizes) -> str:
-        work, title = sizes
+        work, title, project = sizes
         lanes = []
         for thread in threads:
             stamp = _when(thread.get('updatedAt', ''))
             lanes.append({'id': handle(thread['threadId']), 'n': _clip(thread.get('title') or 'Untitled', title),
-                          'p': _clip(projects.get(thread.get('projectId'), ''), 24), 's': STATES[thread['_state']],
+                          'p': _clip(projects.get(thread.get('projectId'), ''), project), 's': STATES[thread['_state']],
                           'x': _clip(activity.get(thread['threadId'], ''), work), **({'at': _clock(stamp)} if stamp else {})})
-        return _line({'t3': lanes})
+        return _line({'t3': lanes, **extra})
 
-    return fit_line(((72, 48), (36, 36), (16, 16), (0, 12)), build)
+    # The last sizes hold six lanes of emoji (twelve bytes each when escaped) and the fields of a history page.
+    return fit_line(((72, 48, 24), (36, 36, 24), (16, 16, 24), (0, 12, 24), (0, 12, 12), (0, 8, 6), (0, 4, 4)), build)
 
 
 def snooze_until(choice: str, now: float) -> str | None:
@@ -321,6 +329,9 @@ def request_key(request: dict) -> str:
 def detail_payload(thread: dict, projects: dict, request: dict | None, suggestion: str = '') -> str:
     """AD_T3_DETAIL: the opened thread, its waiting question(s) and T3's suggested next message, if it has one."""
     questions = (request or {}).get('questions', [])[:MAX_QUESTIONS]
+    # The panel refuses the whole line for a question without options, and could not answer it anyway.
+    if not all(question.get('options') for question in questions):
+        questions = []
 
     def build(sizes) -> str:
         title, project, reply, text, header, label = sizes
@@ -345,7 +356,7 @@ def text_payloads(thread_id: str, text: str) -> list[str]:
     """AD_T3_TEXT lines carrying the latest message, cut where a panel line still holds the escaped piece."""
     text = (text or '').strip()
     if len(text) > TEXT_MAX:
-        text = text[:TEXT_MAX].rstrip() + '\n\n… the rest is in T3 Code'
+        text = text[:TEXT_MAX].rstrip() + TEXT_REST
     pieces, rest = [], text
     while rest:
         size = TEXT_CHUNK
@@ -353,6 +364,8 @@ def text_payloads(thread_id: str, text: str) -> list[str]:
             size -= 40
         pieces.append(rest[:size])
         rest = rest[size:]
+    if len(pieces) > TEXT_PIECES:  # mostly emoji: each takes twelve bytes
+        pieces = [*pieces[:TEXT_PIECES - 1], TEXT_REST]
     pieces = pieces or ['']
     tag = handle(thread_id)
     return [_line({'id': tag, 'i': index, 'n': len(pieces), 't': piece}) for index, piece in enumerate(pieces)]
@@ -608,9 +621,8 @@ class T3Link:
             return self._history_page(cursors[:-1]) if len(cursors) == 2 else self._history_page([0])
         self.cursors, self.next_cursor = cursors, page.get('nextCursor')
         self.history = {handle(t['threadId']): t['threadId'] for t in rows}
-        payload = json.loads(lanes_payload(rows, self.projects, {}))
-        payload.update(history=True, prev=len(cursors) > 1, more=self.next_cursor is not None)
-        self.send('AD_T3', _line(payload))
+        self.send('AD_T3', lanes_payload(rows, self.projects, {}, history=True, prev=len(cursors) > 1,
+                                         more=self.next_cursor is not None))
 
     def act(self, message: dict) -> str:
         """Carry out one tap from the panel. Returns '' or a short reason it could not be done, for a notice."""

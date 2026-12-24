@@ -347,12 +347,37 @@ class TextTest(unittest.TestCase):
         text = ''.join(json.loads(line)['t'] for line in lines)
         self.assertTrue(text.endswith('the rest is in T3 Code'))
 
+    def test_a_message_of_emoji_stays_within_the_pieces_the_panel_takes(self):
+        lines = t3_link.text_payloads('d', '\U0001F680' * 6000)
+        self.assertTrue(all(len(line) <= t3_link.MAX_LINE for line in lines))
+        pieces = [json.loads(line) for line in lines]
+        self.assertEqual(len(pieces), t3_link.TEXT_PIECES)
+        self.assertEqual({piece['n'] for piece in pieces}, {t3_link.TEXT_PIECES})
+        self.assertTrue(pieces[-1]['t'].endswith('the rest is in T3 Code'))
+
+    def test_a_question_without_options_is_left_out_so_the_thread_still_opens(self):
+        waiting = dict(thread('a', 'Port', 'running'), _state='waiting')
+        free = {'requestId': 'r', 'questions': [*REQUEST['questions'], {'header': 'Name', 'question': 'Which name?', 'options': []}]}
+        payload = json.loads(t3_link.detail_payload(waiting, {}, free))
+        self.assertNotIn('q', payload)
+        self.assertNotIn('k', payload)
+        self.assertIn('q', json.loads(t3_link.detail_payload(waiting, {}, REQUEST)))
+
     def test_an_empty_message_still_tells_the_panel(self):
         self.assertEqual([json.loads(line) for line in t3_link.text_payloads('d', '')],
                          [{'id': t3_link.handle('d'), 'i': 0, 'n': 1, 't': ''}])
 
 
 class HistoryAndTilesTest(unittest.TestCase):
+    def test_a_history_page_of_emoji_fits_the_line_with_its_page_fields(self):
+        rows = [thread(f's{i}', '\U0001F680' * 80, 'completed', settled=True) for i in range(t3_link.MAX_LANES)]
+        link, sent = link_with(FakeT3([], settled_pages={0: {'threads': rows, 'nextCursor': 6}}))
+        link.projects = {'p1': '\U0001F680' * 40}
+        link.act({'do': 'settled', 'id': ''})
+        cmd, payload = sent[-1]
+        self.assertEqual((cmd, len(payload['t3']), payload['history'], payload['more']), ('AD_T3', 6, True, True))
+        self.assertLessEqual(len(json.dumps(payload, separators=(',', ':'))), t3_link.MAX_LINE)
+
     def test_settled_history_paging_and_restore(self):
         page0 = [thread('s1', 'Old fix', 'completed', settled=True),
                  thread('s2', 'Older fix', 'completed', settled=True)]
@@ -475,6 +500,10 @@ class McpClientTest(unittest.TestCase):
             return FakeReply(json.dumps({'jsonrpc': '2.0', 'id': body.get('id'), 'result': result}), session='s')
         with self.assertRaisesRegex(t3_link.T3Error, 'Thread not found'):
             t3_link.McpClient('http://t3/mcp', 'tok', opener=failing).call('t3_thread_read', {})
+
+    def test_an_answer_without_end_is_refused(self):
+        with patch.object(t3_link, 'MAX_ANSWER', 1000), self.assertRaisesRegex(t3_link.T3Error, 'sent more than'):
+            t3_link.McpClient('http://t3/mcp', 'tok', opener=lambda request, timeout: FakeReply('x' * 2000)).call('t3_thread_list', {})
 
     def test_login_checks_the_state(self):
         def opener(request, timeout):

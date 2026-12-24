@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import io
 from pathlib import Path
 import sys
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -60,6 +61,24 @@ class ReadingTests(unittest.TestCase):
                 list(calendar_feed._starts(hostile, NOW, budget))
         with self.assertRaises(ValueError):  # BYDAY=99MO is no rule
             list(calendar_feed._starts({'start': NOW, 'rrule': {'FREQ': 'MONTHLY', 'BYDAY': '99MO'}}, NOW))
+
+    def test_long_lists_of_month_days_and_positions_count_once_and_against_the_budget(self):
+        days = ','.join(['13', '-1'] * 5000)
+        self.assertEqual(summaries(ics(['DTSTART:20261013T120000', f'RRULE:FREQ=MONTHLY;BYMONTHDAY={days};COUNT=3', 'SUMMARY:Pay'])),
+                         [('Fri 12:00', 'Pay')], 'a day named twice is one of the COUNT')
+        for rule, items in (({'FREQ': 'MONTHLY', 'BYMONTHDAY': days, 'COUNT': '9999'}, 2),
+                            ({'FREQ': 'MONTHLY', 'BYDAY': 'FR', 'BYSETPOS': ','.join(['1', '-1'] * 5000), 'COUNT': '9999'}, 3)):
+            budget = [10 * (1 + items)]
+            with self.assertRaises(OverflowError):
+                list(calendar_feed._starts({'start': datetime(1990, 1, 1), 'rrule': rule}, NOW, budget))
+            self.assertEqual(budget[0], -(1 + items), 'ten months are walked, not one more')
+        for rule in ({'BYMONTHDAY': '32'}, {'BYDAY': 'FR', 'BYSETPOS': '367'}):
+            with self.assertRaises(ValueError):
+                list(calendar_feed._starts({'start': NOW, 'rrule': {'FREQ': 'MONTHLY', **rule}}, NOW))
+
+    def test_a_line_folded_into_very_many_pieces_is_joined(self):
+        self.assertEqual(calendar_feed._lines('A:1\r\n' + ' x\r\n' * 200_000 + 'B:2'), ['A:1' + 'x' * 200_000, 'B:2'])
+        self.assertEqual(calendar_feed._property('SUMMARY:He said "at 9:00"'), ('SUMMARY', {}, 'He said "at 9:00"'))
 
     def test_utc_times_are_shown_in_local_time(self):
         utc = datetime(2026, 11, 13, 9, 0, tzinfo=timezone.utc)
@@ -176,7 +195,6 @@ class FeedTests(unittest.TestCase):
         self.fail('the calendar refresh did not finish')
 
     def test_a_new_address_set_during_a_fetch_is_read_right_after_it(self):
-        import threading
         release, asked = threading.Event(), []
 
         def opener(request, timeout):
@@ -228,6 +246,23 @@ class FeedTests(unittest.TestCase):
         feed.events({'url': 'https://example.com/b.ics'}, NOW)
         self.settle(feed)
         self.assertEqual(feed.events({'url': 'https://example.com/b.ics'}, NOW), (None, 'The calendar is over 16 MB'))
+
+    def test_a_calendar_is_taken_apart_once_and_off_the_callers_thread(self):
+        settings, threads = {'url': 'https://example.com/a.ics'}, []
+        real = calendar_feed._events
+
+        def events(text):
+            threads.append(threading.current_thread())
+            return real(text)
+        feed = calendar_feed.Feed(lambda request, timeout: Reply(ics(['DTSTART:20261113T110000', 'SUMMARY:Lunch']).encode()),
+                                  clock=lambda: 0.0)
+        with patch.object(calendar_feed, '_events', events):
+            feed.events(settings, NOW)
+            self.settle(feed)
+            for minutes in range(3):
+                self.assertEqual(feed.events(settings, NOW + timedelta(minutes=minutes))[0][0]['summary'], 'Lunch')
+        self.assertEqual(len(threads), 1)
+        self.assertIsNot(threads[0], threading.current_thread())
 
     def test_a_page_that_is_no_calendar_says_so(self):
         feed = calendar_feed.Feed(lambda request, timeout: Reply(b'<html>sign in</html>'))
