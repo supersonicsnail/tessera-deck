@@ -7,6 +7,7 @@ idf_component_register(
         "frame_bench.cpp"
         "link_commands.c"
         "wifi_service.c"
+        "speed_bench.c"
         "link/host_link.c"
         "link/link_server.c"
         "link/link_store.c"
@@ -52,6 +53,7 @@ idf_component_register(
         esp_netif
         esp_event
         lwip
+        esp_driver_jpeg
 )
 
 # Opt in only on the unattended hardware test bench.

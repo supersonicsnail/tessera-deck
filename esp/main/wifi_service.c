@@ -710,6 +710,7 @@ static void announce(void)
         ESP_LOGW(TAG, "mDNS did not start: the laptop can still connect by address");
     }
     link_server_start(LINK_PORT);
+    extern void speed_bench_start(void); speed_bench_start();
     s_announced = true;
 }
 
