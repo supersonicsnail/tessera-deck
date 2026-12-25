@@ -1,0 +1,12 @@
+{
+  "name": "tessera-bench-smoke",
+  "private": true,
+  "type": "module",
+  "description": "Uses the Workbench in a real browser, with a pretend PC; CI runs it (.github/workflows/bench-smoke.yml).",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "dependencies": {
+    "@playwright/test": "1.55.1"
+  }
+}

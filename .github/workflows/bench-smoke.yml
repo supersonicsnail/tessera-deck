@@ -1,0 +1,49 @@
+name: Workbench test
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - 'host/editor/bench/**'
+      - 'host/profiles.default.json'
+      - 'vendor/lucide/**'
+      - 'tests/bench_smoke/**'
+      - '.github/workflows/bench-smoke.yml'
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bench:
+    name: Workbench in a real browser (${{ matrix.part }} of 4)
+    runs-on: ubuntu-latest  # only the page is tested, with a pretend PC; editor-smoke.yml starts the real host on Windows
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    defaults:
+      run:
+        working-directory: tests/bench_smoke
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - name: Install Playwright (exact version from package.json)
+        run: |
+          npm install --no-audit --no-fund
+          npx playwright install --only-shell chromium
+      - name: Use the Workbench
+        run: npx playwright test --shard=${{ matrix.part }}/4 --workers=2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: bench-smoke-${{ matrix.part }}
+          path: tests/bench_smoke/test-results/
