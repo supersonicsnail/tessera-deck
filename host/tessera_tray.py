@@ -241,15 +241,39 @@ class TrayApp:
         except Exception as exc:  # surfaced as a tray notification, never a crash
             self.warn(exc)
 
+    def make_keys(self, *_):
+        now = time.monotonic()
+        if now - getattr(self, 'grab_asked', -10.0) < 2.0:
+            return
+        self.grab_asked = now
+        self.launch_app('--grab')
+
+    def listen_for_shortcut(self):
+        """Ctrl+Alt+K opens "Make keys from Windows". Another program may own the shortcut; the menu entry still works."""
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.WinDLL('user32', use_last_error=True)
+        if not user32.RegisterHotKey(None, 1, 0x4003, ord('K')):  # MOD_NOREPEAT | MOD_CONTROL | MOD_ALT
+            return
+        message = wintypes.MSG()
+        # Windows sends the shortcut to the thread that registered it
+        while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
+            if message.message == 0x0312:  # WM_HOTKEY
+                self.background(self.make_keys)
+
     def open_editor(self, *_):
         now = time.monotonic()
         if now - getattr(self, 'editor_asked', -10.0) < 2.0:  # a double click is one request
             return
         self.editor_asked = now
+        self.launch_app('--editor')
+
+    @staticmethod
+    def launch_app(what):
         pythonw = venv_python(ROOT, True)
         executable = str(pythonw if pythonw.is_file() else sys.executable)
         flags = NO_WINDOW | DETACHED
-        subprocess.Popen([executable, str(ROOT / 'host/tessera_app.py'), '--editor'], cwd=ROOT, creationflags=flags)
+        subprocess.Popen([executable, str(ROOT / 'host/tessera_app.py'), what], cwd=ROOT, creationflags=flags)
 
     def host(self, *steps):
         """Run host steps one at a time. A second click while one runs is dropped: two starts made two hosts,
@@ -454,6 +478,7 @@ class TrayApp:
         yield pystray.MenuItem(version_text(self.status), None, enabled=False)
         yield pystray.Menu.SEPARATOR
         yield pystray.MenuItem('Open editor', self.open_editor, default=True)
+        yield pystray.MenuItem('Make keys from Windows', self.make_keys)
         yield pystray.MenuItem('Profiles', pystray.Menu(self.profile_items), enabled=running)
         yield pystray.MenuItem('Brightness', pystray.Menu(self.brightness_items))
         yield pystray.Menu.SEPARATOR
@@ -576,6 +601,8 @@ class TrayApp:
     def run(self):
         self.start_host()
         threading.Thread(target=self.poll, daemon=True).start()
+        if IS_WINDOWS:
+            threading.Thread(target=self.listen_for_shortcut, name='shortcut', daemon=True).start()
         self.icon.run()
 
 

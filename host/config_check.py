@@ -24,7 +24,7 @@ ACTION_FIELDS = {'hotkey': 'keys', 'text': 'text', 'open': 'target', 'shell': 'c
                  'press': 'id', 'set': 'variable', 'audio': 'target', 'counter': 'name', 'timer': 'name', 'plugin': 'plugin', 'mouse': 'op', 'screen': 'show',
                  'folder': 'page', 'back': None, 'home': None, 'state': 'button', 'profile_lock': None,
                  'clipboard': 'text', 'window': 'op', 'toggle': 'variable', 'panel_lock': None,
-                 'homeassistant': 'action', 'media': 'op', 'remote_media': 'op'}
+                 'homeassistant': 'action', 'media': 'op', 'remote_media': 'op', 'button': 'name'}
 # A Home Assistant step comes from a profile file saved by the Wi-Fi beta, whose panel sends it. This version keeps it
 # in the file and skips it when the key runs. Like the beta, it allows one only in a key's own press, hold and double
 # lists. The beta's limits for one page (24 steps, 4,096 bytes) are not checked here.
@@ -99,6 +99,18 @@ def _check_plugin(action, pages, profiles):
 def _check_clipboard(action, pages, profiles):
     if type(action.get('paste', False)) is not bool:
         raise ValueError('clipboard: paste must be true or false')
+
+
+def _check_grabbed_button(action, pages, profiles):
+    process, names = action.get('process'), action.get('names', [])
+    if not isinstance(process, str) or not process.strip() or len(process) > 260:
+        raise ValueError('button: needs the program the button is in')
+    texts = [action['name'], *(action.get(field, '') for field in ('control', 'automation_id', 'window'))]
+    if not action['name'].strip() or any(not isinstance(text, str) or len(text) > 200 for text in texts):
+        raise ValueError('button: name, control, automation_id and window must be text of at most 200 characters')
+    if (not isinstance(names, list) or len(names) > 8
+            or any(not isinstance(name, str) or not name or len(name) > 200 for name in names)):
+        raise ValueError('button: names must be a list of at most 8 names')
 
 
 def _check_window(action, pages, profiles):
@@ -222,7 +234,8 @@ ACTION_CHECKS = {'press': _check_press, 'state': _alone(_check_state_action), 'h
                  'timer': _check_timer_action, 'audio': _alone(check_audio), 'media': _alone(check_media), 'remote_media': _check_remote_media,
                  'delay': _check_delay,
                  'shell': _alone(_check_timeout), 'script': _check_script, 'http': _check_http_action, 'clipboard': _check_clipboard,
-                 'window': _check_window, 'toggle': _check_toggle, 'set': _check_set, 'panel_lock': _check_panel_lock}
+                 'window': _check_window, 'toggle': _check_toggle, 'set': _check_set, 'panel_lock': _check_panel_lock,
+                 'button': _check_grabbed_button}
 
 
 def _check_action(action, pages, profiles):

@@ -1,0 +1,114 @@
+"""The key grid and the typed words of "Grab it from Windows" (host/editor/grab), run in node."""
+import json
+import shutil
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'host'))
+import config_check  # noqa: E402
+
+HARNESS = r'''
+const fs=require('fs'),vm=require('vm'),root=process.argv[1];
+for(const name of ['model','words'])vm.runInThisContext(fs.readFileSync(`${root}/host/editor/grab/${name}.js`,'utf8'));
+const M=GrabModel,W=GrabWords;
+const key=(id,label,more={})=>({id,label,icon:'ok',color:'#64B5F6',actions:[{type:'open',target:label+'.exe'}],...more});
+const make=(main,pinned=[key(28,'Home')],other=[])=>({default_profile:'main',profiles:{main:{match:[],pinned,pinned_grid:[7,4],grids:{main:[7,4],other:[7,4]},pages:{main,other}}}});
+const labels=(config,page='main')=>Object.fromEntries(M.at(config,page).flatMap((p,i)=>p&&!p.covered?[[i+1,p.key.label]]:[]));
+const fails=run=>{try{run();return '';}catch(error){return error.message;}};
+const out=eval(`(()=>{${fs.readFileSync(0,'utf8')}})()`);
+process.stdout.write(JSON.stringify(out));
+'''
+
+
+class GrabTest(unittest.TestCase):
+    def node(self, script):
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('node is not installed')
+        result = subprocess.run([node, '-e', HARNESS, str(ROOT)], input=script, capture_output=True, text=True,
+                                encoding='utf-8', timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_swap_and_input_unchanged(self):
+        got = self.node('''const c=make([key(1,'A'),key(2,'B')]),before=JSON.stringify(c);
+            const swapped=M.move(c,'main',1,2),empty=M.move(c,'main',1,9);
+            M.put(c,'main',3,key(1,'C'));M.remove(c,'main',1);M.edit(c,'main',1,{label:'Z'});M.addPage(c);M.setScreen(c,'mixer',false);
+            return [labels(swapped),labels(empty),before===JSON.stringify(c)];''')
+        self.assertEqual(got, [{'1': 'B', '2': 'A', '28': 'Home'}, {'2': 'B', '9': 'A', '28': 'Home'}, True])
+
+    def test_wide_keys(self):
+        got = self.node('''const c=make([key(1,'Wide',{span:3}),key(5,'B'),key(6,'C')]);
+            const at=M.at(c,'main'),moved=M.move(c,'main',1,5),edge=M.move(c,'main',1,14);
+            return [at[1].covered,at[1].id,M.firstEmpty(c,'main'),labels(moved),labels(edge),
+              fails(()=>M.put(c,'main',4,{...key(0,'Live'),span:2,live:'clock'})),labels(M.remove(c,'main',2))];''')
+        self.assertEqual(got[:3], [True, 1, 4])
+        self.assertEqual(sorted(got[3].values()), ['B', 'C', 'Home', 'Wide'])
+        self.assertEqual(got[3]['5'], 'Wide')
+        self.assertEqual(got[4]['12'], 'Wide')
+        self.assertIn('two places', got[5])
+        self.assertNotIn('Wide', got[6].values())
+
+    def test_pinned_row_and_full_page(self):
+        got = self.node('''const c=make([key(1,'A'),key(28,'Hidden')],[key(28,'Home'),key(22,'Pin')],[key(1,'Other')]);
+            const moved=M.move(c,'main',22,1),put=M.put(c,'main',28,key(0,'New'));
+            const full=make(Array.from({length:27},(_,i)=>key(i+1,'K'+i)));
+            return [labels(c)[28],labels(moved),labels(moved,'other'),M.at(moved,'main')[0].pinned,M.at(put,'other')[27],M.firstEmpty(full,'main')];''')
+        self.assertEqual(got[0], 'Home')
+        self.assertEqual(got[1], {'1': 'Pin', '22': 'A', '28': 'Home'})
+        self.assertEqual(got[2], {'1': 'Pin', '22': 'Other', '28': 'Home'})
+        self.assertTrue(got[3])
+        self.assertEqual((got[4]['key']['label'], got[4]['pinned']), ('New', True))
+        self.assertIsNone(got[5])
+
+    def test_screens_pages_and_find(self):
+        got = self.node('''const c=make([key(1,'A')]),next=M.addPage(c),s=M.setScreen(M.setScreen(c,'mixer',false),'todo',true);
+            return [next.page,M.at(next.config,next.page).filter(Boolean).length,s.panel.screens,M.find(c,key(9,'A')),M.find(c,key(9,'X')),M.describe(key(1,'Chrome'))];''')
+        self.assertEqual(got, ['page3', 1, ['keys', 't3', 'status', 'todo'], {'page': 'main', 'id': 1}, None, 'Opens Chrome'])
+
+    def test_phrases(self):
+        cases = {
+            'lock': 'add:Lock PC', 'blender': 'program:Blender', 'open Blender': 'program:Blender', 'screenshot': 'add:Screenshot',
+            'swap Steam and Discord': 'swap:1,2', 'switch steam with discord': 'swap:1,2', 'remove Steam': 'remove:1',
+            'delete the Discord key': 'remove:2', 'hide the mixer': 'screen:mixer,false', 'show to-do': 'screen:todo,true',
+            'show the Spotify screen': 'screen:spotify,true', '25 minute timer': 'add:25 min', 'timer for 10 min': 'add:10 min',
+            '90 seconds': 'add:90 sec', '1 hour timer': 'add:1 hour', 'make Chrome open youtube.com': 'replace:3,Youtube',
+            'make Chrome open Blender': 'replace:3,Blender', 'rename Chrome to Web': 'rename:3,Web', 'youtube.com': 'add:Youtube',
+            'https://www.bbc.co.uk/news': 'add:Bbc', 'ctrl+shift+m': 'add:Ctrl+Shift+M', 'control + c': 'add:Ctrl+C', 'F13': 'add:F13',
+            'type hello': 'add:hello', 'mute mic': 'add:Mute mic', 'volume up': 'add:Volume up', 'next track': 'add:Next track',
+            'cpu': 'add:Processor', 'emoji': 'add:Emoji', 'task manager': 'add:Task Manager', 'recycle bin': 'add:Recycle Bin',
+            'Mute Discord': 'add:Mute'}
+        got = self.node('''const c=make([key(1,'Steam'),key(2,'Discord'),key(3,'Chrome')]);
+            const context={config:c,page:'main',programs:[{name:'Blender',target:'C:/b/blender.exe'}],
+              things:[{name:'Mute',app:'Discord',key:key(0,'Mute')}]};
+            const line=d=>d.kind+':'+[d.key&&d.kind==='add'?d.key.label:d.name??d.from??d.id,d.to??d.shown??d.label??(d.kind==='replace'?d.key.label:undefined)].filter(x=>x!==undefined).join();
+            return ''' + json.dumps(list(cases)) + '''.map(text=>{const list=W.read(text,context);return [text,line(list[0].do),list.length<=8,list.slice(-2).map(x=>x.do.kind).join()];});''')
+        for text, first, short, ending in got:
+            with self.subTest(text):
+                self.assertEqual((first, short, ending), (cases[text], True, 'file,shortcut'))
+
+    def test_nothing_fits(self):
+        got = self.node("return ['','qqzzxx','swap a and','remove nothing here'].map(t=>W.read(t,{config:make([]),page:'main'}).map(x=>x.do.kind));")
+        self.assertEqual(got, [['file', 'shortcut']] * 4)
+
+    def test_shortcuts_from_events(self):
+        got = self.node('''const e=(key,code,...held)=>W.shortcut({key,code,ctrlKey:held.includes('c'),shiftKey:held.includes('s'),altKey:held.includes('a'),metaKey:held.includes('w')});
+            return [e('M','KeyM','c','s'),e('Control','ControlLeft','c'),e('!','Digit1','s'),e('F5','F5'),e('.','Period','w'),e(' ','Space','a'),
+              e('ArrowUp','ArrowUp','c'),e('7','Numpad7'),e('Dead','IntlRo')];''')
+        self.assertEqual(got, ['ctrl+shift+m', None, 'shift+1', 'f5', 'win+period', 'alt+space', 'ctrl+up', 'numpad7', None])
+
+    def test_every_catalogue_key_is_valid(self):
+        items = self.node("return W.catalogue().concat(['3 min timer','type hi','a.com','ctrl+k'].map(t=>({key:W.read(t)[0].do.key})));")
+        icons = {icon['id'] for icon in json.loads((ROOT / 'vendor/lucide/catalog.json').read_text(encoding='utf-8'))['icons']}
+        self.assertGreaterEqual(len(items), 34)
+        for item in items:
+            with self.subTest(item['key']['label']):
+                config_check._check_button({**item['key'], 'id': 1}, {'main': []}, {})
+                self.assertTrue(item['key']['icon'] in icons)
+
+
+if __name__ == '__main__':
+    unittest.main()

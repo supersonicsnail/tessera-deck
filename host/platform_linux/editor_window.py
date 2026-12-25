@@ -74,3 +74,7 @@ def open_native_window(url, geometry_of, save_geometry, min_window, root):
     except (ValueError, IndexError):
         pass
     return True
+
+
+def open_grab_window(url, opened, root):
+    return False  # there is no desktop scan on Linux: the caller opens a browser tab and says so

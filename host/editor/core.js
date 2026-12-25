@@ -151,6 +151,7 @@ const kinds = {
   clipboard:{name:'Copy to clipboard',icon:'download',field:'text',label:'Text to copy',placeholder:'Text; $(var:name) and $(time) work too',group:'On the computer'},
   window:{name:'Window',icon:'list',field:'op',label:'Window operation',group:'On the computer'},
   toggle:{name:'Toggle variable',icon:'loop',field:'variable',label:'Variable name',placeholder:'for example mode',group:'Advanced'},
+  button:{name:'Press a button in a program',icon:'ok',field:'name',label:'Button',placeholder:'for example Mute',group:'On the computer',library:false},
   plugin:{name:'Plugin command',icon:'play',field:'plugin',label:'Plugin',placeholder:'for example obs',group:'Advanced'},
 };
 /* A Home Assistant step from a profile file the Wi-Fi beta saved: shown by name, saved as it is, skipped by the host. */
@@ -452,6 +453,7 @@ function valueProblem(a,pages,keys=gridKeys(workGrid())) {
   if(a.type==='hotkey'&&host.keys){const unknown=String(a.keys).toLowerCase().split('+').map(part=>part.trim()).find(part=>!host.keys.includes(part));if(unknown)return `use key names such as ctrl+shift+t: “${unknown}” is not one`;}
   if(a.type==='window'&&a.op==='focus'&&!String(a.process||'').trim())return 'fill in the process name of the program to bring to the front';
   if(a.type==='mouse'&&a.op==='moveto'&&!(Number.isInteger(a.x)&&Number.isInteger(a.y)))return 'type the Screen X and Screen Y to move the pointer to';
+  if(a.type==='button'&&!String(a.process||'').trim())return 'pick the button with Grab it from Windows';
   if(a.type==='script'){
     const path=String(a.path).trim().replace(/^"+|"+$/g,'').trim();  // as the host reads it: Explorer's Copy as path adds quotes
     const types=host.scripts||['.py','.pyw','.ps1','.bat','.cmd','.ahk','.js'];  // Linux runs .sh and no .bat
@@ -896,7 +898,7 @@ function actionTemplate(key) {
   if(key.startsWith('preset:')) {const preset=presets[Number(key.split(':')[1])];if(!preset)return;return {label:preset.name,icon:preset.icon,actions:[{type:'hotkey',keys:preset.keys}]};}
   const k=kinds[key];if(!k)return;
   const value={hotkey:'',text:'',open:'',folder:Object.keys(config.profiles[profile].pages).find(p=>p!==page)||page,back:null,page:Object.keys(config.profiles[profile].pages).find(p=>p!==page)||page,
-    profile:Object.keys(config.profiles).find(p=>p!==profile)||profile,delay:500,shell:'',script:'',http:'',press:1,set:'',state:1,audio:'mic',counter:'counter',timer:'timer',mouse:'left',screen:'clock',media:'shuffle',remote_media:'playpause',clipboard:'',window:'minimize',toggle:'mode',plugin:''}[key];
+    profile:Object.keys(config.profiles).find(p=>p!==profile)||profile,delay:500,shell:'',script:'',http:'',press:1,set:'',state:1,audio:'mic',counter:'counter',timer:'timer',mouse:'left',screen:'clock',media:'shuffle',remote_media:'playpause',clipboard:'',window:'minimize',toggle:'mode',plugin:'',button:''}[key];
   const action={type:key,...(k.field?{[k.field]:value}:{}),...(key==='http'?{method:'GET'}:{}),...(key==='state'?{state:'next'}:{}),...(key==='audio'?{op:'toggle'}:{}),
     ...(key==='remote_media'?{device:'first'}:{}),...(key==='counter'?{op:'inc',step:1}:{}),...(key==='timer'?{op:'toggle',seconds:300,sound:true}:{}),...(key==='plugin'?{command:'',args:{}}:{})};
   // The long list names do not fit on a key (24 bytes).

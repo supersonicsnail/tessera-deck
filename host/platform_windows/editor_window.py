@@ -161,3 +161,22 @@ def open_native_window(url, geometry_of, save_geometry, min_window, root):
     except Exception:
         logging.getLogger(__name__).warning('WebView2 window failed; using the browser', exc_info=True)
     return False
+
+
+def open_grab_window(url, opened, root):
+    """Show "Make keys from Windows" over the whole screen until it is closed: True. False when that fails.
+    `opened(window)` gets the window, whose hide, show and destroy the server uses."""
+    if os.name != 'nt':
+        return False
+    brand_taskbar_identity()
+    try:
+        import webview
+        window = webview.create_window('Tessera', url, fullscreen=True, frameless=True, easy_drag=False,
+                                       background_color='#0A0E10')
+        opened(window)
+        window.events.shown += lambda: activate_window(os.getpid())
+        webview.start(private_mode=True, storage_path=str(root / 'host/.webview-grab'), icon=str(root / 'host/tessera.ico'))
+        return True
+    except Exception:
+        logging.getLogger(__name__).warning('The full-screen window failed; using the browser', exc_info=True)
+    return False

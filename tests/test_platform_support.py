@@ -22,7 +22,7 @@ SHARED_FUNCTIONS = {
     'filelock': ['lock', 'unlock'],
     'autostart': ['startup_script_path', 'is_enabled', 'enable'],
     'shell': ['scan_programs', 'shortcut_target'],
-    'editor_window': ['activate_window', 'brand_taskbar_identity', 'open_native_window'],
+    'editor_window': ['activate_window', 'brand_taskbar_identity', 'open_native_window', 'open_grab_window'],
     'programs': ['describe', 'script_command', 'locate'],
     'processes': ['kill_tree', 'name_process', 'spawn_options', 'open_path', 'open_target', 'edit_script', 'notification_beep'],
     'files': ['make_private'],

@@ -146,6 +146,21 @@ class PressMixin:
                     break
                 self.run_action(action)
 
+    def try_actions(self, actions):
+        """Run a list once on the caller's thread and raise what went wrong, so the editor can say it."""
+        identity, failed = ('try', json.dumps(actions, sort_keys=True)), []
+        if not self.claim_slow_lane(identity):
+            raise ValueError('This key is still running.')
+        with self.slow_lane(identity):
+            try:
+                for action in actions:
+                    self.run_action(action)
+            except Exception as exc:
+                failed.append(str(exc) or type(exc).__name__)
+                raise  # the slow lane writes it to the host log
+        if failed:
+            raise ValueError(failed[0])
+
     def dispatch_press(self, target, hold=False, double=False):
         """Run a key's actions. `target` is a panel slot, or a stored key (see find_button) when an action presses it."""
         button = self.find_button(target)
