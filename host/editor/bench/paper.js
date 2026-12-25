@@ -60,6 +60,17 @@ function keyTools(key, id) {
     paper();
     wake();
   };
+  if (want)
+    return [
+      make('p', { textContent: want.use === 'hold' ? `What should holding ${key.label} do?` : `What should ${key.label} do next?` }),
+      make('p', { textContent: 'Click a part in the tray, or find it at the top.' }),
+      press('Cancel', () => {
+        want = null;
+        paper();
+        wake();
+      }),
+      press('Choose a program or file', chooseFile),
+    ];
   return [
     name,
     press('Try it', () => attempt(async () => say((await GrabBackend.run(key)).message))),

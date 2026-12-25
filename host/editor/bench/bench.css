@@ -231,6 +231,7 @@ canvas {
 }
 #message {
   left: 592px;
+  min-width: 420px;
   top: 572px;
   transform: translateX(-50%);
   z-index: 2;

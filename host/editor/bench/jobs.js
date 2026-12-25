@@ -177,12 +177,8 @@ function commitOn(before, changed, note) {
   commit(changed, note);
   past[past.length - 1] = before;
 }
-/* The first empty place where it fits; a clock or a timer is two places wide. -1 when the page is full. */
-function roomFor(key) {
-  const w = key.span || 1;
-  for (let i = 0; i < 28; i++) if ((i % 7) + w <= 7 && !st.slots[i] && (w < 2 || !st.slots[i + 1])) return i;
-  return w > 1 && key.actions?.length ? st.slots.indexOf(0) : -1;
-}
+/* The first empty place wide enough for the key, or -1 when the page has none. */
+const roomFor = (key) => (GrabModel.firstEmpty(config, page, key.span || 1) || 0) - 1;
 const keyFor = async (a) => ACT[a].key || (ACT[a].key = await GrabBackend.programKey(ACT[a].program));
 const usePart = (a, slot, from) => attempt(async () => use(await keyFor(a), slot, from, a));
 function moveTo(id, slot) {

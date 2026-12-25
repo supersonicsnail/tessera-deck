@@ -92,12 +92,8 @@ function place(key) {
   if (!id) return showFull(key);
   finish(id, Model.put(config, page, id, key), `${nameOf(key)} is on your panel.`);
 }
-/* The first empty place where the key fits: a clock or a timer is two places wide. */
-function roomFor(key) {
-  const first = Model.firstEmpty(config, page);
-  if (!first || (key.span || 1) < 2) return first;
-  return Model.at(config, page).findIndex((spot, index, all) => !spot && !all[index + 1] && index % 7 < 6 && index + 1 < all.length) + 1;
-}
+/* The first empty place wide enough for the key: a clock or a timer is two places wide. */
+const roomFor = key => Model.firstEmpty(config, page, key.span || 1);
 function finish(id, next, message) {
   selected = {id};
   landed = id;
