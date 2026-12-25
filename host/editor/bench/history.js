@@ -16,8 +16,9 @@ let saving = Promise.resolve(),
 
 export const canUndo = () => past.length > 0;
 
-/* Shows the config and the page as they are now. */
+/* Shows the config and the page as they are now. The page may have been taken away, here or in another window. */
 export function showKeys() {
+  if (!pages(bench.config).includes(bench.page)) bench.page = pages(bench.config)[0];
   matchTiles();
   changed();
 }
@@ -56,7 +57,6 @@ function putBackSaved() {
   // Steps made since then hold refused keys too, so they go
   const saved = past.findLastIndex(({ config }) => same(config, savedConfig));
   if (saved >= 0) bench.page = past.splice(saved)[0].page;
-  if (!pages(savedConfig).includes(bench.page)) bench.page = pages(savedConfig)[0];
   Object.assign(bench, { asking: null, turned: null });
   forgetFlights();
   showKeys();
@@ -68,14 +68,8 @@ function startFrom({ config, revision }, problem) {
   Object.assign(bench, { config, revision, asking: null, turned: null });
   forgetFlights();
   savedConfig = config;
-  showOther();
-  sayProblem('Not saved: ' + problem);
-}
-
-/* Shows a config that did not come from here. */
-function showOther() {
-  if (!pages(bench.config).includes(bench.page)) bench.page = pages(bench.config)[0];
   showKeys();
+  sayProblem('Not saved: ' + problem);
 }
 
 /* Another window or the tray menu may have changed something too. That also goes into what can be undone, or the next
@@ -94,7 +88,7 @@ function takeOver(saved, sent) {
     const [mine] = withTheirs({ config: newest });
     if (!mine) sayProblem('Your last change was lost: the keys were changed in another window.');
     bench.config = mine?.config ?? saved;
-    showOther();
+    showKeys();
   }
   savedConfig = newest === sent ? bench.config : saved;
 }

@@ -152,6 +152,13 @@ class BenchTest(unittest.TestCase):
                 config_check._check_button({**item['key'], 'id': 1}, {'main': []}, {})
                 self.assertTrue(item['key']['icon'] in icons)
 
+    def test_undo_after_another_window_deleted_the_page(self):
+        got = self.bench("""await start(make([key(1,'A')],undefined,[key(1,'B')]));A.showPage('other');A.setScreen('todo',true);await settle();
+            const {other,...pages}=disk.profiles.main.pages,{other:_,...grids}=disk.profiles.main.grids;
+            disk={...disk,profiles:{main:{...disk.profiles.main,pages,grids}}};revision++;A.setScreen('mixer',false);await settle();const seen=[bench.page];
+            for(const step of [H.undo,H.undo,H.redo]){step();await settle();seen.push(bench.page);}return [seen,Object.keys(disk.profiles.main.pages),disk.panel.screens];""")
+        self.assertEqual(got, [['main'] * 4, ['main'], ['keys', 't3', 'mixer', 'status', 'todo']])
+
     def test_a_page_for_an_older_panel(self):
         got = self.node('''const old=grid=>({default_profile:'p',profiles:{p:{match:[],pages:{main:[key(7,'Row 2',{actions:[{type:'press',id:18}]})]},...(grid&&{grids:{main:grid}})}}});
             const at=c=>{const k=M.forPanel(c).profiles.p.pages.main[0];return [k.id,k.actions[0].id];};
