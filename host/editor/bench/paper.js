@@ -1,5 +1,6 @@
 /* The buttons and boxes that lie on the bench: the pages, and what can be done with a turned key. */
-import { addPage, askFor, editKey, keyOf, showPage, takeOff, tryKey, useFile, useKey } from './actions.js';
+import { addPage, askFor, editKey, keepTurned, keyOf, showPage, takeOff, tryKey, useFile, useKey } from './actions.js';
+import { isSecondClick } from './clicks.js';
 import { describe } from './describe.js';
 import { attempt } from './message.js';
 import { pages } from './model.js';
@@ -20,7 +21,10 @@ const note = (text) => make('p', { textContent: text });
 /* Leaving the name box saves the name. When a click on a button did that, the button has to stay until it is clicked. */
 let isPressed = false,
   isOutdated = false;
-document.getElementById('paper').addEventListener('pointerdown', () => (isPressed = true), true);
+const paper = document.getElementById('paper');
+paper.addEventListener('pointerdown', () => (isPressed = true), true);
+paper.addEventListener('click', (event) => event.detail && isSecondClick() && event.stopPropagation(), true);
+for (const type of ['pointerdown', 'keydown']) tools.addEventListener(type, keepTurned);
 for (const end of ['pointerup', 'pointercancel'])
   addEventListener(end, () =>
     setTimeout(() => {
@@ -28,6 +32,18 @@ for (const end of ['pointerup', 'pointercancel'])
       if (isOutdated) drawPaper();
     }),
   );
+
+/* Something that takes the place of the tools, such as a question, until it is answered or something changes. */
+let shownInstead = null; // what the bench was like then
+const situation = () => [bench.config, bench.page, bench.turned, bench.asking];
+function showInstead(...elements) {
+  shownInstead = situation();
+  tools.replaceChildren(...elements);
+}
+function backToTools() {
+  shownInstead = null;
+  drawPaper();
+}
 
 export function drawPaper() {
   isOutdated = isPressed;
@@ -43,6 +59,8 @@ export function drawPaper() {
     ),
     button('Add a page', addPage),
   );
+  if (shownInstead && situation().every((value, i) => value === shownInstead[i])) return;
+  shownInstead = null;
   const { turned, asking } = bench;
   tools.replaceChildren(...(!turned ? waysToAdd() : asking ? question(turned, asking) : keyTools(turned)));
 }
@@ -64,7 +82,7 @@ function keyTools(tile) {
     steps = key.actions || [],
     hasHold = key.hold_actions?.length > 0;
   const buttons = [
-    button('Try it', () => (key.confirm ? askToTry(tile, key) : tryKey(tile))),
+    button('Try it', () => (key.confirm ? askToTry(tile) : tryKey(tile))),
     button('Take off', () => takeOff(tile)),
     button('Also do…', () => askFor('step', tile.place)),
   ];
@@ -85,17 +103,16 @@ function keyTools(tile) {
   return [nameBox(tile, key), ...buttons];
 }
 
-/* On the panel this key has to be held, so one click must not run it here either. Nor may a double click:
-   Cancel lies where "Try it" was, and the second click of two does nothing. */
-function askToTry(tile, key) {
-  const answer = (text, job) => button(text, ({ detail }) => detail < 2 && job());
-  const cancel = answer('Cancel', drawPaper);
-  const run = answer('Run it now', () => {
-    drawPaper();
+/* On the panel this key has to be held, so one click must not run it here either. */
+function askToTry(tile) {
+  const key = keyOf(tile), // its name may just have changed
+    cancel = button('Cancel', backToTools);
+  const run = button('Run it now', () => {
+    backToTools();
     tryKey(tile);
   });
   const question = make('p', { className: 'question', textContent: `Run ${key.label} on this PC now?` });
-  tools.replaceChildren(question, cancel, run, make('p', { className: 'steps', textContent: describe(key) }));
+  showInstead(question, cancel, run, make('p', { className: 'steps', textContent: describe(key) }));
   cancel.focus();
 }
 
@@ -118,14 +135,16 @@ function nameBox(tile, key) {
 /* Listens for one key combination, which then becomes a key like any other part. */
 export function recordShortcut() {
   const listener = button('Press the keys now');
-  tools.replaceChildren(listener, button('Cancel', drawPaper));
+  showInstead(listener, button('Cancel', backToTools));
   listener.focus();
   listener.onkeydown = (event) => {
-    if (event.key === 'Escape') return drawPaper();
+    if (event.key === 'Escape') return backToTools();
     if (event.key === 'Tab' && !event.ctrlKey && !event.altKey) return; // on to the Cancel button
     event.preventDefault();
     event.stopPropagation();
     const keys = pressedShortcut(event);
-    if (keys) attempt(() => useKey(shortcutKey(keys)));
+    if (!keys) return;
+    shownInstead = null;
+    attempt(() => useKey(shortcutKey(keys)));
   };
 }

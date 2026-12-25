@@ -260,6 +260,8 @@ class BenchTest(unittest.TestCase):
             const before=JSON.stringify(labels(disk));
             for(const [first,then] of [[choose(8),turn(0)],[turn(0),turn(2)],[turn(0),A.putBack]]){A.putBack();first();const found=A.useFile();then();await found;await settle();
               seen.push([JSON.stringify(labels(disk))===before,said()]);}
+            A.putBack();turn(0)();const late=A.useFile();A.useKey(C.catalogue().find(x=>x.key.label==='Mute sound').key);
+            await late;await settle();seen.push([labels(disk)[1],said()]);H.undo();await settle();
             A.putBack();choose(8)();await Promise.all([A.useFile(),A.useFile()]);await settle();seen.push(labels(disk));return seen;''')
         self.assertEqual([labels for labels, _ in got[:3]], [
             {'1': 'Chrome', '2': 'Doc', '3': 'Files', '28': 'Home'},
@@ -268,7 +270,9 @@ class BenchTest(unittest.TestCase):
         for unchanged, message in got[3:6]:
             self.assertTrue(unchanged)
             self.assertIn('was not added', message)
-        self.assertEqual(got[6], {'1': 'Chrome', '3': 'Files', '9': 'Doc', '28': 'Home'})
+        self.assertEqual(got[6][0], 'Mute sound')
+        self.assertIn('Doc was not added', got[6][1])
+        self.assertEqual(got[7], {'1': 'Chrome', '3': 'Files', '9': 'Doc', '28': 'Home'})
 
     def test_a_new_page_says_which_keys_it_shares(self):
         got = self.bench('''await start(make([key(1,'A')]));A.addPage();const shared=said();

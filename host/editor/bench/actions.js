@@ -1,7 +1,7 @@
 /* What people do on the bench: use a part, move a key, take it off, turn it over, hide a screen. */
 import { describe } from './describe.js';
 import { commit, showKeys } from './history.js';
-import { attempt, say, sayProblem } from './message.js';
+import { attempt, say, sayProblem, sayWaiting } from './message.js';
 import * as model from './model.js';
 import { fly, nudge, refuseToHide, socketOf } from './motion.js';
 import { parts } from './parts.js';
@@ -26,6 +26,9 @@ export function turnKey(tile) {
 /* Puts the turned key back in its place. Also forgets the question that was asked. */
 export const putBack = () => turnKey(null);
 
+/* A key that just changed goes back by itself, but not from someone who is using its buttons. */
+export const keepTurned = () => clearTimeout(backTimer);
+
 /* The next part is for something: a chosen place, or the turned key's next step or hold. Null: never mind. */
 export function askFor(use, place) {
   bench.asking = use && { use, place };
@@ -39,15 +42,18 @@ export function choosePlace(place) {
 }
 
 /* ---- using a part ---- */
-/* Where the next key goes: a place, the question that was asked, the turned key, or none of these. */
+/* Where the next key goes: the given place, else the one of the question that was asked, else the turned key's. No `target`
+   means the next empty place. `part` is what is there now. */
 function aimAt(place) {
-  const { page, asking, turned } = bench;
-  if (place !== null) return { page, place, tile: tileAt[place] };
-  return { page, asking, turned };
+  const { page, asking, turned } = bench,
+    target = place ?? asking?.place ?? turned?.place;
+  return { page, asking, turned, place, target, part: tileAt[target]?.part };
 }
-function hasMoved({ page, place, tile, asking, turned }) {
-  if (place !== undefined) return bench.page !== page || tileAt[place] !== tile;
-  return Boolean(asking || turned) && (bench.asking !== asking || bench.turned !== turned);
+/* Whether something else was chosen, or put there, since then. */
+function hasMoved({ page, asking, turned, place, target, part }) {
+  if (target === undefined) return false;
+  if (bench.page !== page || tileAt[target]?.part !== part) return true;
+  return place === null && (bench.asking !== asking || bench.turned !== turned);
 }
 
 /* Every way of choosing something ends here: the tray, the writing line, a file, a shortcut.
@@ -56,11 +62,10 @@ function hasMoved({ page, place, tile, asking, turned }) {
 export function useKey(key, place = null, flight = null, aim = aimAt(place)) {
   if (hasMoved(aim))
     throw new Error(`${key.label} was not added, because you clicked something else. Choose it again.`);
-  const { asking, turned } = aim;
-  if (asking) bench.asking = null;
-  if (asking && asking.use !== 'place') return addToKey(key, asking);
-  const chosen = place ?? asking?.place ?? turned?.place;
-  if (chosen !== undefined) return putKey(key, chosen, flight);
+  const { asking, target } = aim;
+  if (bench.asking === asking) bench.asking = null;
+  if (place === null && asking && asking.use !== 'place') return addToKey(key, asking);
+  if (target !== undefined) return putKey(key, target, flight);
   putInNextPlace(key, flight);
 }
 
@@ -152,17 +157,19 @@ function flyTo(tile, { part, from }, isNew) {
   animate();
 }
 
-/* Uses a key that has to be found first, which takes a moment. It still goes where it was meant to go. */
-function useFound(find, place = null, flight = null) {
+/* Uses a key that has to be found first, and says so when that takes a moment. It still goes where it was meant to go. */
+function useFound(find, waiting, place = null, flight = null) {
   const aim = aimAt(place),
     { asking } = aim;
-  if (asking?.isBusy) return; // a second click while the first answer is on its way
+  if (asking?.isBusy) return; // the first answer is on its way
   return attempt(async () => {
     if (asking) asking.isBusy = true;
+    const stopWaiting = sayWaiting(waiting);
     try {
       const key = await find();
       if (key) useKey(key, place, flight, aim);
     } finally {
+      stopWaiting();
       if (asking) asking.isBusy = false;
     }
   });
@@ -170,11 +177,12 @@ function useFound(find, place = null, flight = null) {
 
 /* Uses a part from the tray. A program's key is only asked for now, because its real icon takes a moment. */
 export function usePart(id, place = null, from = [...bench.tray.cells[id], PART_ON_TRAY_Z]) {
-  const part = parts[id];
-  return useFound(async () => (part.key ??= await pc.programKey(part.program)), place, { part: id, from });
+  const part = parts[id],
+    find = async () => (part.key ??= await pc.programKey(part.program));
+  return useFound(find, `Getting ${part.name} ready…`, place, { part: id, from });
 }
-export const useProgram = (target) => useFound(() => pc.programKey(target));
-export const useFile = () => useFound(() => pc.pickFile());
+export const useProgram = (target) => useFound(() => pc.programKey(target), 'Getting the program ready…');
+export const useFile = () => useFound(() => pc.pickFile(), 'Waiting for you to choose a program or file…');
 
 /* ---- changing the keys ---- */
 export const keyOf = (tile) => parts[tile.part].key;

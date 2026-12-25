@@ -103,7 +103,7 @@ function otherThings() {
   return [
     button('aerial', 'link', aerialArea, 'Wi-Fi aerial', explainConnection),
     button('plug', 'link', plugArea, `USB cable, ${isUsb ? 'plugged in' : 'unplugged'}`, explainConnection),
-    button('undo', 'tools', seenAt(UNDO_KNOB.x, UNDO_KNOB.y, 20, 50, 50), 'Undo', undo),
+    { ...button('undo', 'tools', seenAt(UNDO_KNOB.x, UNDO_KNOB.y, 20, 50, 50), 'Undo', undo), mayRepeat: true },
     button(
       'sound',
       'tools',

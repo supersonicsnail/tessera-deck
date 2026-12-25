@@ -1,6 +1,7 @@
 /* Mouse and touch: a click uses a thing, moving with the button down carries it. */
 import { putBack } from './actions.js';
 import { cancelCarry, carryTo, drop, pickUpPart, pickUpScreen, pickUpTile } from './carry.js';
+import { isSecondClick } from './clicks.js';
 import { leaveKeyboard } from './keyboard.js';
 import { isOnMat } from './layout.js';
 import { allowSound } from './sound.js';
@@ -10,12 +11,10 @@ import { tileAt } from './tiles.js';
 import { view } from './view.js';
 import { canvas } from './webgl.js';
 
-const DRAG_DISTANCE = 5,
-  DOUBLE_CLICK_MS = 450;
+const DRAG_DISTANCE = 5;
 let pressed = null, // {thing, x, y, isDrag} while the button is down
   last = { x: 0, y: 0, time: 0 },
-  speed = [0, 0],
-  lastPart = { id: '', time: 0 }; // the part that was clicked last
+  speed = [0, 0];
 
 const pointOf = (event) => ({
   x: (event.clientX - view.left) / view.scale,
@@ -27,14 +26,6 @@ function pickUpThing(thing, point) {
   if (thing.part) pickUpPart(thing.part, point);
   else if (thing.screen) pickUpScreen(thing.screen, point, pressed.x);
   else if (tileOf(thing)) pickUpTile(tileOf(thing), point);
-}
-
-/* The first click may have answered a question, such as what a key does next. A second one would then replace that key. */
-function isDoubleClick({ part }) {
-  const time = performance.now(),
-    isSecond = part && part === lastPart.id && time - lastPart.time < DOUBLE_CLICK_MS;
-  lastPart = { id: part, time };
-  return isSecond;
 }
 
 function hoverOver(point) {
@@ -83,7 +74,7 @@ canvas.addEventListener('pointerup', () => {
     isMoving = performance.now() - last.time < 60;
   pressed = null;
   if (bench.held) drop(...(isMoving ? speed : []));
-  else if (thing && !isDrag && !isDoubleClick(thing)) thing.use();
+  else if (thing && !isDrag && (thing.mayRepeat || !isSecondClick())) thing.use();
   hoverOver(last);
   showCursor();
 });
