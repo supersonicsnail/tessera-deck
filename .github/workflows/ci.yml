@@ -67,10 +67,7 @@ jobs:
       - name: Lint (syntax errors, undefined names, unused imports, bug-prone patterns)
         run: python -m ruff check host tests tools plugins --select E9,F,B --exclude host/.venv
       - name: Unit, editor, protocol and reliability tests (host coverage must stay at 73 %)
-        run: |
-          python -m coverage run --source=host --omit="host/.venv/*,host/tessera_terminal.py" -m unittest discover -s tests -v
-          if ($LASTEXITCODE) { exit 1 }  # PowerShell keeps going; only the last command sets the step's result
-          python -m coverage report --fail-under=73
+        run: python tests/run_parallel.py --coverage host --omit "host/.venv/*,host/tessera_terminal.py" --fail-under 73
       - name: Editor syntax check (node --check reads only its first file, so one call per file)
         run: Get-ChildItem host/editor/*.js | ForEach-Object { node --check $_.FullName; if ($LASTEXITCODE) { exit 1 } }
       - name: Terminal self-check
@@ -97,7 +94,7 @@ jobs:
       - name: Install a virtual display (the tray tests start an X11 icon)
         run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb
       - name: Platform-independent and Linux tests (Windows tests skip themselves; see tests/platform_marks.py)
-        run: xvfb-run -a python -m unittest discover -s tests -v
+        run: xvfb-run -a python tests/run_parallel.py
 
   host-lock:
     name: "Windows host from the lock file (Python ${{ matrix.python }}, clean venv)"
@@ -116,7 +113,7 @@ jobs:
           python -m venv "$env:RUNNER_TEMP/venv"
           & "$env:RUNNER_TEMP/venv/Scripts/python.exe" -m pip install --require-hashes -r host/requirements.lock
       - name: Unit, editor, protocol and reliability tests
-        run: '& "$env:RUNNER_TEMP/venv/Scripts/python.exe" -m unittest discover -s tests'
+        run: '& "$env:RUNNER_TEMP/venv/Scripts/python.exe" tests/run_parallel.py'
 
   host-lock-linux:
     name: "Linux host from the lock file (Python 3.12, clean venv)"

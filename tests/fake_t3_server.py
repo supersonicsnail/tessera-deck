@@ -157,10 +157,11 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(404, {'error': 'not found'})
 
     def mcp(self):
+        body = self.body()  # also of a refused request: closing before it is read resets the connection on Windows
         token = self.headers.get('Authorization', '').removeprefix('Bearer ')
         if token not in self.server.tokens:
             return self.reply(401, {'error': 'invalid_token'})
-        message = json.loads(self.body() or b'{}')
+        message = json.loads(body or b'{}')
         method = message.get('method')
         if method == 'initialize':
             session = secrets.token_urlsafe(8)

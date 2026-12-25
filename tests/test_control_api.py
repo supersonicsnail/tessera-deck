@@ -114,6 +114,20 @@ class ControlApiTests(unittest.TestCase):
         self.call('POST', '/v1/x', {}, token='wrong')
         self.assertEqual(self.logged[1], 'API unknown POST /v1/x -> 401 (and 4 more like it)')
 
+    def test_a_refusal_arrives_although_the_body_was_not_wanted(self):
+        with socket.create_connection(('127.0.0.1', self.port), timeout=5) as client:
+            client.sendall(f'POST /v1/press HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\nContent-Length: 9\r\n\r\n'.encode())
+            answer = b''
+            while b'Invalid token' not in answer:
+                answer += client.recv(4096)
+            client.sendall(b'{"a": 1}')  # the connection is still open for the rest
+            client.settimeout(0.3)
+            with self.assertRaises(TimeoutError):
+                client.recv(1)
+            client.settimeout(5)
+            client.sendall(b' ')
+            self.assertEqual(client.recv(1), b'')
+
     def test_a_client_that_stalls_is_disconnected(self):
         with patch.object(control_api, 'REQUEST_TIMEOUT', 0.3):
             temp = temp_folder(self)
