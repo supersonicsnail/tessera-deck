@@ -80,7 +80,7 @@ class ServerTests(unittest.TestCase):
     def test_a_key_never_types_into_the_page_itself(self):
         self.editor.key_tester.window = None  # a browser tab, or Linux
         steps = {'hotkey': {'keys': 'ctrl+z'}, 'text': {'text': 'hi'}, 'window': {'op': 'close'}, 'mouse': {'op': 'left'},
-                 'press': {'id': 1}, 'clipboard': {'text': 'hi', 'paste': True}}
+                 'clipboard': {'text': 'hi', 'paste': True}}
         with patch.object(self.editor, 'host_call') as call:
             for kind, more in steps.items():
                 with self.subTest(kind):
@@ -91,6 +91,28 @@ class ServerTests(unittest.TestCase):
             for step in ({'type': 'hotkey', 'keys': 'playpause'}, {'type': 'open', 'target': 'a.exe'}, {'type': 'clipboard', 'text': 'hi'}):
                 self.assertEqual(self.command('try-key', {'key': {'actions': [step]}})[0], 200)
             self.assertEqual(call.call_count, 3)
+
+    def test_a_key_that_could_reach_another_key_or_come_too_late_only_runs_on_the_panel(self):
+        shortcut, press = {'type': 'hotkey', 'keys': 'ctrl+z'}, {'type': 'press', 'id': 1}
+        timer = {'type': 'timer', 'name': 't', 'op': 'toggle', 'seconds': 2}
+        refused = {'another key': [press], 'the look of another key': [{'type': 'state', 'button': 1}],
+                   'a timer that types': [{**timer, 'actions': [shortcut]}], 'a timer that presses a key': [{**timer, 'actions': [press]}],
+                   'a timer in a timer': [{**timer, 'actions': [{**timer, 'actions': [shortcut]}]}],
+                   'a long wait': [{'type': 'delay', 'ms': 60000}, shortcut], 'slow typing': [{'type': 'text', 'text': 'a' * 100, 'delay_ms': 500}],
+                   'a slow program': [{'type': 'shell', 'command': 'x', 'timeout': 300}, shortcut]}
+        allowed = {'a plain timer': [timer], 'a timer that opens': [{**timer, 'actions': [{'type': 'open', 'target': 'a.exe'}]}],
+                   'a short wait': [{'type': 'delay', 'ms': 2000}, shortcut], 'a long wait that types nothing': [{'type': 'delay', 'ms': 60000}]}
+        with patch.object(self.editor, 'host_call') as call:
+            for name, actions in refused.items():
+                with self.subTest(name):
+                    code, answer = self.command('try-key', {'key': {'actions': actions}})
+                    self.assertEqual(code, 400)
+                    self.assertIn('Try it on the panel', answer['error'])
+            call.assert_not_called()
+            self.window.hide.assert_not_called()
+            for name, actions in allowed.items():
+                with self.subTest(name):
+                    self.assertEqual(self.command('try-key', {'key': {'actions': actions}})[0], 200)
 
     def test_picking_a_file_or_a_program(self):
         with patch.object(self.editor, 'pick_file', return_value={'path': 'C:\\a.txt'}) as pick, \

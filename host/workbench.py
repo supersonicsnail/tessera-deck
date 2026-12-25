@@ -11,6 +11,8 @@ SIZE = (1366, 768)
 PAGE_FILES = ('.html', '.css', '.js', '.woff2')
 MEDIA_KEYS = ('volumemute', 'volumedown', 'volumeup', 'playpause', 'medianext', 'mediaprev', 'mediastop')  # work everywhere
 HIDE_SECONDS = .4  # Windows fades a window out, and gives the focus back only then
+HOST_SECONDS = 35.0  # then our window comes back, even if the key still runs
+LONGEST_HIDDEN = HOST_SECONDS - 10  # so a key that types has to be done well before that
 SETTLE_SECONDS = 1  # a program needs a moment to take what the key typed
 
 
@@ -21,19 +23,54 @@ def page_file(folder, name):
     return file if known and file.is_file() else None
 
 
-def needs_focus(actions):
-    """Whether one of these steps works on the program in front. Pressing another key counts: it may do so too."""
-    def works_on_it(step):
-        kind = step.get('type')
-        if kind == 'hotkey':
-            return str(step.get('keys')).lower() not in MEDIA_KEYS
-        return kind in ('text', 'window', 'mouse', 'press') or (kind == 'clipboard' and bool(step.get('paste')))
-    return any(isinstance(step, dict) and works_on_it(step) for step in actions)
+def steps_in(actions, later=False):
+    """Every step as (step, later), also the steps a timer runs when it ends; those come `later`."""
+    for step in actions if isinstance(actions, list) else ():
+        if isinstance(step, dict):
+            yield step, later
+            yield from steps_in(step.get('actions'), True)
+
+
+def needs_focus(step):
+    """Whether a step works on the program in front."""
+    kind = step.get('type')
+    if kind == 'hotkey':
+        return str(step.get('keys')).lower() not in MEDIA_KEYS
+    return kind in ('text', 'window', 'mouse') or (kind == 'clipboard' and bool(step.get('paste')))
+
+
+def seconds_of(step):
+    """How long a step may take at most. The host checks the numbers; one that is no number counts as nothing here."""
+    def number(name, usual):
+        value = step.get(name, usual)
+        return value if type(value) in (int, float) else 0
+    kind = step.get('type')
+    if kind == 'delay':
+        return number('ms', 100) / 1000
+    if kind == 'text':
+        return number('delay_ms', 0) * len(str(step.get('text'))) / 1000
+    return number('timeout', 5) if kind in ('shell', 'script', 'http') else 0
+
+
+def reason_not_to_try(actions, can_hide):
+    """Why this key only runs safely from the panel, or None. `can_hide`: our window can get out of the way."""
+    steps = list(steps_in(actions))
+    if any(step.get('type') in ('press', 'state') for step, _ in steps):
+        return 'This key works on another key, and which one depends on the page the panel shows. Try it on the panel.'
+    if any(later and needs_focus(step) for step, later in steps):
+        return 'This timer types or clicks when it ends, and that could be in the Workbench. Try it on the panel.'
+    if not any(needs_focus(step) for step, _ in steps):
+        return None
+    if not can_hide:
+        return 'This key works on the program in front, and that is the Workbench now. Try it on the panel.'
+    if sum(seconds_of(step) for step, later in steps if not later) > LONGEST_HIDDEN:
+        return 'This key takes too long to try here. Try it on the panel.'
+    return None
 
 
 class KeyTester:
     """Runs a key that may not be saved yet. Our window hides meanwhile, or it would catch what the key types.
-    Where it can't hide, such a key doesn't run: Ctrl+Z would undo the last change on the page itself."""
+    Keys that could still reach our page, or another key than the one that was meant, don't run at all."""
 
     def __init__(self):
         self.window = None  # stays None where we can't hide it: in a browser tab and on Linux
@@ -44,14 +81,15 @@ class KeyTester:
         actions = key.get('actions') if isinstance(key, dict) else None
         if not isinstance(actions, list) or not actions:
             raise ValueError('This key does nothing yet.')
-        if not self.window and needs_focus(actions):
-            raise ValueError('This key works on the program in front, and that is the Workbench now. Try it on the panel.')
+        reason = reason_not_to_try(actions, bool(self.window))
+        if reason:
+            raise ValueError(reason)
         with self.lock:
             if self.window:
                 self.window.hide()
                 time.sleep(HIDE_SECONDS)
             try:
-                editor.host_call('run-actions', {'actions': actions}, 35.0, 'The key is still busy.')
+                editor.host_call('run-actions', {'actions': actions}, HOST_SECONDS, 'The key is still busy.')
                 if self.window:
                     time.sleep(SETTLE_SECONDS)
             finally:
