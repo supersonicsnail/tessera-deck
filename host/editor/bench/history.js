@@ -1,6 +1,7 @@
 /* Changing the keys: every change can be undone, and is saved straight away. */
 import { say, sayProblem } from './message.js';
-import { pages, same } from './model.js';
+import { pages } from './model.js';
+import { same } from './same.js';
 import { forgetFlights, refuseKnob, turnKnob } from './motion.js';
 import * as pc from './pc.js';
 import { click } from './sound.js';

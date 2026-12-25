@@ -1,5 +1,6 @@
 /* Talks to host/tessera_app.py: the saved keys, the programs on this PC, and trying a key. */
-import { forPanel, same } from './model.js';
+import { forPanel } from './model.js';
+import { same } from './same.js';
 
 let session = '';
 let lastSeen = null; // the config as it was last read or saved, to tell which side changed a part

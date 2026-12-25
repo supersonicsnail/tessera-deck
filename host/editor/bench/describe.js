@@ -1,4 +1,6 @@
 /* What a key does, in plain words. */
+import { stepsByState, stepsOf } from './steps.js';
+
 const KEY_WORDS = {
   ctrl: 'Ctrl',
   win: 'Windows',
@@ -124,15 +126,19 @@ function describeAction(action, label) {
 
 const THEN = ', then ';
 
-function stepsOf(key) {
-  const actions = key.actions || [];
-  return actions
-    .map((action) => describeAction(action, actions.length === 1 ? key.label : ''))
+function sentencesOf(steps, label) {
+  return steps
+    .map((step) => describeAction(step, steps.length === 1 ? label : ''))
     .map((text, i) => (i ? text[0].toLowerCase() + text.slice(1) : text));
 }
 
 export function describe(key) {
-  if (key.actions?.length) return stepsOf(key).join(THEN);
+  const steps = stepsOf(key);
+  if (!steps)
+    return stepsByState(key)
+      .map(({ label, steps }) => `${label}: ${sentencesOf(steps, '').join(THEN) || 'does nothing'}`)
+      .join('. ');
+  if (steps.length) return sentencesOf(steps, key.label).join(THEN);
   return key.live || key.gauge ? `Shows ${key.label || 'live information'}` : 'Does nothing yet';
 }
 
@@ -140,12 +146,14 @@ export function describe(key) {
 export function describeShortly(key, longest = 95) {
   const whole = describe(key);
   if (whole.length <= longest) return whole;
-  const steps = stepsOf(key),
-    last = steps.pop();
-  while (steps.length) {
-    const text = [...steps, `…${THEN.slice(1)}${last}`].join(', ');
+  const steps = stepsOf(key);
+  if (!steps) return 'Does something else each time';
+  const sentences = sentencesOf(steps, key.label),
+    last = sentences.pop();
+  while (sentences.length) {
+    const text = [...sentences, `…${THEN.slice(1)}${last}`].join(', ');
     if (text.length <= longest) return text;
-    steps.pop();
+    sentences.pop();
   }
   return `…${THEN.slice(1)}${last}`;
 }

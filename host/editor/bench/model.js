@@ -1,4 +1,7 @@
 /* The keys as plain data. Nothing here touches the page or the PC: every change returns a new config. */
+import { stable } from './same.js';
+import { stepsByState, stepsOf } from './steps.js';
+
 export const COLUMNS = 7;
 export const ROWS = 4;
 export const COUNT = COLUMNS * ROWS; // places are numbered from 1, along the rows
@@ -263,23 +266,13 @@ export function addPage(config) {
   return { config: next, page };
 }
 
-/* Text that is equal for equal values, whatever order their fields were written in. */
-function stable(value) {
-  if (Array.isArray(value)) return `[${value.map(stable).join()}]`;
-  if (!value || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
-  return `{${Object.keys(value)
-    .sort()
-    .filter((name) => value[name] !== undefined)
-    .map((name) => `${name}:${stable(value[name])}`)
-    .join()}}`;
+/* What a key does. A widget has no steps, so what it shows is what makes it the same. */
+function purpose(key) {
+  const steps = stepsOf(key);
+  if (!steps) return { states: stepsByState(key) };
+  if (steps.length) return { actions: steps };
+  return { live: key.live, gauge: key.gauge, label: key.live || key.gauge ? undefined : key.label };
 }
-
-export const same = (a, b) => stable(a) === stable(b);
-/* What a key does. A widget has no actions, so what it shows is what makes it the same. */
-const purpose = (key) =>
-  key.actions?.length
-    ? { actions: key.actions }
-    : { live: key.live, gauge: key.gauge, label: key.live || key.gauge ? undefined : key.label };
 
 export function find(config, key) {
   const wanted = stable(purpose(key));

@@ -118,6 +118,21 @@ class ServerTests(unittest.TestCase):
                 with self.subTest(name):
                     self.assertEqual(self.command('try-key', {'key': {'actions': actions}})[0], 200)
 
+    def test_a_key_with_states_runs_what_the_panel_would(self):
+        def states(*lists):
+            return {'states': [{'label': 'x', **({} if steps is None else {'actions': steps})} for steps in lists]}
+        mute, lock = [{'type': 'audio', 'target': 'mic', 'op': 'toggle'}], [{'type': 'open', 'target': 'a.exe'}]
+        with patch.object(self.editor, 'host_call') as call:
+            for key in (states(mute, mute), {'actions': lock, **states(mute, mute)}, {'actions': mute, **states(None, mute)}):
+                self.assertEqual(self.command('try-key', {'key': key})[0], 200)
+                self.assertEqual(call.call_args[0][:2], ('run-actions', {'actions': mute}))
+            call.reset_mock()
+            for key, reason in ((states(mute, lock), 'Try it on the panel'), (states([], []), 'does nothing yet'), (states(None, None), 'does nothing yet')):
+                code, answer = self.command('try-key', {'key': key})
+                self.assertEqual(code, 400)
+                self.assertIn(reason, answer['error'])
+            call.assert_not_called()
+
     def test_picking_a_file_or_a_program(self):
         with patch.object(self.editor, 'pick_file', return_value={'path': 'C:\\a.txt'}) as pick, \
                 patch.object(self.editor, 'program_details', return_value={'target': 'C:\\b.exe'}):

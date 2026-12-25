@@ -1,9 +1,19 @@
 /* The line at the top: finds a program or action, and understands requests like "swap Steam and Discord". */
-import { editKey, moveKey, setScreen, showPage, takeOff, useFile, useKey, useProgram } from './actions.js';
+import {
+  keepTurned,
+  moveKey,
+  renameKey,
+  setScreen,
+  showPage,
+  takeOff,
+  useFile,
+  useKey,
+  useProgram,
+} from './actions.js';
 import { button, make, recordShortcut } from './paper.js';
 import { attempt } from './message.js';
 import { bench } from './state.js';
-import { tileAt } from './tiles.js';
+import { nameOf, tileAt } from './tiles.js';
 import { read } from './words.js';
 
 const line = document.getElementById('line'),
@@ -11,11 +21,18 @@ const line = document.getElementById('line'),
 let answers = [],
   chosen = 0;
 
-/* While a turned key waits for its next step or its hold, adding something means giving it that. */
+/* What choosing an answer does now. While a turned key waits for its next step or its hold, a new key becomes that;
+   otherwise it replaces the turned key. */
 function titleOf({ title, do: job }) {
-  const use = bench.asking?.use;
-  if (!/^(add|program)$/.test(job.kind) || !/^(step|hold)$/.test(use)) return title;
-  return title.replace(/^Add/, use === 'hold' ? 'When held:' : 'Then:');
+  const { asking, turned } = bench;
+  if (!/^(add|program|file|shortcut)$/.test(job.kind)) return title;
+  if (asking?.use === 'hold') return title.replace(/^Add/, 'When held:');
+  if (asking?.use === 'step') return title.replace(/^Add/, 'Then:');
+  if (asking || !turned) return title;
+  const replace = `Replace ${nameOf(turned)}${turned.isShared ? ' on every page' : ''}`;
+  return title.startsWith('Add ')
+    ? `${replace} with ${title.slice(4)}`
+    : `${replace}: ${title[0].toLowerCase()}${title.slice(1)}`;
 }
 
 function drawAnswers() {
@@ -47,7 +64,7 @@ const JOBS = {
   shortcut: recordShortcut,
   replace: ({ key, id }) => useKey(key, id - 1),
   remove: ({ id }) => takeOff(keyAt(id)),
-  rename: ({ id, label }) => editKey(keyAt(id), { label }, 'Renamed'),
+  rename: ({ id, label }) => renameKey(keyAt(id), label),
   swap: ({ from, to }) => moveKey(keyAt(from), to - 1),
   screen: ({ id, shown }) => setScreen(id, shown),
 };
@@ -61,6 +78,7 @@ function choose({ do: job }) {
 }
 
 line.oninput = () => {
+  keepTurned(); // the answers say what happens to that key
   answers = line.value.trim() ? read(line.value, bench) : [];
   chosen = 0;
   drawAnswers();
