@@ -1173,7 +1173,7 @@ class SpotifyScreen(PanelCase):
 
 @needs_panel
 class ScreensAhead(PanelCase):
-    """Screens open from pictures drawn ahead in idle scans (view_pictures.inc). What shows at once, and what stays after
+    """Screens open from pictures drawn ahead in idle scans (view_pictures.cpp). What shows at once, and what stays after
     the widgets were drawn over it, must be what LVGL draws on its own."""
     CONTENT = (104, 0, 1280, 800)  # beside the rail
 
