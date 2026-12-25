@@ -1,6 +1,6 @@
 """First-run setup, dependency sync, shortcut, diagnostics and uninstall for the program.
 
-Run through Tessera.cmd (Windows) or Tessera.sh (Linux) with `--setup`, `--uninstall` or `--diagnostics`; it is also called on every start to keep the
+Run through Tessera.cmd with `--setup`, `--uninstall` or `--diagnostics`; it is also called on every start to keep the
 virtual environment in step with host/requirements.txt (or its hashed lock file, host/requirements.lock, when
 there is one) without re-installing when nothing changed.
 """
@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from platform_support import IS_LINUX, IS_WINDOWS, load
+from platform_support import IS_WINDOWS, load
 
 ROOT = Path(__file__).resolve().parents[1]
 HASH_FILE = ROOT / 'host/.venv/requirements.sha256'
@@ -111,7 +111,7 @@ def desktop_shortcut_path() -> Path:
 
 
 def create_shortcut(target: Path = ROOT / 'Tessera.cmd', link: Path | None = None) -> Path:
-    """A shortcut with the Tessera icon: a Desktop .lnk on Windows, an application menu entry on Linux."""
+    """A shortcut with the Tessera icon: a Desktop .lnk."""
     return load('shortcuts').create_shortcut(target, link or desktop_shortcut_path())
 
 
@@ -215,8 +215,7 @@ def running_programs(processes, root: Path, own: int) -> list:
 
 def restart_command(root: Path) -> list[str]:
     """The start file, which also installs what a new version needs before it starts the tray and the editor."""
-    launcher = str(Path(root) / load('labels').LAUNCHER)
-    return [launcher, '--app'] if IS_LINUX else ['cmd', '/c', launcher]  # Tessera.sh alone starts only the tray
+    return ['cmd', '/c', str(Path(root) / load('labels').LAUNCHER)]
 
 
 def restart(root: Path = ROOT, wait: Callable[[float], None] = time.sleep) -> None:

@@ -115,7 +115,7 @@ print(len(loaded & files), sorted(str(path) for path in loaded - files if host i
     def test_a_change_in_any_of_its_files_is_another_build(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            names = ['host/tessera_app.py', 'host/key_grid.py', 'host/platform_linux/input.py', 'host/platform_windows/input.py',
+            names = ['host/tessera_app.py', 'host/key_grid.py', 'host/platform_windows/input.py',
                      'host/action_packs.json', 'host/editor/core.js', 'vendor/lucide/catalog.json']
             for name in names:
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -154,14 +154,13 @@ class SecondStartTests(unittest.TestCase):
             running.release()
         show.assert_called()
         self.assertIn('did not answer', stderr.getvalue())
-        # pythonw and the tray throw stderr away: the user sees it in a message box (a notification on Linux)
+        # pythonw and the tray throw stderr away: the user sees it in a message box
         dialogs.tell.assert_called_once()
         self.assertEqual(dialogs.tell.call_args.args[0], stderr.getvalue().strip())
         # on Windows the running host writes over lines others add to its log: the editor leaves it alone
         self.assertFalse((folder / 'host/deck.local.log').exists())
 
     def test_a_second_start_whose_editor_answers_but_cannot_be_raised_does_not_say_it_got_no_answer(self):
-        # GNOME Wayland without the extension, KDE Wayland without kdotool: the editor answers, its window never comes up
         folder = temp_folder(self)
         (folder / 'host').mkdir()
         running = InstanceLock(folder / 'host/editor.local.lock')
@@ -184,16 +183,12 @@ class SecondStartTests(unittest.TestCase):
         self.assertNotIn('Close it', notice)
         self.assertIn('already open', notice)
 
-    def test_the_notice_is_a_message_box_on_windows_and_a_notification_on_linux(self):
-        from platform_linux import dialogs as linux
+    def test_the_notice_is_a_message_box(self):
         from platform_windows import dialogs as windows
         box = Mock(return_value=1)  # IDOK
         with patch('ctypes.windll', Mock(user32=Mock(MessageBoxW=box)), create=True):
             windows.tell('The editor could not open.')
         self.assertEqual(box.call_args.args[1:3], ('The editor could not open.', 'Tessera'))
-        with patch('platform_linux.notify.notify', return_value=True) as notify:
-            linux.tell('The editor could not open.')
-        notify.assert_called_once_with('The editor could not open.', 'Tessera')
 
 
 class LocalServer(BaseHTTPRequestHandler):

@@ -1,4 +1,4 @@
-"""A blocking D-Bus connection (jeepney, a pure Python client): the shared half of platform_linux/dbus.py (the session bus) and
+"""A blocking D-Bus connection (jeepney, a pure Python client): the general half of
 platform_windows/dbus.py (the bus KDE Connect starts for itself). A subclass only says how the connection is opened.
 
 jeepney hands an error reply back like any other reply, so `call` turns it into an OSError: a call that failed must not look

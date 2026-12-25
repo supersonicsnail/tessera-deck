@@ -14,9 +14,9 @@ on:
       - host/panel_link.py
       - host/panel_serial.py
       - host/platform_support.py
-      - host/platform_linux/__init__.py
-      - host/platform_linux/files.py
-      - host/platform_linux/labels.py
+      - host/platform_windows/__init__.py
+      - host/platform_windows/files.py
+      - host/platform_windows/labels.py
       - host/program_name.py
       - host/secrets_store.py
       - host/substitution.py
@@ -36,9 +36,9 @@ on:
       - host/panel_link.py
       - host/panel_serial.py
       - host/platform_support.py
-      - host/platform_linux/__init__.py
-      - host/platform_linux/files.py
-      - host/platform_linux/labels.py
+      - host/platform_windows/__init__.py
+      - host/platform_windows/files.py
+      - host/platform_windows/labels.py
       - host/program_name.py
       - host/secrets_store.py
       - host/substitution.py

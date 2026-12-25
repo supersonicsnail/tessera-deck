@@ -16,7 +16,7 @@ def free_slots(daemon, count):
 
 class ButtonTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch('daemon_display.windows_clock', return_value='24h'))  # Linux asks a program, and Popen is a Mock here
+        self.enterContext(patch('daemon_display.windows_clock', return_value='24h'))
         patches = [patch.object(deck, name, Mock()) for name in ('send_hotkey', 'send_text', 'focus_existing_process')]
         patches += [patch.object(deck.os, 'startfile', Mock(), create=True), patch.object(deck.subprocess, 'Popen', Mock()),
                     patch.object(deck, 'run_command', Mock()),

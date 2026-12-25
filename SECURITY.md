@@ -31,9 +31,9 @@ Treat an imported profile like a program. A profile can hold shell commands, web
 
 ## Secrets
 
-- Keep API keys out of profiles. Write `$(env:NAME)` in an HTTP header or body and set the variable in Windows, or in your environment on Linux.
+- Keep API keys out of profiles. Write `$(env:NAME)` in an HTTP header or body and set the variable in Windows.
 - Exports replace known credential headers (`Authorization`, `Cookie`, `X-Api-Key` and similar) with `$(env:…)` references, and leave out the calendar address and plugin settings that look like secrets. The editor tells you what it left out.
-- Plugin settings whose key contains `token`, `secret`, `password` or `api_key` are stored encrypted for your Windows account (DPAPI). `profiles.json` and its backups hold only the encrypted form. Another Windows account, or the same files on another PC, cannot read them. On Linux these settings go to the system keyring (a Secret Service such as GNOME Keyring or KWallet), and `profiles.json` holds only `$(keyring:<id>)`. Without a keyring the save fails with a message, and nothing is written in plain text.
+- Plugin settings whose key contains `token`, `secret`, `password` or `api_key` are stored encrypted for your Windows account (DPAPI). `profiles.json` and its backups hold only the encrypted form. Another Windows account, or the same files on another PC, cannot read them.
 
 ## Plugins
 
@@ -49,7 +49,7 @@ Tessera makes these connections, each only after you ask for it:
 
 | Address | When |
 |---|---|
-| The project's releases on `api.github.com` | The update check: when you press *Check for updates*, and once a day from the tray if you said yes to that. The tray asks once (on Linux nothing is asked and it is off); **Help → Check for updates automatically** in the tray menu changes it. The request asks for the latest release and sends nothing about you or your setup. A Tessera from a package manager and a source checkout never run the daily check. |
+| The project's releases on `api.github.com` | The update check: when you press *Check for updates*, and once a day from the tray if you said yes to that. The tray asks once; **Help → Check for updates automatically** in the tray menu changes it. The request asks for the latest release and sends nothing about you or your setup. A Tessera from a package manager and a source checkout never run the daily check. |
 | `api.open-meteo.com`, `geocoding-api.open-meteo.com` | The weather on the ambient screen and its city search. |
 | `api.iconify.design` | Online icons. |
 | Your own HTTP actions, the calendar address you enter for the *Next meeting* widget | When a key or widget uses them. |
@@ -59,7 +59,7 @@ Setup installs Python packages from PyPI, pinned by SHA-256 hash in `host/requir
 
 ## T3 Code
 
-The T3 Code screen talks to the T3 Code address you enter, over its MCP endpoint, with a token from a one-time approval on T3 Code's own page (OAuth with PKCE). The token is sealed for your account (Windows DPAPI, Linux keyring) in `host/t3.local.json`, which is private to your account and never goes into a profile, an export or the editor's page. *Sign out* or another address removes it.
+The T3 Code screen talks to the T3 Code address you enter, over its MCP endpoint, with a token from a one-time approval on T3 Code's own page (OAuth with PKCE). The token is sealed for your account (Windows DPAPI) in `host/t3.local.json`, which is private to your account and never goes into a profile, an export or the editor's page. *Sign out* or another address removes it.
 
 The approval sends your browser to `http://127.0.0.1:<editor port>/t3-callback`. That page only shows the address so you can paste it into the editor; it changes nothing. The editor checks the pasted address against the sign-in it started (the same callback and a random `state`), and the code works once. A thread is answered, sent a reply or stopped only by a touch on the panel.
 

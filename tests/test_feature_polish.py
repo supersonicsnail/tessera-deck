@@ -274,7 +274,7 @@ class EditorTests(unittest.TestCase):
     def test_steps_the_host_would_refuse_stay_drafts_with_a_reason(self):
         found = self.run_editor(r"""
 const result = {};
-hostRules = {keys: ['ctrl', 'shift', 't'], platform: 'win32', scripts: ['.py', '.js']};
+hostRules = {keys: ['ctrl', 'shift', 't'], scripts: ['.py', '.js']};
 result.typo = valueProblem({type: 'hotkey', keys: 'ctrl+shfit+t'});
 result.keys = valueProblem({type: 'hotkey', keys: 'Ctrl + Shift + T'});
 result.focus = valueProblem({type: 'window', op: 'focus', process: ' '});
@@ -283,9 +283,8 @@ result.close = valueProblem({type: 'window', op: 'close'});
 result.moveto = valueProblem({type: 'mouse', op: 'moveto'});
 result.moved = valueProblem({type: 'mouse', op: 'moveto', x: 0, y: 10});
 result.shell = valueProblem({type: 'script', path: 'C:\\tools\\run.sh'});
-hostRules = {platform: 'linux', scripts: ['.py', '.sh']};
-result.linux = valueProblem({type: 'script', path: '/home/me/run.sh'});
-result.relative = valueProblem({type: 'script', path: 'run.sh'});
+hostRules = {scripts: ['.py', '.js']};
+result.relative = valueProblem({type: 'script', path: 'run.py'});
 result.unknown = valueProblem({type: 'hotkey', keys: 'ctrl+shfit+t'});  // no key list from the host: not checked
 return result;
 """)
@@ -293,7 +292,7 @@ return result;
             'typo': 'use key names such as ctrl+shift+t: “shfit” is not one', 'keys': '',
             'focus': 'fill in the process name of the program to bring to the front', 'focused': '', 'close': '',
             'moveto': 'type the Screen X and Screen Y to move the pointer to', 'moved': '',
-            'shell': 'use a .py or .js file', 'linux': '', 'relative': 'use the full path of the script file', 'unknown': ''})
+            'shell': 'use a .py or .js file', 'relative': 'use the full path of the script file', 'unknown': ''})
 
     def test_deleting_a_page_or_profile_says_which_keys_lost_a_step(self):
         found = self.run_editor(r"""

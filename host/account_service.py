@@ -164,10 +164,7 @@ class AccountService:
             self.pending_login = None
             data = self.settings()
             if data.get('client_id') != client_id:
-                self._forget(data.get('token'))
                 data = {}
-            for name in secret:
-                self._forget(data.get(name))
             self._save({**data, 'client_id': client_id, **secret})
 
     # --- the sign-in ------------------------------------------------------------------------------------------------
@@ -204,15 +201,13 @@ class AccountService:
         """Seal and save a token. With `pending`, only while that sign-in still waits."""
         try:
             sealed = secrets_store.protect(token)
-        except OSError as error:  # Linux without a running keyring: nothing is stored in plain text
+        except OSError as error:  # DPAPI refused: nothing is stored in plain text
             raise self.Error(f'The sign-in could not be stored safely: {error}') from None
         with self.login_lock:
             if pending is not None and self.pending_login is not pending:  # cancelled or signed out meanwhile
-                self._forget(sealed)
                 raise self.AuthError(self.CANCELLED)
             self.pending_login = None
             data = self.settings()
-            self._forget(data.get('token'))
             self._save({**data, 'token': sealed, **extra})
 
     def sign_out(self) -> None:
@@ -222,17 +217,9 @@ class AccountService:
     def _clear_login_locked(self, data: dict) -> None:
         """Remove the sign-in from the same settings snapshot the caller read under login_lock."""
         self.pending_login = None
-        self._forget(data.pop('token', None))
+        data.pop('token', None)
         data.pop('expires_at', None)
         self._save(data)
-
-    @staticmethod
-    def _forget(sealed) -> None:
-        """Take an old secret out of the Linux keyring (a DPAPI one lives only in the file)."""
-        if isinstance(sealed, str) and sealed.startswith(secrets_store.KEYRING_PREFIX) and sealed.endswith(secrets_store.SUFFIX):
-            forget = getattr(load('secrets'), 'forget', None)
-            if forget:
-                forget(sealed[len(secrets_store.KEYRING_PREFIX):-len(secrets_store.SUFFIX)])
 
     # --- the panel and the thread -----------------------------------------------------------------------------------
 

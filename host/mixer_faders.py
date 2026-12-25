@@ -1,4 +1,4 @@
-"""The mixer's faders from what platform_linux/audio.py and platform_windows/audio.py read: which programs, in which order."""
+"""The mixer's faders from what platform_windows/audio.py reads: which programs, in which order."""
 from __future__ import annotations
 
 from cockpit import APP_COLORS, GREEN, MAX_APPS

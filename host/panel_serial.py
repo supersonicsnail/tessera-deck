@@ -4,7 +4,7 @@ import hashlib
 import json
 
 import key_grid
-from platform_support import load
+from platform_support import IS_WINDOWS
 import queue
 import threading
 import time
@@ -21,10 +21,11 @@ BOARD_IDS = ('tessera-p4-ws10',)
 SUPPORTED_PROTOCOLS = (5, 6)  # 6: the Wi-Fi link (docs/WIFI.md), otherwise the same lines
 GRID_PROTOCOL = 5
 HANDSHAKE_SECONDS = 2.5
-# On Linux the kernel raises DTR and RTS when the port opens, before pyserial can lower them. The board's CH343P bridge
+# Tessera runs on Windows, but the board's tests (tests/hardware_smoke.py) may run on a Linux computer. Its kernel
+# raises DTR and RTS when the port opens, before pyserial can lower them. The board's CH343P bridge
 # wires those lines to EN and BOOT, so opening the port restarts the panel and it needs about 3 s to answer. Wait longer
 # and ask again every second: a request sent while it boots is lost.
-RESETS_ON_OPEN = load('labels').RESETS_ON_OPEN
+RESETS_ON_OPEN = not IS_WINDOWS
 RESET_HANDSHAKE_SECONDS = 10.0
 ASK_AGAIN_SECONDS = 1.0
 # It answers get_info before its boot screen has finished; a layout sent in that moment can lose bytes on the UART.

@@ -117,12 +117,12 @@ Turn it on in the editor, or in `profiles.json`:
 ```
 
 - **Consent.** When you turn a plugin on, the editor lists what it may do and the program it runs, and asks first. It asks again only when the `version`, permissions or program changed since you said yes, and remembers your answer in the browser. A plugin that is already on gets what its manifest lists at its next start without asking, so read what an update changes before you install it. A profile file you import turns plugins on or changes their settings only when you tick *Keep these actions*; the review lists each plugin the file turns on.
-- **Secrets.** A setting whose key contains `token`, `secret`, `password` or `api_key` (any case) is stored encrypted for your Windows account with DPAPI. `profiles.json` and its backups hold `"$(dpapi:…)"` instead of the value. On Linux the value goes to the system keyring, and the file holds `"$(keyring:<id>)"`. If the keyring is still locked when Tessera starts, the plugin is not started without its secret: the editor lists it as *waiting*, and it starts within a minute after you unlock the keyring. If it keeps waiting with the keyring open, this PC does not have the secret, so type it again. Your program receives the real value in `TESSERA_SETTINGS`. Exports leave these settings out.
+- **Secrets.** A setting whose key contains `token`, `secret`, `password` or `api_key` (any case) is stored encrypted for your Windows account with DPAPI. `profiles.json` and its backups hold `"$(dpapi:…)"` instead of the value. Your program receives the real value in `TESSERA_SETTINGS`. Exports leave these settings out.
 - **Settings changes.** Changing a plugin's settings restarts it.
 
 ## What your program receives
 
-Tessera starts the program with these environment variables. Of your own environment it passes on only `PATH` and basic Windows paths (`SYSTEMROOT`, `TEMP`, `APPDATA` and similar). On Linux it passes on only `PATH`, `TEMP` and `TMP`, so a plugin sees no `HOME` or `DISPLAY`.
+Tessera starts the program with these environment variables. Of your own environment it passes on only `PATH` and basic Windows paths (`SYSTEMROOT`, `TEMP`, `APPDATA` and similar).
 
 | Variable | Meaning |
 |---|---|

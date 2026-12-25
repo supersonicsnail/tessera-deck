@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md)
 
-This guide covers daily use of the editor and the panel. [Install](INSTALL.md) covers setup and flashing. The steps and commands are written for Windows. [Tessera on Linux](LINUX.md) lists what differs there; where this page says `host\.venv\Scripts\python.exe host\deckctl.py`, use `host/.venv/bin/python host/deckctl.py`.
+This guide covers daily use of the editor and the panel. [Install](INSTALL.md) covers setup and flashing.
 
 ## The editor at a glance
 
@@ -174,8 +174,7 @@ The **Status** screen has a *Show* box for each reading: CPU load, CPU temperatu
 A device paired with [KDE Connect](https://kdeconnect.kde.org) (a phone, a second laptop) can show its volume as a fader on the
 mixer and be controlled from keys. The host talks to KDE Connect itself, so there is nothing to install besides KDE Connect.
 
-- **What you need:** KDE Connect running on this PC (on Windows from the Microsoft Store or kdeconnect.kde.org; on Linux
-  `kdeconnectd`, see [Tessera on Linux](LINUX.md#remote-devices-kde-connect)), the device paired and connected, and the
+- **What you need:** KDE Connect running on this PC (from the Microsoft Store or kdeconnect.kde.org), the device paired and connected, and the
   multimedia control plugin on (on the phone: *Multimedia control*; in KDE Connect on this PC: *Multimedia control receiver*).
   A device that does not offer it is not listed.
 - **The mixer:** open **Mixer** in the editor and choose *Remote devices*: *Not used* (the default), *The first one that is
@@ -209,7 +208,7 @@ To connect Tessera to T3 Code, once:
 3. Press *Sign in …*. Your browser opens T3 Code's approval page. Approve Tessera there.
 4. The browser then shows a Tessera page with an address that starts with `http://127.0.0.1`. Copy it, paste it into the editor and press *Finish*.
 
-The editor then lists the threads the panel shows. The sign-in is stored sealed for your Windows account (on Linux, in the system keyring) in `host/t3.local.json`, never in a profile or an export. *Sign out* removes it; another address signs you out too. When T3 Code no longer accepts the sign-in, the panel and the editor say so: sign in again.
+The editor then lists the threads the panel shows. The sign-in is stored sealed for your Windows account in `host/t3.local.json`, never in a profile or an export. *Sign out* removes it; another address signs you out too. When T3 Code no longer accepts the sign-in, the panel and the editor say so: sign in again.
 
 ### The to-do screen
 
@@ -229,7 +228,7 @@ To connect Tessera to Google Tasks, once. Google lets an app like Tessera in onl
 5. In the editor, open **More → To-do …**. Paste the client ID and the client secret and press *Save*.
 6. Press *Sign in with Google …*. Your browser opens Google's sign-in: choose your account, continue past the warning (*Advanced → Go to Tessera*), and allow Tessera to see and edit your tasks. The browser then says *Signed in to Google Tasks*; close that tab.
 
-The editor then lists what the panel shows, and adds the To-do button to the panel's rail if there is room (otherwise turn it on under **Panel → Sidebar …**). The client secret and the sign-in are stored sealed for your Windows account (on Linux, in the system keyring) in `host/todo.local.json`, never in a profile or an export. *Sign out* removes the sign-in and withdraws it at Google too. When Google no longer accepts it, the panel and the editor say so: sign in again.
+The editor then lists what the panel shows, and adds the To-do button to the panel's rail if there is room (otherwise turn it on under **Panel → Sidebar …**). The client secret and the sign-in are stored sealed for your Windows account in `host/todo.local.json`, never in a profile or an export. *Sign out* removes the sign-in and withdraws it at Google too. When Google no longer accepts it, the panel and the editor say so: sign in again.
 
 ### The Spotify screen
 

@@ -6,7 +6,7 @@ and opens the editor on a click.
 
 import json
 from desktop import open_path
-from platform_support import IS_WINDOWS, load
+from platform_support import load
 from venv_paths import venv_python
 import logging
 import os
@@ -16,18 +16,10 @@ import threading
 import time
 from pathlib import Path
 
-BACKEND = load('tray').choose_backend()  # before pystray is imported: it picks its backend then
-if BACKEND == 'none':  # a desktop that shows no tray icons: no backend is tried, and Tessera runs without an icon
-    os.environ['PYSTRAY_BACKEND'] = 'dummy'  # pystray's own name for "none"; only for the import, so nothing inherits it
-    try:
-        import pystray
-    finally:
-        del os.environ['PYSTRAY_BACKEND']
-else:
-    import pystray  # noqa: E402
 from PIL import Image, ImageDraw
+import pystray
 
-from deck_control import (ROOT, Controller, autostart_enabled, firmware_installing, save_profiles, set_autostart, stop_editor,
+from deck_control import (ROOT, Controller, autostart_enabled, firmware_installing, save_profiles, set_autostart,
                           startup_script_path)
 from config_store import write_atomic
 from process_flags import DETACHED, NO_WINDOW
@@ -228,9 +220,7 @@ class TrayApp:
         self.restart_at = None  # when the next automatic restart runs (monotonic), while the host is down
         self.running_since = None  # since when the host has been seen running (monotonic)
         self.asked_autostart = not autostart_question_open()  # the question waits for the first panel connection
-        icon_class = load('tray').no_icon(pystray.Icon) if BACKEND == 'none' else pystray.Icon
-        self.icon = icon_class('tessera', make_icon('stopped'), 'Tessera', menu=pystray.Menu(self.menu_items))
-        load('tray').prepare(self.icon, pystray.Menu.SEPARATOR)
+        self.icon = pystray.Icon('tessera', make_icon('stopped'), 'Tessera', menu=pystray.Menu(self.menu_items))
 
     # --- actions (all run off the UI thread) ---------------------------------
     def background(self, work, *args):
@@ -331,10 +321,7 @@ class TrayApp:
         def work():
             import setup_tool
             path = setup_tool.diagnostics()
-            if IS_WINDOWS:
-                subprocess.Popen(['explorer', '/select,', str(path)])  # noqa: S603,S607
-            else:
-                open_path(path.parent)
+            subprocess.Popen(['explorer', '/select,', str(path)])  # noqa: S603,S607
             self.icon.notify(f'Saved {path.name}. User names and credentials are left out.', 'Tessera')
         self.background(work)
 
@@ -394,7 +381,7 @@ class TrayApp:
         self.background(work)
 
     def ask_about_update_check(self):
-        """Once: may the tray look for new versions by itself? Where there is no dialog (Linux) the answer is no, and
+        """Once: may the tray look for new versions by itself? Where there is no dialog the answer is no, and
         the Help menu has the switch."""
         if load('dialogs').ask_yes_no('Look for new versions of Tessera once a day?\n\n'
                                       'Tessera then asks GitHub for the newest release and tells you when one is out. '
@@ -407,7 +394,7 @@ class TrayApp:
 
     def ask_about_autostart(self):
         """Once per folder, at the first panel connection: the panel does nothing after a restart until Tessera runs."""
-        if not load('labels').ASKS_ABOUT_AUTOSTART or not autostart_question_open():
+        if not autostart_question_open():
             return
         write_command({'asked': 'autostart', 'root': str(ROOT)}, FIRST_RUN_PATH)
         if autostart_enabled():
@@ -421,7 +408,6 @@ class TrayApp:
 
     def quit(self, *_):
         self.stop.set()
-        stop_editor()  # an editor in a browser tab has no window to close: do not leave its web server running
         self.icon.stop()
 
     def quit_and_stop_host(self, *_):
@@ -588,7 +574,6 @@ class TrayApp:
 
 
 def main():
-    load('processes').name_process('Tessera')  # so that `killall Tessera` finds it
     lock = InstanceLock(Path(__file__).with_name('deck-tray.local.lock'))
     if not lock.acquire():
         print('The Tessera tray is already running.')

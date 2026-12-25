@@ -4,7 +4,7 @@ This page says what is tested automatically and what has not been tried or measu
 
 ## Tested automatically
 
-CI and `python -m unittest discover -s tests` run over 1,600 tests (1,693 on Linux, skipping platform-specific tests on each OS) on Windows and on Linux. None needs hardware.
+CI and `python -m unittest discover -s tests` run over 1,500 tests on Windows. None needs hardware.
 
 | Area | What the tests cover |
 |---|---|

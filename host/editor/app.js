@@ -491,7 +491,7 @@ async function appSettings() {
   let ports=null;try{ports=await api('command/usb-ports',{});}catch(error){/* the other settings still open; the port fields are left out */}
   dialog('Program settings',[
   {name:'autostart',label:'Start the USB host automatically when I sign in',type:'checkbox',value:!!dashboard.autostart,note:'The panel is ready without opening the editor window. You can still open Tessera from the desktop to edit.'},
-  {name:'notifications',label:hostRules.platform==='linux'?'Show desktop notifications':'Show Windows notifications',type:'checkbox',value:config.notifications!==false,note:'When a panel connects or disconnects, a T3 Code thread waits for you or a timer ends. The tray menu has the same switch.'},
+  {name:'notifications',label:'Show Windows notifications',type:'checkbox',value:config.notifications!==false,note:'When a panel connects or disconnects, a T3 Code thread waits for you or a timer ends. The tray menu has the same switch.'},
   {name:'autoProfiles',label:'Switch profile automatically by active program',type:'checkbox',value:config.auto_profiles!==false,note:'Turn off if the panel should stay on the program launcher until you switch profile yourself.'},
   {name:'calendar',label:'Calendar for the Next meeting widget (iCal address, optional)',value:config.calendar?.url||'',placeholder:'https://calendar.google.com/calendar/ical/…/basic.ics',note:'Paste the secret iCal address of your Google, Outlook or iCloud calendar. Tessera reads it every five minutes and leaves it out when you export your keys.'},
   ...(ports?portFields(ports):[])

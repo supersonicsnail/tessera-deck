@@ -91,7 +91,7 @@ class KeyTester:
     Keys that could still reach our page, or another key than the one that was meant, don't run at all."""
 
     def __init__(self):
-        self.window = None  # stays None where we can't hide it: in a browser tab and on Linux
+        self.window = None  # stays None where we can't hide it: in a browser tab
         self.lock = threading.Lock()
 
     def run(self, editor, data):

@@ -2,9 +2,9 @@
 
 [Back to the README](../README.md)
 
-Tessera turns the **Waveshare ESP32-P4-WIFI6-DB** with the **Waveshare 10.1-inch** touchscreen, in landscape at 1280 × 800, into a Stream Deck-style panel with pages of 28 keys (7 × 4; 6 × 3 or 8 × 4 if you choose), a T3 Code screen for your AI coding threads, a to-do list, Discord voice controls, a mixer, the PC's status, and an idle clock. A small host on the PC, for Windows or Linux, owns the USB or encrypted Wi-Fi connection and runs the actions. It also serves the editor, which shows the same keys as the panel.
+Tessera turns the **Waveshare ESP32-P4-WIFI6-DB** with the **Waveshare 10.1-inch** touchscreen, in landscape at 1280 × 800, into a Stream Deck-style panel with pages of 28 keys (7 × 4; 6 × 3 or 8 × 4 if you choose), a T3 Code screen for your AI coding threads, a to-do list, Discord voice controls, a mixer, the PC's status, and an idle clock. A small Windows program, the host, owns the USB or encrypted Wi-Fi connection and runs the actions. It also serves the editor, which shows the same keys as the panel.
 
-This page lists what the latest release does, as it works on Windows. [Tessera on Linux](LINUX.md) says what differs there, and the [changelog](../CHANGELOG.md) lists what changed. For how to use each part, see [Using Tessera](USING.md).
+This page lists what the latest release does. The [changelog](../CHANGELOG.md) lists what changed. For how to use each part, see [Using Tessera](USING.md).
 
 | Editor: a page of widgets | Editor: status page with live gauges |
 |---|---|
@@ -164,9 +164,9 @@ Deleting a page or a profile asks no question. A toast offers Undo.
 
 ## Sensors, safety and upkeep
 
-- The sensors come from free sources. Windows performance counters work out of the box. The graphics driver adds GPU temperature, power and clock without administrator rights (AMD through ADL, NVIDIA through `nvidia-smi`), and the fan speed on AMD. [Libre Hardware Monitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) adds CPU temperature and power. `Tessera.cmd --sensors` starts it at every sign-in (one Windows prompt) and `--sensors-off` undoes it. On Linux the readings come from the kernel's sensors and `nvidia-smi`.
+- The sensors come from free sources. Windows performance counters work out of the box. The graphics driver adds GPU temperature, power and clock without administrator rights (AMD through ADL, NVIDIA through `nvidia-smi`), and the fan speed on AMD. [Libre Hardware Monitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) adds CPU temperature and power. `Tessera.cmd --sensors` starts it at every sign-in (one Windows prompt) and `--sensors-off` undoes it.
 - Windows notifications (panel connected or gone, a T3 Code thread waiting for you, a timer that ends) can be switched off in Program settings or the tray menu.
-- By default Tessera verifies the device identity, keeps the action queue bounded, runs long commands without blocking other keys and shows a review before an import, which marks a web request that sends `$(env:NAME)` as high risk. An export leaves out the calendar address, plugin passwords and web request credentials. Plugin secrets are stored encrypted for your Windows account, or in the system keyring on Linux.
+- By default Tessera verifies the device identity, keeps the action queue bounded, runs long commands without blocking other keys and shows a review before an import, which marks a web request that sends `$(env:NAME)` as high risk. An export leaves out the calendar address, plugin passwords and web request credentials. Plugin secrets are stored encrypted for your Windows account.
 - Tessera keeps rotating backups that you can restore. A broken `profiles.json` is never backed up, and the newest good backup is restored at start.
 - From the tray app you can start Tessera with Windows and control the host. A host that dies starts again by itself.
 - For upkeep there are `Tessera.cmd --setup`, `--uninstall` and `--diagnostics`. The host log is kept under 5 MB with three older logs.

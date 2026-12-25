@@ -212,13 +212,12 @@ class T3DesktopTest(unittest.TestCase):
     def test_saving_the_same_address_changes_nothing_and_another_forgets_the_old_token(self):
         self.sign_in()
         path = self.folder / t3_service.FILE_NAME
-        before, sealed = path.stat().st_mtime_ns, json.loads(path.read_text('utf-8'))['token']
+        before = path.stat().st_mtime_ns
         time.sleep(0.02)
         self.assertTrue(self.command('t3-address', {'url': self.t3.url + '/'})['signed_in'])
         self.assertEqual(path.stat().st_mtime_ns, before, 'the host is not restarted for nothing')
-        with patch.object(t3_service.T3Service, '_forget') as forget:
-            self.command('t3-address', {'url': 'http://other:3773'})
-        forget.assert_called_once_with(sealed)
+        self.command('t3-address', {'url': 'http://other:3773'})
+        self.assertNotIn('token', json.loads(path.read_text('utf-8')))
 
     def test_an_old_approval_is_dropped_and_shows_sign_in_again(self):
         self.command('t3-address', {'url': self.t3.url})

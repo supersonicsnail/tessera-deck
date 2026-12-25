@@ -97,7 +97,7 @@ class LinkSettings:
     def new_pairing(self) -> tuple[bytes, bytes, str]:
         """A fresh id and key, and the key sealed for keep(). Nothing is stored until the panel has taken them."""
         device_id, key = noise_link.new_device_id(), noise_link.new_key()
-        sealed = secrets_store.protect(key.hex())  # OSError on Linux without a keyring: nothing is stored in clear
+        sealed = secrets_store.protect(key.hex())  # OSError when DPAPI refuses: nothing is stored in clear
         return device_id, key, sealed
 
     def keep(self, device_id: bytes, sealed: str) -> None:

@@ -37,7 +37,7 @@ class DeckctlError(Exception):
     """A failure to report on stderr with a non-zero exit code."""
 
 
-LAUNCHER = load('labels').LAUNCHER  # Tessera.cmd or Tessera.sh
+LAUNCHER = load('labels').LAUNCHER
 
 
 def load_info(path: Path = INFO_PATH) -> dict:

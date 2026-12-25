@@ -1,4 +1,4 @@
-"""Discord desktop IPC. Only the worker touches the pipe, OAuth or the keyring."""
+"""Discord desktop IPC. Only the worker touches the pipe, OAuth or the secrets."""
 import json
 import os
 import re
@@ -122,7 +122,7 @@ class RPC:
 def exchange(settings, **grant):
     secret = secrets_store.unprotect(settings['secret'])
     if not secret:
-        raise Refused('Unlock your keyring')
+        raise Refused('Sign in again')
     body = urllib.parse.urlencode(dict(client_id=settings['client_id'], client_secret=secret, **grant)).encode()
     try:
         with urllib.request.urlopen('https://discord.com/api/oauth2/token', body, timeout=12) as response:
@@ -337,7 +337,7 @@ class Discord:
         if saved.get('generation') == cfg['generation']:
             refresh = secrets_store.unprotect(saved['refresh'])
             if not refresh:
-                raise Refused('Unlock your keyring')
+                raise Refused('Sign in again')
             token = exchange(cfg, grant_type='refresh_token', refresh_token=refresh)
         else:
             self.publish('Approve access in Discord')

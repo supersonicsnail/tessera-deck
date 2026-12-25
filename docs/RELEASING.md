@@ -34,7 +34,6 @@ The configuration file has its own `version` (currently 2). Opening an older fil
    ```
 
 5. The *Release* workflow (`.github/workflows/release.yml`) starts on the tag and publishes the release.
-6. The AUR package [`tessera-deck`](https://aur.archlinux.org/packages/tessera-deck) lives in its own AUR repository, and its maintainer updates it for a new release.
 
 ### What the workflow does
 

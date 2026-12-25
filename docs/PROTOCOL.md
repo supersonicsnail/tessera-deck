@@ -165,7 +165,7 @@ The host (`host/spotify_service.py`) reads Spotify's Web API while the panel sho
 
 ## T3 screen
 
-The T3 screen shows your [T3 Code](https://github.com/pingdotgg/t3code) threads. The host reads them over T3 Code's MCP endpoint (`/mcp`) with a token it gets once, when you sign in on the editor's T3 Code page: your browser opens T3 Code's approval page (OAuth with PKCE), and you paste the address it lands on into the editor. The token is sealed (Windows DPAPI, Linux keyring) in `host/t3.local.json`, which never goes into a profile or an export. The host shows the working and waiting threads and those finished in the last three hours, waiting ones first; a thread's delegates are left out.
+The T3 screen shows your [T3 Code](https://github.com/pingdotgg/t3code) threads. The host reads them over T3 Code's MCP endpoint (`/mcp`) with a token it gets once, when you sign in on the editor's T3 Code page: your browser opens T3 Code's approval page (OAuth with PKCE), and you paste the address it lands on into the editor. The token is sealed (Windows DPAPI) in `host/t3.local.json`, which never goes into a profile or an export. The host shows the working and waiting threads and those finished in the last three hours, waiting ones first; a thread's delegates are left out.
 
 The host includes an eight-character key `k` in `AD_T3_DETAIL` for a question or suggestion. The panel echoes it on `answer` and suggested `reply` taps. Update firmware and host together. The host rejects missing or stale keys.
 

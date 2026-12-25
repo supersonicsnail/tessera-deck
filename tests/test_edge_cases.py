@@ -1,7 +1,6 @@
-"""Edge cases found by reading the code, on both systems. Each test failed before its fix."""
+"""Edge cases found by reading the code. Each test failed before its fix."""
 import json
 from datetime import datetime
-import os
 from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
@@ -10,15 +9,10 @@ from repo import temp_folder
 import calendar_feed
 import config_store
 import control_api
-import deck_control
 import diagnostics
 import import_review
 import plugins
 import host_support
-from platform_linux import audio as linux_audio
-from platform_linux import autostart as linux_autostart
-from platform_linux import media as linux_media
-from platform_linux import session as linux_session
 
 
 def launch_key(number):
@@ -73,81 +67,6 @@ class TokenFileTests(unittest.TestCase):
         self.assertEqual(path.read_text(encoding='utf-8'), '{"token": "secret"}')
 
 
-class LinuxSideTests(unittest.TestCase):
-    """The Linux modules import on any system, and these parts need no sound server, bus or display."""
-
-    def test_volume_up_never_lowers_a_level_above_100(self):
-        calls = []
-        linux_audio._apply(lambda *args: calls.append(args), 'sink', 'SINK', 'up', None, 5, 120)
-        self.assertEqual(calls, [('set-sink-volume', 'SINK', '120%')])
-        calls.clear()
-        linux_audio._apply(lambda *args: calls.append(args), 'sink', 'SINK', 'up', None, 5, 98)
-        self.assertEqual(calls, [('set-sink-volume', 'SINK', '100%')])
-        calls.clear()
-        linux_audio._apply(lambda *args: calls.append(args), 'sink', 'SINK', 'down', None, 5, 120)
-        self.assertEqual(calls, [('set-sink-volume', 'SINK', '100%')])
-
-    def test_a_player_reports_shuffle_and_repeat(self):
-        playing = linux_media.describe({'Shuffle': ('b', True), 'LoopStatus': ('s', 'Playlist')})
-        self.assertEqual((playing['shuffle'], playing['repeat']), (True, 'list'))
-        one = linux_media.describe({'Shuffle': ('b', False), 'LoopStatus': ('s', 'Track')})
-        self.assertEqual((one['shuffle'], one['repeat']), (False, 'track'))
-        self.assertEqual(linux_media.describe({'LoopStatus': ('s', 'None')})['repeat'], 'none')
-        silent = linux_media.describe({})  # a player that offers neither
-        self.assertEqual((silent['shuffle'], silent['repeat']), (None, ''))
-        self.assertEqual((linux_media.EMPTY['shuffle'], linux_media.EMPTY['repeat']), (None, ''))
-
-    def test_the_session_says_how_long_the_pc_has_been_idle(self):
-        self.assertIsInstance(linux_session.idle_seconds(), float)  # the idle clock asks every second
-
-    def test_an_autostart_entry_for_another_folder_does_not_count(self):
-        folder = temp_folder(self)
-        here, elsewhere = folder / 'tessera-new', folder / 'tessera-old'
-        entry = folder / 'tessera.desktop'
-        entry.write_text(f'[Desktop Entry]\nExec=python "{elsewhere / "host/tessera_tray.py"}"\n', encoding='utf-8')
-        self.assertFalse(linux_autostart.is_enabled(entry, here))
-        self.assertTrue(linux_autostart.is_enabled(entry, elsewhere))
-        self.assertFalse(linux_autostart.is_enabled(folder / 'missing.desktop', here))
-
-
-    def test_with_the_arch_package_the_entry_starts_the_wrapper_and_is_found_again(self):
-        # /usr/bin/tessera syncs the copy after a package update and sets TESSERA_PACKAGED; the copy's own python does neither
-        folder = temp_folder(self)
-        data, entry = folder / 'data', folder / 'tessera.desktop'
-        with patch.dict('os.environ', {'TESSERA_PACKAGED': '1'}):
-            linux_autostart.enable(entry, data)
-            self.assertIn('Exec="tessera" "--tray"', entry.read_text(encoding='utf-8'))
-            self.assertTrue(linux_autostart.is_enabled(entry, data))
-
-    def test_an_arch_entry_from_before_the_wrapper_counts_and_is_rewritten_to_it(self):
-        # an entry written by 1.2.11 or older starts the copy's python, so the tray it starts has no TESSERA_PACKAGED
-        folder = temp_folder(self)
-        data, entry = folder / 'data', folder / 'tessera.desktop'
-        data.mkdir()
-        (data / '.pkgrel').write_text('1\n', encoding='utf-8')  # the launcher copies it in with the package
-        old = f'[Desktop Entry]\nExec="{data / "host/.venv/bin/python"}" "{data / "host/tessera_tray.py"}"\n'
-        for packaged in ({'TESSERA_PACKAGED': '1'}, {}):
-            entry.write_text(old, encoding='utf-8')
-            with patch.dict('os.environ', packaged):
-                if not packaged:
-                    os.environ.pop('TESSERA_PACKAGED', None)
-                self.assertTrue(linux_autostart.is_enabled(entry, data))
-                self.assertIn('Exec="tessera" "--tray"', entry.read_text(encoding='utf-8'))
-                entry.unlink()
-                linux_autostart.enable(entry, data)  # Start with the desktop turned on from that tray
-                self.assertIn('Exec="tessera" "--tray"', entry.read_text(encoding='utf-8'))
-
-
-class AutostartTests(unittest.TestCase):
-    def test_start_with_the_desktop_writes_the_entry_on_linux(self):
-        folder = temp_folder(self)
-        module = Mock()
-        module.startup_script_path.return_value = folder / 'tessera.desktop'
-        with patch.object(deck_control, 'IS_WINDOWS', False), patch.object(deck_control, 'load', return_value=module):
-            deck_control.set_autostart(True)  # the tray passes no folder
-        module.enable.assert_called_once_with(folder / 'tessera.desktop', deck_control.ROOT)
-
-
 def ics(*events):
     body = ''.join('BEGIN:VEVENT\r\n' + '\r\n'.join(lines) + '\r\nEND:VEVENT\r\n' for lines in events)
     return 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\n' + body + 'END:VCALENDAR\r\n'
@@ -198,17 +117,6 @@ class TrayTests(unittest.TestCase):
         except ImportError:
             self.skipTest('pystray is not installed')
         self.tray = tessera_tray
-
-    def test_save_diagnostics_opens_the_folder_with_the_systems_own_opener(self):
-        app = host_support.tray_app(Mock())
-        app.icon, app.background = Mock(), lambda work: work()
-        saved = Path('reports') / 'tessera-diagnostics.zip'
-        with patch('setup_tool.diagnostics', return_value=saved), patch.object(self.tray, 'IS_WINDOWS', False), \
-                patch.object(self.tray, 'open_path') as open_path, patch.object(self.tray.subprocess, 'Popen') as popen:
-            app.save_diagnostics()
-        open_path.assert_called_once_with(saved.parent)
-        popen.assert_not_called()  # there is no explorer on Linux
-        self.assertIn('Saved tessera-diagnostics.zip', app.icon.notify.call_args.args[0])
 
     def first_run(self, folder, record):
         path = Path(folder) / 'tray-first-run.local.json'

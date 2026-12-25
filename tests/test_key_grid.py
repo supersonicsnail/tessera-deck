@@ -341,7 +341,7 @@ class ShippedPagesTests(unittest.TestCase):
     at least as large as their own (phase 0, decisions 30 and 31)."""
 
     def shipped_pages(self):
-        for name in ('profiles.default.json', 'profiles.default.linux.json'):
+        for name in ('profiles.default.json',):
             config = json.loads((ROOT / 'host' / name).read_text(encoding='utf-8'))
             for profile_name, profile in config['profiles'].items():
                 pinned_grid = grid.grid_of_pinned(profile)
@@ -368,7 +368,7 @@ class ShippedPagesTests(unittest.TestCase):
                     self.assertIn(dict(b, id=moved), placed.buttons, f'{name} on {panel}')
 
     def test_the_default_profiles_are_laid_out_for_the_seven_by_four_panel(self):
-        for name in ('profiles.default.json', 'profiles.default.linux.json'):
+        for name in ('profiles.default.json',):
             config = json.loads((ROOT / 'host' / name).read_text(encoding='utf-8'))
             for profile_name, profile in config['profiles'].items():
                 self.assertEqual(grid.grid_of_pinned(profile), grid.PANEL_DEFAULT, f'{name} {profile_name}')

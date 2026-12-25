@@ -237,13 +237,4 @@ class RestartTests(unittest.TestCase):
     def test_tessera_starts_again_through_its_start_file(self):
         import setup_tool
         command = setup_tool.restart_command(Path('folder'))
-        self.assertTrue(command[-1 if os.name == 'nt' else 0].endswith(('Tessera.cmd', 'Tessera.sh')))
-
-    def test_the_restart_opens_the_editor_on_linux_and_windows_alike(self):
-        import setup_tool
-        from unittest.mock import patch
-        with patch.object(setup_tool, 'IS_LINUX', True):
-            self.assertEqual(setup_tool.restart_command(Path('folder'))[1:], ['--app'])
-        with patch.object(setup_tool, 'IS_LINUX', False):
-            self.assertEqual(setup_tool.restart_command(Path('folder'))[:2], ['cmd', '/c'])
-            self.assertEqual(len(setup_tool.restart_command(Path('folder'))), 3)
+        self.assertTrue(command[-1].endswith('Tessera.cmd'))

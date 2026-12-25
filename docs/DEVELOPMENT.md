@@ -22,7 +22,7 @@ Plugins and AI tools         --control API------> host
 esp/             The panel firmware, an ESP-IDF project
   main/            USB console, button model, LVGL UI, fonts, image decoder, Wi-Fi link
   components/      tessera_ws10: support for the Waveshare ESP32-P4-WIFI6-DB and its 10.1" screen (display, touch, backlight)
-host/            The host, for Windows and Linux
+host/            The host, a Windows program
   tesserad.py          USB daemon: owns the panel, the job queue and the actions
   daemon_presses.py    Key presses: fast lane, slow lane, double taps
   daemon_display.py    Backlight, dimming, quiet hours, ambient screen
@@ -30,9 +30,9 @@ host/            The host, for Windows and Linux
   config_check.py      Validation of profiles.json
   config_store.py      Configuration versions and backups
   panel_serial.py      USB link: handshake, layout and image transfer
-  input_common.py      The key names and operation lists every system shares
-  platform_support.py  The one place that reads sys.platform; `load('name')` gives the module of this system's package
-  platform_windows/    Windows-specific code (input and windows, audio, secrets, sensors, ...); platform_linux/ is its Linux counterpart
+  input_common.py      The key names and operation lists
+  platform_support.py  `load('name')` gives a module of platform_windows/
+  platform_windows/    Windows-specific code (input and windows, audio, secrets, sensors, ...)
   desktop.py, system_audio.py, process_flags.py        What the shared modules import for input, sound and processes
   script_files.py, lhm_reader.py                       Script types and paths; the Libre Hardware Monitor reader
   tessera_app.py       Local editor server and WebView2 window
@@ -70,7 +70,7 @@ vendor/          Lucide icon pack (ISC)
 
 ## Host
 
-Use the virtual environment that `Tessera.cmd --setup` creates in `host\.venv`. On Linux, `./Tessera.sh --setup` creates `host/.venv`; use `host/.venv/bin/python` in the commands below. The Linux tests that drive X11 start their own Xvfb server and are skipped without `Xvfb`, `xdotool`, `xterm` and `xclip`.
+Use the virtual environment that `Tessera.cmd --setup` creates in `host\.venv`.
 
 | Task | Command |
 |---|---|
@@ -84,22 +84,16 @@ Use the virtual environment that `Tessera.cmd --setup` creates in `host\.venv`. 
 
 Ruff and coverage are not in `requirements.txt`. Install them with `pip install ruff==0.17.2 coverage==7.17.0`. [CONTRIBUTING.md](../CONTRIBUTING.md) has the exact CI commands.
 
-### Platforms
+### Windows code
 
-Windows code lives in `host/platform_windows/` and Linux code in `host/platform_linux/`. Shared modules never test
-`os.name` or `sys.platform`: they import `IS_WINDOWS` / `IS_LINUX` or call `platform_support.load('name')`, which gives
-`platform_<system>.name`. `platform_support` raises `UnsupportedPlatform` on any other system, so the host does not start
-on macOS. Both packages have a module of the same name with the same functions (`autostart`, `processes`, `sensors`,
-`secrets`, `shortcuts`, `labels` ...). `labels` holds the constants the shared code reads (program-name rule, default port,
-the words "Windows" / "the desktop" in messages). On a system other than the one a module is
-written for, the unit tests that need real files, processes or system libraries run only on their own system (Windows in CI).
+What needs Windows lives in `host/platform_windows/`. The other modules reach it with `platform_support.load('name')`.
+Each of its modules also imports on Linux, where the calls into Windows do nothing: the virtual panel's tests and the T3
+bridge run shared host code on Linux machines. `tests/test_platform_support.py` checks that.
 
-To add a system: add `platform_<name>/` with the same modules, name it in `platform_support.detect`, and run
-`tests/test_platform_support.py`. Its parity test lists the functions and constants the shared code uses, and its isolation
-test imports every shared module with the other package blocked. [PLATFORM_AUDIT.md](PLATFORM_AUDIT.md) is the audit the split was checked against.
+Tests that need Windows itself carry `@windows_only` from `tests/platform_marks.py`; the rest run everywhere.
 
-Tests that exercise one system's behaviour carry `@windows_only` / `@linux_only` from `tests/platform_marks.py`; the rest
-run everywhere.
+There was a Linux version until December 2026. It is kept as it was on the branch
+[`archive/linux-support`](https://github.com/supersonicsnail/tessera-deck/tree/archive/linux-support): the host, its tests, its CI jobs and `docs/LINUX.md`.
 
 The tests use fake serial ports, fake HTTP and a fake esptool. None of them needs the panel. What several test files
 need is in `tests/repo.py` (paths, profiles, temporary folders), `tests/host_support.py` (a daemon and an editor to test)
@@ -204,15 +198,13 @@ GitHub Actions runs these on every pull request and every push to main:
 | Workflow, job | What it checks |
 |---|---|
 | `ci.yml`, host | Lint, tests with the 73 % coverage floor, terminal check and dependency audit, on Windows with Python 3.11, 3.12 and 3.14 |
-| `ci.yml`, host-linux | The tests that are not Windows-only, on Linux under Xvfb (Python 3.11 and 3.14) |
 | `ci.yml`, host-lock | The tests in a clean venv installed from `host/requirements.lock`, on Windows with Python 3.11 and 3.14 |
-| `ci.yml`, host-lock-linux | A clean venv installed from `host/requirements.lock` on Linux (Python 3.12), then an import of every package the first start checks for, under Xvfb |
 | `ci.yml`, firmware-analysis | `cppcheck` on the firmware sources |
 | `ci.yml`, firmware | Firmware build in the ESP-IDF 6.1.1 container, its checks (`tools/fw_check.py`), packaging, native LVGL tests at 1280 x 800 (as drawn, and turned 90° and 270° as on the panel), and the image cache benchmark with `--check` on 7 x 4, 6 x 3 and 8 x 4 keys |
 | `ci.yml`, virtual-panel | The whole firmware on Linux under AddressSanitizer and UndefinedBehaviorSanitizer: the virtual panel, Wi-Fi link and T3 bridge tests ([TESTING.md](TESTING.md)) |
 | `t3-bridge.yml` | The T3 bridge image for amd64 and arm64, when the bridge or the host files in it change; main publishes it |
 | `editor-smoke.yml` | The editor smoke test, when `host/**` or the smoke test changes |
-| `audit.yml` | `pip-audit` on the versions in `host/requirements.lock`, once on Windows and once on Linux, because each skips the packages marked for the other system. It runs when `host/requirements*` changes and every Monday |
+| `audit.yml` | `pip-audit` on the versions in `host/requirements.lock`, on Windows. It runs when `host/requirements*` changes and every Monday |
 
 A pull request runs the steps of the three firmware jobs (firmware-analysis, firmware and virtual-panel) only when it changes something they build or test: `esp/`, `vendor/`, `VERSION`, a workflow, the T3 bridge, the host's side of the link, or the native and virtual panel tests. The `changes` job at the top of `ci.yml` has the list. A pull request for the host or the docs skips them. The jobs still report, and the host jobs always run in full. Pushes to main and releases build everything.
 

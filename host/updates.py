@@ -192,7 +192,7 @@ def install_host(package: Path, root: Path) -> int:
                     shutil.copyfileobj(source, out)
                 mode = (item.external_attr >> 16) & 0o777
                 if target.exists():
-                    shutil.copymode(target, temporary)  # Tessera.sh stays a program the user can start
+                    shutil.copymode(target, temporary)
                 elif mode:
                     os.chmod(temporary, mode)
             swapped = []  # (target, its old file or None), so a failure part-way puts every file back

@@ -8,7 +8,6 @@ from unittest.mock import Mock, patch
 from repo import default_config
 import tesserad as deck
 from host_support import mock_daemon, idle_editor, profiles_file
-from platform_marks import linux_only, windows_only
 from import_review import export_left_out, redact_secrets, review, strip_executable
 
 
@@ -162,19 +161,8 @@ class EditorCommandTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             editor.command('review', {'config': {'profiles': {}}})
 
-    @linux_only
-    def test_a_file_from_windows_imports_here_with_its_windows_script_dropped(self):
-        config = {'default_profile': 'Main', 'profiles': {'Main': {'match': [], 'pages': {'First': [
-            {'id': 1, 'label': 'Ps', 'actions': [{'type': 'script', 'path': 'C:\\Users\\me\\x.ps1'}, {'type': 'hotkey', 'keys': 'ctrl+c'}]}]}}}}
-        editor = idle_editor(profiles_file(self, bundle()))
-        result = editor.command('review', {'config': config})
-        deck.validate_config(result['config'])
-        self.assertEqual(result['config']['profiles']['Main']['pages']['First'][0]['actions'], [{'type': 'hotkey', 'keys': 'ctrl+c'}])
-        self.assertEqual(result['adjusted'], ["Profile 'Main' / page 'First' / button 1 'Ps'"])
-
-    @windows_only
     def test_a_file_from_the_other_system_imports_with_its_system_specific_steps_adjusted(self):
-        # Written on Linux, imported here: a .sh script, a program name without .exe and a panel app without .exe.
+        # Written with the Linux version, which there was until December 2026: a .sh script, a program name without .exe and a panel app without .exe.
         config = {'default_profile': 'Main', 'panel': {'apps': ['firefox']}, 'profiles': {'Main': {'match': [], 'pages': {'First': [
             {'id': 1, 'label': 'Sh', 'actions': [{'type': 'script', 'path': '/home/me/x.sh'}, {'type': 'hotkey', 'keys': 'ctrl+c'}]},
             {'id': 2, 'label': 'Mute', 'actions': [{'type': 'audio', 'target': 'app:firefox', 'op': 'toggle'}]}]}}}}
@@ -190,7 +178,6 @@ class EditorCommandTests(unittest.TestCase):
                                                       "Profile 'Main' / page 'First' / button 2 'Mute'", 'panel apps'])
         self.assertEqual(review(editor.command('sanitize', {'config': config})['config']), [])
 
-    @windows_only
     def test_a_long_panel_app_name_from_the_other_system_gets_exe_like_a_short_one(self):
         name = 'a' * 35  # the longest name panel.apps accepts before .exe
         config = {'default_profile': 'Main', 'panel': {'apps': [name]}, 'profiles': {'Main': {'match': [], 'pages': {'First': []}}}}
@@ -199,7 +186,6 @@ class EditorCommandTests(unittest.TestCase):
         deck.validate_config(result['config'])
         self.assertEqual(result['config']['panel']['apps'], [name + '.exe'])
 
-    @windows_only
     def test_a_rail_shortcut_left_without_steps_here_is_dropped_and_the_file_still_imports(self):
         # A shortcut whose only step is a .sh script has nothing left on this PC; one with another step stays.
         config = {'default_profile': 'Main', 'profiles': {'Main': {'match': [], 'pages': {'First': []}}},

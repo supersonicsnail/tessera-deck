@@ -183,7 +183,7 @@ let dirty=false, saving=false, saveInFlight=null, conflicted=false, version=0, s
 let drag=null, suppressClick=false, editState=0;
 let iconPack=null, packIcons=new Map(), iconPage=0, iconPreferences={favorites:[],recent:[]};
 let actionCatalog={packs:[],templates:[]};
-var hostRules={};  /* from the host: keys (the names a hotkey may use), platform, scripts (the file types it runs) */
+var hostRules={};  /* from the host: keys (the names a hotkey may use) and scripts (the file types it runs) */
 let installedPrograms=[];
 let lastActionAt=0;
 let keyMenuReturnFocus=null;
@@ -454,9 +454,9 @@ function valueProblem(a,pages,keys=gridKeys(workGrid())) {
   if(a.type==='mouse'&&a.op==='moveto'&&!(Number.isInteger(a.x)&&Number.isInteger(a.y)))return 'type the Screen X and Screen Y to move the pointer to';
   if(a.type==='script'){
     const path=String(a.path).trim().replace(/^"+|"+$/g,'').trim();  // as the host reads it: Explorer's Copy as path adds quotes
-    const types=host.scripts||['.py','.pyw','.ps1','.bat','.cmd','.ahk','.js'];  // Linux runs .sh and no .bat
+    const types=host.scripts||['.py','.pyw','.ps1','.bat','.cmd','.ahk','.js'];
     if(!types.some(type=>path.toLowerCase().endsWith(type)))return `use a ${types.slice(0,-1).join(', ')} or ${types[types.length-1]} file`;
-    if(!(host.platform==='linux'?/^\//:/^([A-Za-z]:[\\/]|\\\\|%[^%\s]+%)/).test(path))return 'use the full path of the script file';
+    if(!/^([A-Za-z]:[\\/]|\\\\|%[^%\s]+%)/.test(path))return 'use the full path of the script file';
     if(/\.(bat|cmd)$/i.test(path)&&/%/.test(path.replace(/^%[^%\s]+%/,'')))return 'leave the % sign out of the path of a .bat or .cmd file';
   }
   if(['http','shell','script'].includes(a.type)&&a.timeout!==undefined&&!(typeof a.timeout==='number'&&a.timeout>0&&a.timeout<=300))return 'use a timeout from 1 to 300 seconds';

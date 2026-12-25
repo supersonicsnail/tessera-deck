@@ -120,7 +120,7 @@ def read_mixer(pinned: list | None = None, mic: bool = True, remote: dict | None
     """The default speaker, up to five programs and the microphone. Raises OSError without audio.
 
     `pinned` names the programs to show (those that have a sound session right now); without it the programs that
-    play sound are chosen. The sound server of the system answers (platform_windows/audio.py, platform_linux/audio.py)."""
+    play sound are chosen. platform_windows/audio.py answers."""
     import system_audio
     faders = system_audio.read_mixer(pinned, mic)
     import remote_devices

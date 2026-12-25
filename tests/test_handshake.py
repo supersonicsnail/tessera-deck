@@ -17,7 +17,6 @@ from repo import temp_folder
 import panel_serial
 import tesserad as deck
 import host_support
-import platform_marks
 from host_runtime import candidate_ports
 
 
@@ -581,7 +580,7 @@ class ReconnectProbeTests(unittest.TestCase):
 
     def test_with_a_port_pinned_in_the_editor_only_that_port_is_opened(self):
         import host_runtime
-        name = '/dev/ttyACM8' if host_runtime.IS_LINUX else 'COM8'
+        name = 'COM8'
         host_runtime.pin_port(self.state.parent, name)
         # the remembered panel is on COM5: a pinned host does not follow it there
         self.listed = [self.DEVKIT, usb('COM5', 0x303A, 'PANEL123')]
@@ -597,10 +596,9 @@ class ReconnectProbeTests(unittest.TestCase):
 
     def test_the_variable_wins_over_the_port_pinned_in_the_editor(self):
         import host_runtime
-        linux = host_runtime.IS_LINUX
-        stored, named = ('/dev/ttyACM8', '/dev/ttyUSB9') if linux else ('COM8', 'COM9')
+        stored, named = 'COM8', 'COM9'
         host_runtime.pin_port(self.state.parent, stored)
-        os.environ['TESSERA_PORT'] = f' {named} ' if linux else ' com9 '
+        os.environ['TESSERA_PORT'] = ' com9 '
         self.assertEqual(host_runtime.pinned_port(self.state.parent), named)
         self.assertEqual(host_runtime.stored_pin(self.state.parent), stored, 'the choice in the editor is kept')
         # the host opens the variable's port and never the one chosen in the editor
@@ -674,15 +672,3 @@ class ReconnectProbeTests(unittest.TestCase):
         self.assertIn('Save COM5 anyway?', said[2][0][0])
         self.assertIn('Find the panel by itself', said[2][1][0])
         self.assertEqual(said[2][0][1], 'Save anyway')
-
-    @platform_marks.linux_only
-    def test_a_pinned_link_to_a_uart_board_gets_its_speed_and_its_refusal_is_kept(self):
-        import host_runtime
-        link = self.state.parent / 'tessera-panel'
-        os.symlink('/dev/ttyUSB7', link)
-        self.listed = [types.SimpleNamespace(device='/dev/ttyUSB7', vid=0x1A86, serial_number=None)]
-        self.assertEqual(host_runtime.port_baud(str(link)), host_runtime.UART_BAUD)
-        os.environ['TESSERA_PORT'] = str(link)
-        daemon = self.daemon()
-        FakeSerial.script = info(boardId='other-esp32')
-        self.assertEqual(self.attempts(daemon, 3), [str(link)], 'another board is not asked again until it is unplugged')

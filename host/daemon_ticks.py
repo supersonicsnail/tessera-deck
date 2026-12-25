@@ -170,7 +170,7 @@ class BackgroundMixin:
                     names.add(name.lower())
         except (psutil.Error, OSError):
             return
-        names |= {name[:-4] for name in names if name.endswith('.exe')}  # Linux programs have no .exe
+        names |= {name[:-4] for name in names if name.endswith('.exe')}  # a rule may leave .exe out
         self.agents = {name: name in names for name in self.agents}
 
     def live_tick(self):

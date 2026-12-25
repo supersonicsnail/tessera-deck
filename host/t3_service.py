@@ -3,7 +3,7 @@ key press, and keeps the sign-in.
 
 Settings live next to profiles.json in t3.local.json, readable by this user only:
   {"url": "http://zima:3773", "token": "<sealed>", "expires_at": 1800000000.0}
-The token is sealed with the system's secret store (Windows DPAPI, Linux keyring), like plugin passwords, and never
+The token is sealed with the system's secret store (DPAPI), like plugin passwords, and never
 goes into profiles.json, so exporting or sharing a profile can't leak it.
 """
 from __future__ import annotations
@@ -40,7 +40,7 @@ class T3Service(AccountService):
         self.link: t3_link.T3Link | None = None
         self.state = {'connected': False, 'waiting': 0, 'working': 0, 'problem': '', 'lanes': []}
         self.waiting_seen: set[str] = set()
-        self.retry_at = 0.0  # when a missing set-up or sign-in is looked for again (a keyring read on Linux)
+        self.retry_at = 0.0  # when a missing set-up or sign-in is looked for again
 
     # --- settings --------------------------------------------------------------------------------------------------
 
@@ -54,7 +54,6 @@ class T3Service(AccountService):
             data = self.settings()
             if url == data.get('url') and self.path.exists():
                 return  # the same server: still signed in, and the host has nothing to start again
-            self._forget(data.get('token'))  # another server: the old sign-in belongs to the old one
             self._save({'url': url})
         self._reset()
 

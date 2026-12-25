@@ -42,15 +42,13 @@ from spotify_service import SpotifyService
 from todo_service import TodoService
 from system_audio import MediaReader, control_audio, control_media, read_audio, read_mixer
 from host_runtime import (DEFAULT_PORT, InstanceLock, SuspendableRLock, _espressif_ports, _installed_ports,
-                          candidate_ports, device_name, pinned_port,
+                          candidate_ports, pinned_port,
                           is_remembered_panel, remember_port, session_locked)
 from system_stats import SystemStats, gauge_state
 
 # The engine's building blocks live in their own modules; the names stay importable from here for the apps,
 # the tools and the tests.
 from input_common import CHILD_NAMES_SECONDS, IS_WINDOWS, child_names, dry_hotkey  # noqa: F401
-from default_profile import seed_path
-from platform_support import load
 from desktop import (bring_to_front, focus_existing_process, foreground_context, is_neutral_window,  # noqa: F401
                      matches_foreground, open_target, send_hotkey, send_mouse, send_text, set_clipboard, window_action)
 from config_check import _check_display, in_quiet_hours, validate_config  # noqa: F401
@@ -338,7 +336,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
     def load_profiles(path):
         path = Path(path)
         if not path.exists():
-            seed = seed_path(path.parent)
+            seed = path.parent / 'profiles.default.json'
             if seed.exists():
                 path.write_bytes(seed.read_bytes())
         return validate_config(migrate(json.loads(path.read_bytes())))  # bytes: a BOM or UTF-16 file reads too
@@ -818,8 +816,6 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
             raise ValueError(f'Plugin stopped: turn it off and on in More → Plugins ({manifest.name})')
         if state == 'crashed':
             raise ValueError(f'{manifest.name} has stopped')
-        if state == 'waiting':
-            raise ValueError(f'Unlock the keyring or type the secret again in the editor ({manifest.name})')
 
     def run_action(self, action):
         """Run one step of a key, trigger or timer: the act_* method named after its type."""
@@ -1264,7 +1260,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
     def focus_tick(self):
         if self.profile_locked or self.args.no_focus or not self.config.get('auto_profiles', True):
             return
-        with self.state_lock.suspended():  # on Linux this can wait for the desktop to answer
+        with self.state_lock.suspended():  # this can wait for the program in front
             context = foreground_context()
         self.foreground = context
         if self.profile_locked:  # locked in the meantime
@@ -1277,7 +1273,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
             self.manual_focus_exe = ''
         profiles = self.config['profiles'].items()
         # The window's own program wins over a child process: Chrome runs claude.exe for its extension, and is still Chrome.
-        # Without .exe on both sides: Linux names the program 'chrome' where the rule says chrome.exe
+        # Without .exe on both sides: a rule may leave it out
         exe = context['exe'].lower().removesuffix('.exe')
         own = next((name for name, p in profiles if any(
             pattern.strip().lower().removeprefix('process:').strip().removesuffix('.exe') == exe
@@ -1436,8 +1432,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
         else:
             self.forget_unplugged(installed)
         for port in [pinned] if pinned else candidate_ports(self.args.port, self.device_state_path, installed):
-            device = device_name(port)  # the port list's name; a pinned port on Linux may be a link to it
-            entry = self.passed_over.get(device)
+            entry = self.passed_over.get(port)
             if entry and entry[2] >= SILENT_TRIES:
                 failures.append(entry[1])
                 continue
@@ -1448,10 +1443,10 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                 # A silent remembered or named panel is always asked again: it may hang and come back without leaving USB.
                 # Firmware this host does not speak stays so until it is flashed. The editor's install restarts the host,
                 # which forgets this; after another flasher the panel is asked again once it is unplugged or the host restarts.
-                if device in installed and (exc.kind in ('board', 'protocol') or exc.kind == 'silent' and port != pinned
+                if port in installed and (exc.kind in ('board', 'protocol') or exc.kind == 'silent' and port != pinned
                                             and not is_remembered_panel(port, self.device_state_path, installed)):
                     silent = (entry[2] if entry else 0) + 1
-                    self.passed_over[device] = [installed[device], str(exc), silent if exc.kind == 'silent' else SILENT_TRIES]
+                    self.passed_over[port] = [installed[port], str(exc), silent if exc.kind == 'silent' else SILENT_TRIES]
             except OSError as exc:
                 failures.append(port_trouble(port, exc))
         if pinned:  # the likeliest cause is a panel that now has another port name, which a pinned host does not follow
@@ -1563,7 +1558,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
         if command_path.exists():
             self.take_command(command_path)
         locked = None
-        with self.background_task():  # not under the state lock: Linux asks other programs, which may be slow
+        with self.background_task():  # not under the state lock: it may be slow
             locked = session_locked()
         with self.background_task(locked=True):
             self.trigger_tick(time.monotonic())
@@ -1597,7 +1592,6 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
 
 
 def main():
-    load('processes').name_process('Tessera')  # so that `killall Tessera` finds it
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', default=DEFAULT_PORT)
     parser.add_argument('--profiles', default=str(Path(__file__).with_name('profiles.json')))

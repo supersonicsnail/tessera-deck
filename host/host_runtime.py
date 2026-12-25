@@ -6,16 +6,16 @@ from pathlib import Path
 import threading
 
 from config_store import write_atomic
-from platform_support import IS_LINUX, load
+from platform_support import load
 
 ESPRESSIF_VID = 0x303A  # Espressif's own USB (Serial/JTAG); the panel's board talks through its CH343 bridge instead
 CH340_VID = 0x1A86  # WCH: the CH343P USB-UART bridge on the Waveshare ESP32-P4-WIFI6-DB
 PANEL_VIDS = (ESPRESSIF_VID, CH340_VID)
 UART_BAUD = 921600  # the firmware's UART speed behind the board's CH343 bridge
 DEFAULT_BAUD = 115200
-DEFAULT_PORT = load('labels').DEFAULT_PORT  # Linux has no fixed port name: the panel is found by its USB id
+DEFAULT_PORT = load('labels').DEFAULT_PORT
 PIN_FILE = 'deck-port.local.json'  # {"port": ...}: the one port to use, set in the editor
-PORT_EXAMPLE = '/dev/ttyUSB0' if IS_LINUX else 'COM7'
+PORT_EXAMPLE = 'COM7'
 
 
 class SuspendableRLock:
@@ -105,7 +105,7 @@ class InstanceLock:
 
 
 def session_locked() -> bool:
-    """True while the lock screen has the input (Windows: the secure desktop; Linux: logind and the screensaver)."""
+    """True while the lock screen has the input (the secure desktop)."""
     return load('session').locked()
 
 
@@ -124,16 +124,10 @@ def _espressif_ports():
     return [port.device for port in list_ports.comports() if port.vid in PANEL_VIDS]
 
 
-def device_name(port):
-    """The name the port list has for `port`: on Linux a pinned port may be a link such as /dev/serial/by-id/..."""
-    return os.path.realpath(port) if IS_LINUX and port.startswith('/') else port
-
-
 def port_baud(port):
     try:
         from serial.tools import list_ports
-        device = device_name(port)
-        uart = any(item.device == device and item.vid == CH340_VID for item in list_ports.comports())
+        uart = any(item.device == port and item.vid == CH340_VID for item in list_ports.comports())
     except Exception:  # no pyserial tools, or a driver that cannot be listed: the USB default works for the P4
         uart = False
     return UART_BAUD if uart else DEFAULT_BAUD
@@ -142,8 +136,6 @@ def port_baud(port):
 def port_name(value):
     """A port as the user wrote it, in the system's spelling (com7 is COM7); None when it cannot be a port's name."""
     value = value.strip() if isinstance(value, str) else ''
-    if IS_LINUX:
-        return value if value.startswith('/dev/') and len(value) > 5 else None
     return value.upper() if value[:3].upper() == 'COM' and value[3:].isdigit() else None
 
 
