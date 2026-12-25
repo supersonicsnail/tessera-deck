@@ -1,11 +1,24 @@
 /* The buttons and boxes that lie on the bench: the pages, and what can be done with a turned key. */
-import { addPage, askFor, editKey, keepTurned, keyOf, showPage, takeOff, tryKey, useFile, useKey } from './actions.js';
+import {
+  addPage,
+  askFor,
+  editKey,
+  keepTurned,
+  keyOf,
+  renameKey,
+  showPage,
+  takeOff,
+  tryKey,
+  useFile,
+  useKey,
+} from './actions.js';
 import { isSecondClick } from './clicks.js';
 import { describe } from './describe.js';
 import { attempt } from './message.js';
 import { pages } from './model.js';
 import { pressedShortcut, shortcutKey } from './shortcuts.js';
 import { bench } from './state.js';
+import { canRemoveLastStep, removeLastStep, runsCommand } from './steps.js';
 
 const pageRow = document.getElementById('pages'),
   tools = document.getElementById('tools');
@@ -107,7 +120,6 @@ function question(tile, { use }) {
 
 function keyTools(tile) {
   const key = keyOf(tile),
-    steps = key.actions || [],
     hasHold = key.hold_actions?.length > 0;
   const buttons = [
     button('Try it', () => tryOrAsk(keyOf(tile))),
@@ -117,13 +129,13 @@ function keyTools(tile) {
   if (key.confirm) {
     buttons.push(note('Hold this key for a moment to run it.'));
     // Not for commands: one of those may put the PC to sleep or shut it down
-    if (!steps.some((step) => step.type === 'shell'))
+    if (!runsCommand(key))
       buttons.push(button('Run with a tap', () => editKey(tile, { confirm: null }, 'A tap runs it now')));
   } else if (hasHold)
     buttons.push(button('Stop hold', () => editKey(tile, { hold_actions: null }, 'Holding it does nothing extra now')));
   else buttons.push(button('When held…', () => askFor('hold', tile.place)));
-  if (steps.length > 1)
-    buttons.push(button('Remove last step', () => editKey(tile, { actions: steps.slice(0, -1) }, 'Step removed')));
+  if (canRemoveLastStep(key))
+    buttons.push(button('Remove last step', () => editKey(tile, removeLastStep(key), 'Step removed')));
   if (hasHold)
     buttons.push(
       make('p', { className: 'steps', textContent: 'When held: ' + describe({ actions: key.hold_actions }) }),
@@ -155,7 +167,7 @@ function nameBox(tile, key) {
   box.onchange = () => {
     const label = box.value.trim(),
       isUsable = isStill(usableIn);
-    if (label) editKey(tile, { label }, 'Renamed');
+    if (label) renameKey(tile, label);
     else box.value = key.label || '';
     if (isUsable) usableIn = situation();
   };

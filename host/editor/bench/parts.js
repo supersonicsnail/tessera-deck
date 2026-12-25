@@ -4,6 +4,7 @@ import { catalogue, timerKey } from './catalogue.js';
 import { describe, describeShortly } from './describe.js';
 import { outlineOf } from './icon-path.js';
 import { bench } from './state.js';
+import { stepsOf } from './steps.js';
 
 export const KINDS = {
   open: { name: 'Opens a program', colour: '#2a5bd0', ink: '#fff' },
@@ -91,7 +92,7 @@ export const parts = {}; // id -> part
 const iconPath = (id) => outlineOf(bench.icons[id] || bench.icons[NO_ICON]);
 
 function kindOf(key) {
-  const first = key.actions?.[0];
+  const first = stepsOf(key)?.[0];
   if (first?.type === 'timer') return 'time';
   if (key.live || key.gauge) return 'show';
   if (!first) return 'pc';

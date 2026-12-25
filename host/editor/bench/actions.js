@@ -8,6 +8,7 @@ import { parts } from './parts.js';
 import * as pc from './pc.js';
 import { click, thud } from './sound.js';
 import { animate, bench, calm, changed } from './state.js';
+import { addSteps, newName } from './steps.js';
 import { nameOf, sharedKeysNote, tileAt, turnOver } from './tiles.js';
 
 const idOf = (place) => place + 1; // model.js counts places from 1
@@ -103,7 +104,7 @@ function addToKey(key, asking) {
   if (use === 'hold') return editKey(tile, { hold_actions: key.actions }, `When held: ${describe(key)}`);
 
   const old = keyOf(tile),
-    changes = { actions: [...(old.actions || []), ...key.actions] };
+    changes = addSteps(old, key.actions);
   let note = `Then: ${describe(key)}`;
   if (key.confirm && !old.confirm) {
     // A tap must not run this by accident. The panel can't do that on a key that has something else for a hold or a double press.
@@ -133,7 +134,11 @@ function putKey(key, place, flight) {
   const isShared = model.at(config, bench.page)[place].pinned,
     note = old ? `${nameOf(old)} is now ${key.label}` : `${key.label} is on your panel`;
   commit({ config }, isShared ? `${note}, on every page` : note);
-  if (flight) flyTo(tileAt[place], flight, !old);
+  const tile = tileAt[place];
+  if (flight) flyTo(tile, flight, !old);
+  keepTurned(); // the time starts again after another change
+  if (tile === bench.turned)
+    backTimer = setTimeout(() => tile === bench.turned && !bench.asking && putBack(), calm.matches ? 500 : 1100);
 }
 
 function flyTo(tile, { part, from }, isNew) {
@@ -159,8 +164,6 @@ function flyTo(tile, { part, from }, isNew) {
     1.1,
     isTurned ? 2 : 1,
   );
-  if (isTurned)
-    backTimer = setTimeout(() => tile === bench.turned && !bench.asking && putBack(), calm.matches ? 500 : 1100);
   animate();
 }
 
@@ -196,6 +199,11 @@ export const keyOf = (tile) => parts[tile.part].key;
 
 export const editKey = (tile, changes, note) =>
   attempt(() => commit({ config: model.edit(bench.config, bench.page, idOf(tile.place), changes) }, note));
+
+export function renameKey(tile, label) {
+  const key = keyOf(tile);
+  editKey(tile, newName(key, label), key.states?.length ? 'Renamed. The panel now always shows this name' : 'Renamed');
+}
 
 export function moveKey(tile, place) {
   const other = tileAt[place];

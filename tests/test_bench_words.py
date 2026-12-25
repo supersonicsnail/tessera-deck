@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import {pathToFileURL} from 'node:url';
 const load=name=>import(pathToFileURL(`${process.argv[1]}/host/editor/bench/${name}.js`));
 globalThis.location={hash:''};
-const M=await load('model'),D=await load('describe'),C=await load('catalogue'),S=await load('shortcuts'),W=await load('words'),PC=await load('pc');
+const M=await load('model'),D=await load('describe'),C=await load('catalogue'),S=await load('shortcuts'),W=await load('words'),PC=await load('pc'),X=await load('steps');
 const key=(id,label,more={})=>({id,label,icon:'ok',color:'#64B5F6',actions:[{type:'open',target:label+'.exe'}],...more});
 const make=(main,pinned=[key(28,'Home')],other=[])=>({default_profile:'main',profiles:{main:{match:[],pinned,pinned_grid:[7,4],grids:{main:[7,4],other:[7,4]},pages:{main,other}}}});
 const labels=(config,page='main')=>Object.fromEntries(M.at(config,page).flatMap((p,i)=>p&&!p.covered?[[i+1,p.key.label]]:[]));
@@ -253,6 +253,54 @@ class BenchTest(unittest.TestCase):
             const seen=[];for(const label of ['C','D']){await name(label);seen.push(now());}
             for(const step of [H.undo,H.undo,H.undo,H.redo]){step();await settle();seen.push(now());}return seen;''')
         self.assertEqual(got, [[name, False] for name in 'CDCBAB'])
+
+    def test_a_key_with_states(self):
+        """Every Mic, Mute and Play / pause key the app comes with: their steps and names are in their states."""
+        for name in ('profiles.default.json', 'profiles.default.linux.json'):
+            config = json.loads((ROOT / 'host' / name).read_text(encoding='utf-8'))
+            profile = config['profiles'][config['default_profile']]
+            keys = [key for keys in [profile.get('pinned', []), *profile['pages'].values()] for key in keys if key.get('states')]
+            self.assertGreaterEqual({key['label'] for key in keys}, {'Mic', 'Mute', 'Play / pause'})
+            for toggle in {key['label']: key for key in keys}.values():
+                with self.subTest(name, label=toggle['label']):
+                    got = self.bench('const toggle=' + json.dumps({**toggle, 'id': 1}) + ''';await start(make([toggle]));
+                        const now=()=>M.at(disk,'main')[0].key,seen=[D.describe(toggle)];
+                        addStep('Lock PC',0);seen.push(said());await settle();seen.push(now(),disk);
+                        A.editKey(T.tileAt[0],X.removeLastStep(now()),'');await settle();seen.push(now(),X.canRemoveLastStep(now()));
+                        A.renameKey(T.tileAt[0],'Mine');await settle();return [...seen,now()];''')
+                    does, note, longer, config, shorter, can_remove, renamed = got
+                    self.assertRegex(does, '^(Mutes|Plays)')
+                    self.assertEqual(note, 'Then: Presses Windows + L')
+                    for before, after in zip(toggle['states'], longer['states'], strict=True):
+                        self.assertEqual(after, {**before, 'actions': before['actions'] + [{'type': 'hotkey', 'keys': 'win+l'}]})
+                    config_check.validate_config(config)
+                    self.assertEqual((shorter, can_remove), ({**toggle, 'id': 1}, False))
+                    self.assertEqual([renamed['label'], *(state['label'] for state in renamed['states'])], ['Mine'] * 3)
+
+    def test_states_that_differ_or_use_the_steps_of_the_key(self):
+        got = self.node('''const step=target=>({type:'open',target:target+'.exe'}),one=step('a'),two=step('b'),more=step('c');
+            const differ=key(1,'K',{actions:[],states:[{label:'On',actions:[one]},{label:'Off',actions:[two]}]});
+            const shared=key(1,'K',{actions:[one],states:[{label:'On'},{label:'Off',actions:[one]}]});
+            const both={...differ,...X.addSteps(differ,[more])};
+            return [D.describe(differ),D.describeShortly(differ,20),X.canRemoveLastStep(differ),D.describe(both),X.canRemoveLastStep(both),
+              D.describe(shared),X.addSteps(shared,[more]),X.newName(key(1,'A'),'B')];''')
+        one, more = {'type': 'open', 'target': 'a.exe'}, {'type': 'open', 'target': 'c.exe'}
+        self.assertEqual(got, [
+            'On: Opens A. Off: Opens B', 'Does something else each time', False, 'On: Opens A, then opens C. Off: Opens B, then opens C', True,
+            'Opens K', {'actions': [one, more], 'states': [{'label': 'On'}, {'label': 'Off', 'actions': [one, more]}]}, {'label': 'B'}])
+
+    def test_a_part_that_is_there_with_states_is_pointed_out(self):
+        got = self.node('''const mic=C.catalogue().find(x=>x.key.label==='Mute mic').key;
+            const toggle=key(4,'Mic',{actions:undefined,states:[{actions:mic.actions},{actions:mic.actions}]});
+            return M.find(make([toggle]),mic);''')
+        self.assertEqual(got, {'page': 'main', 'id': 4})
+
+    def test_a_key_replaced_while_turned_goes_back_by_itself(self):
+        got = self.bench('''await start(make([key(1,'Chrome')]));const mute=C.catalogue().find(x=>x.key.label==='Mute sound').key;
+            const later=ms=>new Promise(done=>setTimeout(done,ms)),seen=[];
+            A.turnKey(T.tileAt[0]);A.useKey(mute);seen.push(!!bench.turned);await later(600);seen.push(!!bench.turned,labels(disk)[1]);
+            A.turnKey(T.tileAt[0]);A.useKey(C.catalogue().find(x=>x.key.label==='Lock PC').key);A.keepTurned();await later(600);return [...seen,!!bench.turned];''')
+        self.assertEqual(got, [True, False, 'Mute sound', True])
 
     def test_a_short_description_keeps_the_last_step(self):
         got = self.node('''const open=name=>({type:'open',target:name+'.exe'}),sleep=C.catalogue().find(x=>x.key.label==='Sleep').key.actions[0];

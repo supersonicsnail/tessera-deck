@@ -32,6 +32,18 @@ def steps_in(actions, later=False):
             yield from steps_in(step.get('actions'), True)
 
 
+def tap_steps(key):
+    """What a tap on the key runs, as in resolved_button of the host: a state's own steps, else those of the key."""
+    if not isinstance(key, dict):
+        return []
+    own = key.get('actions') or []
+    states = key.get('states') or [{}]
+    first, *others = [state.get('actions', own) for state in states]
+    if any(steps != first for steps in others):
+        raise ValueError('This key does something else each time, and only the panel knows whose turn it is. Try it on the panel.')
+    return first
+
+
 def needs_focus(step):
     """Whether a step works on the program in front."""
     kind = step.get('type')
@@ -83,8 +95,7 @@ class KeyTester:
         self.lock = threading.Lock()
 
     def run(self, editor, data):
-        key = data.get('key')
-        actions = key.get('actions') if isinstance(key, dict) else None
+        actions = tap_steps(data.get('key'))
         if not isinstance(actions, list) or not actions:
             raise ValueError('This key does nothing yet.')
         reason = reason_not_to_try(actions, bool(self.window))
