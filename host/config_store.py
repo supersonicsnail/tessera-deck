@@ -57,6 +57,16 @@ def write_atomic(path: Path, data: bytes) -> None:
         raise
 
 
+def read_settled(path: Path) -> bytes:
+    """The bytes of `path`. Windows refuses to open a file in the moment that write_atomic replaces it; that passes."""
+    for _ in range(REPLACE_ATTEMPTS - 1):
+        try:
+            return Path(path).read_bytes()
+        except PermissionError:
+            time.sleep(REPLACE_WAIT_SECONDS)
+    return Path(path).read_bytes()
+
+
 def version_of(config: dict) -> int:
     version = config.get('version', 1) if isinstance(config, dict) else 1
     if type(version) is not int or version < 1:

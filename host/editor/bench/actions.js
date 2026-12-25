@@ -17,7 +17,7 @@ let backTimer = 0; // puts a key back by itself after it was changed
 
 /* ---- the mat ---- */
 export function turnKey(tile) {
-  clearTimeout(backTimer);
+  keepTurned();
   if (bench.turned) bench.turned.isWaiting = false;
   bench.asking = null;
   bench.turned = tile;
@@ -26,9 +26,14 @@ export function turnKey(tile) {
 }
 /* Puts the turned key back in its place. Also forgets the question that was asked. */
 export const putBack = () => turnKey(null);
+/* After it was changed it goes back by itself. Whoever does something else before that is done with it. */
+export const finishTurn = () => backTimer && putBack();
 
 /* A key that just changed goes back by itself, but not from someone who is using its buttons. */
-export const keepTurned = () => clearTimeout(backTimer);
+export function keepTurned() {
+  clearTimeout(backTimer);
+  backTimer = 0;
+}
 
 /* The next part is for something: a chosen place, or the turned key's next step or hold. Null: never mind. */
 export function askFor(use, place) {
@@ -46,6 +51,7 @@ export function choosePlace(place) {
 /* Where the next key goes: the given place, else the one of the question that was asked, else the turned key's. No `target`
    means the next empty place. `part` is what is there now. */
 function aimAt(place) {
+  finishTurn();
   const { page, asking, turned } = bench,
     target = place ?? asking?.place ?? turned?.place;
   return { page, asking, turned, place, target, part: tileAt[target]?.part };

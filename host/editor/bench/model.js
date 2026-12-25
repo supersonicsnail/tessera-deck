@@ -20,8 +20,10 @@ const DEFAULT_SCREENS = ['keys', 't3', 'mixer', 'status'];
 
 const copy = (value) => JSON.parse(JSON.stringify(value));
 const spanOf = (key) => key.span || 1;
+const smallestSpan = (key) => (key.live ? 2 : 1); // what is shown live needs the room
 const columnOf = (id) => (id - 1) % COLUMNS;
 export const overlaps = (a, b) => a.id < b.id + spanOf(b) && b.id < a.id + spanOf(a);
+const isBottomRow = (id) => id > COUNT - COLUMNS;
 const profileOf = (config) => config.profiles[config.default_profile];
 
 /* "Press key 5" and "change key 5" steps name a key by its place, so they follow it when it moves. */
@@ -31,6 +33,12 @@ function renumber(value, newId) {
   if (value.type === 'press') value.id = newId(value.id);
   if (value.type === 'state') value.button = newId(value.button);
   Object.values(value).forEach((item) => renumber(item, newId));
+}
+
+function renumbered(keys, from, to) {
+  const next = copy(keys);
+  renumber(next, (id) => (id === from ? to : id));
+  return next;
 }
 
 /* Key numbers count along the rows, so a page made for a smaller grid gets new numbers for the same places. */
@@ -49,7 +57,58 @@ function widen(list, grid) {
   }
 }
 
-/* A copy whose main profile uses the 7 x 4 grid everywhere. */
+/* An older config may have keys of one page in the bottom row. The panel shows them on every page, unless two are in each
+   other's way. As shared_row() in host/key_grid.py. */
+function shareBottomRow({ pages, pinned }) {
+  const lists = Object.values(pages),
+    found = lists.flat().filter((key) => isBottomRow(key.id));
+  const isAlone = (key) => ![...pinned, ...found].some((other) => other !== key && overlaps(other, key));
+  const shared = found.filter(isAlone);
+  for (const list of lists) list.splice(0, list.length, ...list.filter((key) => !shared.includes(key)));
+  pinned.push(...shared);
+}
+
+/* A wide key may run into a pinned one when its page was made on another grid. As on the panel, such a key gets narrower.
+   One that the panel has no room for there, and so hides, moves to an empty place, or it would get lost here. */
+function fitAround(list, pinned) {
+  const isUnder = (key, pin) => pin.id === key.id && spanOf(key) <= spanOf(pin); // hidden, but in nobody's way
+  const isInTheWay = (key) => pinned.some((pin) => overlaps(pin, key) && !isUnder(key, pin));
+  for (const key of list.filter(isInTheWay)) {
+    const span = widthsOf(key).find((width) => !isInTheWay({ ...key, span: width }));
+    if (span) setPlace(key, { id: key.id, span });
+  }
+  for (const key of list.filter(isInTheWay)) moveAside(key, list, pinned);
+}
+
+/* From as wide as it is to as narrow as it may be. */
+const widthsOf = (key) => Array.from({ length: spanOf(key) - smallestSpan(key) + 1 }, (_, i) => spanOf(key) - i);
+
+function setPlace(key, { id, span }) {
+  Object.assign(key, { id, span });
+  if (span === 1) delete key.span;
+}
+
+function moveAside(key, list, pinned) {
+  const old = key.id,
+    others = [...pinned, ...list.filter((other) => other !== key)];
+  const isFree = ({ id, span }) => inRow(id, span) === id && !others.some((other) => overlaps(other, { id, span }));
+  // Not in the bottom row: there it would be on every page.
+  const ids = Array.from({ length: COUNT - COLUMNS }, (_, i) => i + 1),
+    room = widthsOf(key)
+      .flatMap((span) => ids.map((id) => ({ id, span })))
+      .find(isFree);
+  // A step of a pinned key may mean this place on every page, and other pages keep their key there.
+  const isMeant = JSON.stringify(pinned) !== JSON.stringify(renumbered(pinned, old, 0));
+  if (room && !isMeant) {
+    list.forEach((other) => renumber(other, (id) => (id === old ? room.id : id)));
+    setPlace(key, room);
+  } else if (!pinned.some((pin) => pin.id === old)) {
+    // Otherwise it can stay hidden, as the host takes it like that.
+    throw new Error(`There is no room for ${key.label || 'a key'}. Move it in the full editor first.`);
+  }
+}
+
+/* A copy whose main profile uses the 7 x 4 grid everywhere, with every key where the panel shows it. */
 export function forPanel(config) {
   const next = copy(config),
     profile = profileOf(next);
@@ -61,6 +120,8 @@ export function forPanel(config) {
   profile.pinned ??= [];
   widen(profile.pinned, profile.pinned_grid);
   profile.pinned_grid = [COLUMNS, ROWS];
+  shareBottomRow(profile);
+  Object.values(profile.pages).forEach((list) => fitAround(list, profile.pinned));
   return next;
 }
 
@@ -108,9 +169,7 @@ export function firstEmpty(config, page, span = 1) {
   return firstFree(at(config, page), span);
 }
 
-const isBottomRow = (id) => id > COUNT - COLUMNS;
-
-/* The bottom row is for pinned keys, which are on every page. An older config may have keys of one page there. */
+/* The bottom row is for pinned keys, which are on every page. Only keys that are in each other's way stay on their page. */
 export function isBottomRowShared(config) {
   return Object.values(profileOf(forPanel(config)).pages).every((list) => !list.some((key) => isBottomRow(key.id)));
 }
@@ -125,7 +184,7 @@ export function put(config, page, id, key) {
     isPinned = old ? old.pinned : isBottomRow(id) && isBottomRowShared(next),
     start = old ? old.id : id;
   const wanted = spanOf(key),
-    smallest = key.live ? 2 : 1;
+    smallest = smallestSpan(key);
   // A pinned key shows on every page, so no page may have a key where it grows.
   const used = isPinned
     ? pages(next).map((name) => placesOf(next.profiles[next.default_profile].pages[name], pinned))

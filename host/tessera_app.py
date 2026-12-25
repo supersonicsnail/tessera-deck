@@ -567,7 +567,7 @@ class Editor(PanelFirmware):
             return b''
 
     def read(self):
-        raw = self.path.read_bytes()
+        raw = config_store.read_settled(self.path)
         config = validate_config(config_store.migrate(json.loads(raw)))
         revision = hashlib.sha256(raw).hexdigest()
         with self.lock:  # GET handlers run on several server threads

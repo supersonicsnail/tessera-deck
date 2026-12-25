@@ -2,6 +2,7 @@
 import copy
 import json
 import os
+from pathlib import Path
 import unittest
 
 from fakes import Clock
@@ -202,6 +203,17 @@ class BackupTests(unittest.TestCase):
 
     def test_a_missing_file_has_nothing_to_back_up(self):
         self.assertIsNone(self.backup())
+
+
+class ReadTests(unittest.TestCase):
+    def test_a_file_that_is_being_replaced_is_read_a_moment_later(self):
+        from unittest.mock import patch
+        with patch.object(config_store.time, 'sleep') as wait, \
+                patch.object(Path, 'read_bytes', side_effect=[PermissionError, PermissionError, b'{}']):
+            self.assertEqual(config_store.read_settled('profiles.json'), b'{}')
+        self.assertEqual(wait.call_count, 2)
+        with patch.object(config_store.time, 'sleep'), patch.object(Path, 'read_bytes', side_effect=PermissionError):
+            self.assertRaises(PermissionError, config_store.read_settled, 'profiles.json')
 
 
 class EditorTests(unittest.TestCase):

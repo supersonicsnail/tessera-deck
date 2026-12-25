@@ -1,6 +1,6 @@
 /* The line at the top: finds a program or action, and understands requests like "swap Steam and Discord". */
 import {
-  keepTurned,
+  finishTurn,
   moveKey,
   renameKey,
   setScreen,
@@ -78,7 +78,7 @@ function choose({ do: job }) {
 }
 
 line.oninput = () => {
-  keepTurned(); // the answers say what happens to that key
+  finishTurn();
   answers = []; // should reading fail, Enter must not do what the old text said
   answers = line.value.trim() ? read(line.value, bench) : [];
   chosen = 0;

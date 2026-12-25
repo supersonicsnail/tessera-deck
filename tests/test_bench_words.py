@@ -1,5 +1,6 @@
 """The Workbench's keys, typed words and saving (host/editor/bench), run in node."""
 import json
+import random
 import shutil
 import subprocess
 import sys
@@ -9,6 +10,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'host'))
 import config_check  # noqa: E402
+import key_grid  # noqa: E402
+from test_key_grid import random_page  # noqa: E402
 
 HARNESS = r'''
 import fs from 'node:fs';
@@ -158,9 +161,50 @@ class BenchTest(unittest.TestCase):
 
     def test_the_bottom_row_is_on_every_page(self):
         got = self.node('''const c=make([key(1,'A')],[]),put=M.put(c,'main',22,key(0,'B')),moved=M.move(c,'main',1,23);
-            const old=make([key(1,'A')],[],[key(25,'Own')]);
-            return [labels(put,'other'),labels(moved),labels(moved,'other'),M.isBottomRowShared(put),M.isBottomRowShared(old),labels(M.put(old,'main',22,key(0,'B')),'other')];''')
-        self.assertEqual(got, [{'22': 'B'}, {'23': 'A'}, {'23': 'A'}, True, False, {'25': 'Own'}])
+            const old=make([key(1,'A')],[],[key(25,'Own')]),clash=make([key(24,'Mine',{span:2})],[],[key(25,'Own'),key(28,'Free')]);
+            return [labels(put,'other'),labels(moved),labels(moved,'other'),M.isBottomRowShared(put),labels(old),labels(M.put(old,'main',22,key(0,'B')),'other'),M.isBottomRowShared(clash),labels(clash),labels(clash,'other')];''')
+        self.assertEqual(got, [{'22': 'B'}, {'23': 'A'}, {'23': 'A'}, True, {'1': 'A', '25': 'Own'}, {'22': 'B', '25': 'Own'},
+                               False, {'24': 'Mine', '28': 'Free'}, {'25': 'Own', '28': 'Free'}])
+
+    def test_every_key_is_where_the_panel_shows_it(self):
+        rng, profiles = random.Random(7), []
+        for _ in range(250):
+            grids = {name: rng.choice([key_grid.DEFAULT, key_grid.PANEL_DEFAULT]) for name in ('main', 'other', 'pinned')}
+            lists = {name: random_page(rng, grid, .15 if name == 'pinned' else .5) for name, grid in grids.items()}
+            for name, keys in lists.items():
+                for button in keys:
+                    button.update(label=f'{name}{button["id"]}', actions=[{'type': 'open', 'target': 'a.exe'}])
+                    if button.pop('live', None):
+                        button['live'] = 'clock'
+            profile = {'match': [], 'pages': {name: lists[name] for name in ('main', 'other')}, 'pinned': lists['pinned'],
+                       'grids': {name: key_grid.stamp(grids[name]) for name in ('main', 'other')}, 'pinned_grid': key_grid.stamp(grids['pinned'])}
+            try:
+                config_check.validate_config({'default_profile': 'p', 'profiles': {'p': profile}})
+            except ValueError:
+                continue  # a pinned key and a wide one on the same grid
+            profiles.append(profile)
+        self.assertGreater(len(profiles), 100)
+        got = self.node('''return ''' + json.dumps(profiles) + '''.map(p=>{const c={default_profile:'p',profiles:{p}},all=c=>[...Object.values(c.profiles.p.pages).flat(),...c.profiles.p.pinned].map(k=>k.label).sort();
+              try{const next=M.forPanel(c),id=M.firstEmpty(c,'main');
+                return {next,kept:JSON.stringify(all(next))===JSON.stringify(all(c)),shown:['main','other'].map(page=>M.at(c,page).flatMap(s=>s&&!s.covered?[[s.id,s.key.span||1,s.key.label]]:[])),
+                  more:id&&M.put(c,'main',id,key(0,'New')),again:JSON.stringify(M.forPanel(next))===JSON.stringify(next)};}catch(e){return {problem:e.message};}});''')
+        full, moved = 0, 0
+        for profile, result in zip(profiles, got, strict=True):
+            if 'problem' in result:
+                self.assertIn('no room for', result['problem'])
+                full += 1
+                continue
+            self.assertTrue(result['kept'] and result['again'])
+            for config in filter(None, (result['next'], result['more'])):
+                config_check.validate_config({**config, 'version': 3})
+            for page, shown in zip(('main', 'other'), result['shown'], strict=True):
+                panel = [[b['id'], key_grid.span_of(b), b['label']]
+                         for b in key_grid.place_profile_page(key_grid.shared_row(profile), page, key_grid.PANEL_DEFAULT).buttons]
+                extra = [key for key in shown if key not in panel]
+                self.assertEqual([key for key in shown if key not in extra], panel)
+                moved += len(extra)  # the panel hides these
+        self.assertGreater(moved, 0)
+        self.assertLess(full, len(profiles) * .1, 'too many full pages')
 
     def test_a_pinned_key_keeps_working_on_the_same_keys(self):
         got = self.node('''const pin=key(28,'Pin',{actions:[{type:'press',id:1}]}),at=c=>c.profiles.main.pinned.find(k=>k.label==='Pin').actions[0].id;
@@ -337,11 +381,13 @@ class BenchTest(unittest.TestCase):
         self.assertEqual(got, {'page': 'main', 'id': 4})
 
     def test_a_key_replaced_while_turned_goes_back_by_itself(self):
-        got = self.bench('''await start(make([key(1,'Chrome')]));const mute=C.catalogue().find(x=>x.key.label==='Mute sound').key;
+        got = self.bench('''await start(make([key(1,'Chrome')]));const use=name=>A.useKey(C.catalogue().find(x=>x.key.label===name).key);
             const later=ms=>new Promise(done=>setTimeout(done,ms)),seen=[];
-            A.turnKey(T.tileAt[0]);A.useKey(mute);seen.push(!!bench.turned);await later(600);seen.push(!!bench.turned,labels(disk)[1]);
-            A.turnKey(T.tileAt[0]);A.useKey(C.catalogue().find(x=>x.key.label==='Lock PC').key);A.keepTurned();await later(600);return [...seen,!!bench.turned];''')
-        self.assertEqual(got, [True, False, 'Mute sound', True])
+            A.turnKey(T.tileAt[0]);use('Mute sound');seen.push(!!bench.turned);await later(600);seen.push(!!bench.turned);
+            A.turnKey(T.tileAt[0]);use('Volume up');use('Volume down');seen.push(!!bench.turned);await settle();seen.push(labels(disk));
+            A.turnKey(T.tileAt[0]);use('Lock PC');A.keepTurned();await later(600);seen.push(!!bench.turned);use('Paste');await settle();return [...seen,labels(disk)];''')
+        self.assertEqual(got, [True, False, False, {'1': 'Volume up', '2': 'Volume down', '28': 'Home'}, True,
+                               {'1': 'Paste', '2': 'Volume down', '28': 'Home'}])
 
     def test_a_short_description_keeps_the_last_step(self):
         got = self.node('''const open=name=>({type:'open',target:name+'.exe'}),sleep=C.catalogue().find(x=>x.key.label==='Sleep').key.actions[0];
@@ -392,7 +438,7 @@ class BenchTest(unittest.TestCase):
 
     def test_a_new_page_says_which_keys_it_shares(self):
         got = self.bench('''await start(make([key(1,'A')]));A.addPage();const shared=said();
-            await settle();await start(make([key(1,'A'),key(22,'Own')]));A.addPage();return [shared,said()];''')
+            await settle();await start(make([key(1,'A'),key(22,'Own')],undefined,[key(22,'Other')]));A.addPage();return [shared,said()];''')
         self.assertEqual(got, ['New page. The bottom row stays on every page', 'New page. Keys with a pin stay on every page'])
 
 

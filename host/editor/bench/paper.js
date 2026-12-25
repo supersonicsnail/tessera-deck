@@ -180,8 +180,9 @@ export function recordShortcut() {
   showInstead(listener, button('Cancel', backToTools));
   listener.focus();
   listener.onkeydown = (event) => {
-    if (event.key === 'Escape') return backToTools();
-    if (event.key === 'Tab' && !event.ctrlKey && !event.altKey) return; // on to the Cancel button
+    const isAlone = !(event.ctrlKey || event.shiftKey || event.altKey || event.metaKey);
+    if (isAlone && event.key === 'Escape') return backToTools();
+    if (isAlone && event.key === 'Tab') return; // on to the Cancel button
     event.preventDefault();
     event.stopPropagation();
     const keys = pressedShortcut(event);

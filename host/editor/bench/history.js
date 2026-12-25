@@ -1,7 +1,7 @@
 /* Changing the keys: every change can be undone, and is saved straight away. */
 import { say, sayProblem } from './message.js';
 import { merge } from './merge.js';
-import { pages } from './model.js';
+import { forPanel, pages } from './model.js';
 import { same } from './same.js';
 import { forgetFlights, refuseKnob, turnKnob } from './motion.js';
 import * as pc from './pc.js';
@@ -27,7 +27,7 @@ export function commit({ config, page = bench.page }, note) {
   savedConfig ??= bench.config;
   past.push({ config: bench.config, page: bench.page });
   future.length = 0;
-  Object.assign(bench, { config, page });
+  Object.assign(bench, { config: forPanel(config), page });
   say(note);
   showKeys();
   save();
