@@ -21,7 +21,7 @@ const DEFAULT_SCREENS = ['keys', 't3', 'mixer', 'status'];
 const copy = (value) => JSON.parse(JSON.stringify(value));
 const spanOf = (key) => key.span || 1;
 const columnOf = (id) => (id - 1) % COLUMNS;
-const overlaps = (a, b) => a.id < b.id + spanOf(b) && b.id < a.id + spanOf(a);
+export const overlaps = (a, b) => a.id < b.id + spanOf(b) && b.id < a.id + spanOf(a);
 const profileOf = (config) => config.profiles[config.default_profile];
 
 /* "Press key 5" and "change key 5" steps name a key by its place, so they follow it when it moves. */

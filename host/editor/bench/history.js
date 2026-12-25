@@ -1,5 +1,6 @@
 /* Changing the keys: every change can be undone, and is saved straight away. */
 import { say, sayProblem } from './message.js';
+import { merge } from './merge.js';
 import { pages } from './model.js';
 import { same } from './same.js';
 import { forgetFlights, refuseKnob, turnKnob } from './motion.js';
@@ -42,6 +43,7 @@ function save() {
       bench.revision = saved.revision;
       takeOver(saved.config, sent);
     } catch (error) {
+      if (error.current) return startFrom(error.current, error.message);
       if (error.status === 400 && bench.config === sent) putBackSaved();
       sayProblem('Not saved: ' + error.message);
     }
@@ -60,30 +62,39 @@ function putBackSaved() {
   showKeys();
 }
 
-/* Another window or the tray menu may have changed something too. Its parts of the config also go into what can be
-   undone, or the next undo would take them away. A step where that part was different is dropped for the same reason. */
+/* Another window changed the same key. What is on the panel now counts, and nothing before it can be undone. */
+function startFrom({ config, revision }, problem) {
+  past.length = future.length = 0;
+  Object.assign(bench, { config, revision, asking: null, turned: null });
+  forgetFlights();
+  savedConfig = config;
+  showOther();
+  sayProblem('Not saved: ' + problem);
+}
+
+/* Shows a config that did not come from here. */
+function showOther() {
+  if (!pages(bench.config).includes(bench.page)) bench.page = pages(bench.config)[0];
+  showKeys();
+}
+
+/* Another window or the tray menu may have changed something too. That also goes into what can be undone, or the next
+   undo would take it away. A step that changed the same thing is dropped for the same reason. */
 function takeOver(saved, sent) {
-  const parts = Object.keys({ ...sent, ...saved }), // a part only `sent` has was taken away by them
-    theirs = parts.filter((part) => !same(saved[part], sent[part])),
-    newest = bench.config;
-  if (theirs.length) {
-    const hasSame = ({ config }) => theirs.every((part) => same(config[part], sent[part]));
-    const withTheirs = (config) => {
-      const next = { ...config };
-      for (const part of theirs) {
-        if (part in saved) next[part] = saved[part];
-        else delete next[part];
+  const newest = bench.config;
+  if (!same(saved, sent)) {
+    const withTheirs = (step) => {
+      try {
+        return [{ ...step, config: merge(sent, step.config, saved) }];
+      } catch {
+        return [];
       }
-      return next;
     };
-    for (const steps of [past, future]) {
-      const kept = steps.filter(hasSame).map(({ config, page }) => ({ config: withTheirs(config), page }));
-      steps.splice(0, steps.length, ...kept);
-    }
-    if (!hasSame(bench)) sayProblem('Your last change was lost: the keys were changed in another window.');
-    bench.config = withTheirs(newest);
-    if (!pages(bench.config).includes(bench.page)) bench.page = pages(bench.config)[0];
-    showKeys();
+    for (const steps of [past, future]) steps.splice(0, steps.length, ...steps.flatMap(withTheirs));
+    const [mine] = withTheirs({ config: newest });
+    if (!mine) sayProblem('Your last change was lost: the keys were changed in another window.');
+    bench.config = mine?.config ?? saved;
+    showOther();
   }
   savedConfig = newest === sent ? bench.config : saved;
 }

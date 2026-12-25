@@ -79,6 +79,7 @@ function choose({ do: job }) {
 
 line.oninput = () => {
   keepTurned(); // the answers say what happens to that key
+  answers = []; // should reading fail, Enter must not do what the old text said
   answers = line.value.trim() ? read(line.value, bench) : [];
   chosen = 0;
   drawAnswers();

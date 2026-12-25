@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import {pathToFileURL} from 'node:url';
 const load=name=>import(pathToFileURL(`${process.argv[1]}/host/editor/bench/${name}.js`));
 globalThis.location={hash:''};
-const M=await load('model'),D=await load('describe'),C=await load('catalogue'),S=await load('shortcuts'),W=await load('words'),PC=await load('pc'),X=await load('steps');
+const M=await load('model'),D=await load('describe'),C=await load('catalogue'),G=await load('merge'),S=await load('shortcuts'),W=await load('words'),PC=await load('pc'),X=await load('steps');
 const key=(id,label,more={})=>({id,label,icon:'ok',color:'#64B5F6',actions:[{type:'open',target:label+'.exe'}],...more});
 const make=(main,pinned=[key(28,'Home')],other=[])=>({default_profile:'main',profiles:{main:{match:[],pinned,pinned_grid:[7,4],grids:{main:[7,4],other:[7,4]},pages:{main,other}}}});
 const labels=(config,page='main')=>Object.fromEntries(M.at(config,page).flatMap((p,i)=>p&&!p.covered?[[i+1,p.key.label]]:[]));
@@ -113,6 +113,10 @@ class BenchTest(unittest.TestCase):
         self.assertEqual(got, ['Hello!', 'Really?', 'a. b.', 'Yes!', 'ctrl+period', 'ctrl+period', 'ctrl+period', 'https://youtube.com',
                                'https://youtube.com', 'ctrl+c', 'Go!', 'Web', 'Screenshot'])
 
+    def test_an_address_that_can_not_exist(self):
+        got = self.node("return ['localhost:99999','make A open localhost:99999','https://a.b:99999/x'].map(t=>W.read(t,{config:make([key(1,'A')]),page:'main'}).map(x=>x.do.kind));")
+        self.assertEqual(got, [['file', 'shortcut']] * 3)
+
     def test_mute_one_program(self):
         got = self.node('''const programs=[{name:'Spotify',target:'C:\\\\s\\\\Spotify.exe'},{name:'Discord',target:'C:/d/Update.exe'},{name:'Steam',target:'C:/Steam.lnk'}];
             return ['mute my spotify please','mute discord','mute steam','mute my pc']
@@ -198,12 +202,49 @@ class BenchTest(unittest.TestCase):
             const saved=await PC.save(M.edit(mine,'main',1,{label:'B'}),1),both=[keys(disk),shown(disk),shown(saved.config)];
             const next=await PC.save(M.edit(saved.config,'main',1,{label:'C'}),saved.revision),after=[keys(disk),shown(disk),shown(next.config)];
             disk=M.edit(disk,'main',1,{label:'Theirs'});revision++;
-            const clash=await PC.save(M.edit(saved.config,'main',1,{label:'Mine'}),next.revision).catch(e=>e.message);
+            const clash=await PC.save(M.edit(next.config,'main',1,{label:'Mine'}),next.revision).catch(e=>e.message+keys(e.current.config));
             return [both,after,clash,keys(disk)];''')
         screens = 'keys,t3,mixer,status,todo'
         self.assertEqual(got[:2], [['B', screens, screens], ['C', screens, screens]])
-        self.assertIn('another window', got[2])
+        self.assertRegex(got[2], 'another window too.*Theirs$')
         self.assertEqual(got[3], 'Theirs')
+
+    def test_changes_of_two_windows_go_together_key_by_key(self):
+        got = self.node('''const base=M.forPanel(make([key(1,'A'),key(2,'B'),key(3,'C')],[key(28,'Home')],[key(1,'X')])),seen={};
+            const edit=(id,label,page='main')=>c=>M.edit(c,page,id,{label}),put=(id,label,more={},page='main')=>c=>M.put(c,page,id,key(0,label,more));
+            const move=(a,b)=>c=>M.move(c,'main',a,b),off=id=>c=>M.remove(c,'main',id),addPage=c=>M.addPage(c).config,press={actions:[{type:'press',id:1}]};
+            const cases={edits:[edit(1,'Mine'),edit(2,'Theirs')],adds:[put(4,'Mine'),put(5,'Theirs')],away:[off(1),edit(2,'Theirs')],same:[off(1),off(1)],
+              pages:[edit(1,'Mine'),edit(1,'Theirs','other')],pinned:[edit(28,'Mine'),put(4,'Theirs')],page:[addPage,edit(1,'Theirs')],moved:[move(1,9),edit(2,'Theirs')],
+              one:[edit(1,'Mine'),edit(1,'Theirs')],place:[put(4,'Mine'),put(4,'Theirs')],gone:[edit(1,'Mine'),off(1)],twice:[move(1,9),move(1,10)],
+              wide:[put(4,'Mine',{span:2}),put(5,'Theirs')],bottom:[put(23,'Mine'),put(23,'Theirs',{},'other')],presses:[put(4,'Mine',press),move(1,9)],twoPages:[c=>put(5,'P',{},'page3')(addPage(c)),addPage]};
+            for(const [name,[mine,theirs]] of Object.entries(cases))for(const [side,a,b] of [['',mine,theirs],[' turned',theirs,mine]]){
+              try{const c=G.merge(base,a(base),b(base));seen[name+side]=[labels(c),labels(c,'other'),c];}catch(e){seen[name+side]=e.message;}}
+            return seen;''')
+        rest = {'2': 'B', '3': 'C', '28': 'Home'}
+        together = {
+            'edits': {**rest, '1': 'Mine', '2': 'Theirs'}, 'adds': {**rest, '1': 'A', '4': 'Mine', '5': 'Theirs'}, 'away': {**rest, '2': 'Theirs'},
+            'same': rest, 'pages': {**rest, '1': 'Mine'}, 'pinned': {**rest, '1': 'A', '4': 'Theirs', '28': 'Mine'}, 'page': {**rest, '1': 'Theirs'},
+            'moved': {**rest, '2': 'Theirs', '9': 'A'}}
+        for name, result in got.items():
+            with self.subTest(name):
+                if (kind := name.removesuffix(' turned')) in together:
+                    self.assertEqual(result[0], together[kind])
+                    self.assertEqual(result[1]['1'], 'Theirs' if kind == 'pages' else 'X')
+                    config_check.validate_config(result[2])
+                else:
+                    self.assertIn('another window', result)
+
+    def test_a_change_in_another_window_stays_after_undo(self):
+        got = self.bench('''await start(make([key(1,'A'),key(2,'B')]));const theirs=change=>{disk=change(disk);revision++;};
+            const name=label=>{A.editKey(T.tileAt[0],{label},label);return settle();},now=()=>[labels(disk),same()],same=()=>JSON.stringify(labels(disk))===JSON.stringify(labels(bench.config));
+            await name('Mine');theirs(c=>M.edit(c,'main',2,{label:'Theirs'}));await name('Mine 2');const seen=[now()];
+            H.undo();await settle();seen.push(now());H.undo();await settle();seen.push(now());
+            theirs(c=>M.edit(c,'main',1,{label:'Theirs 1'}));await name('Lost');seen.push([...now(),said(),H.canUndo()]);
+            await name('Again');seen.push(now());return seen;''')
+        two = {'2': 'Theirs', '28': 'Home'}
+        self.assertEqual([seen[:2] for seen in got], [[{'1': name, **two}, True] for name in ('Mine 2', 'Mine', 'A', 'Theirs 1', 'Again')])
+        self.assertRegex(got[3][2], '^Not saved: .*another window')
+        self.assertFalse(got[3][3])
 
     def bench(self, script):
         """Runs the page's own files with a stand-in for the page and the host. `disk` is the file; `refuse` picks what is turned down."""

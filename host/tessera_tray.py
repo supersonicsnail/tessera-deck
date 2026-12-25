@@ -31,7 +31,7 @@ from deck_control import (ROOT, Controller, autostart_enabled, firmware_installi
                           startup_script_path)
 from config_store import write_atomic
 from process_flags import DETACHED, NO_WINDOW
-from host_runtime import InstanceLock
+from host_runtime import InstanceLock, saving
 
 log = logging.getLogger(__name__)
 
@@ -140,9 +140,10 @@ def make_icon(state: str, size: int = 64) -> Image.Image:
 
 
 def set_brightness(level: int, path: Path = PROFILES_PATH) -> None:
-    config = load_config(path)
-    config['display'] = dict(config.get('display', {}), brightness=level)
-    save_profiles(config, path)
+    with saving(path):
+        config = load_config(path)
+        config['display'] = dict(config.get('display', {}), brightness=level)
+        save_profiles(config, path)
 
 
 def notifications_enabled(path: Path | None = None) -> bool:
@@ -154,9 +155,11 @@ def notifications_enabled(path: Path | None = None) -> bool:
 
 
 def set_notifications(enabled: bool, path: Path | None = None) -> None:
-    config = load_config(path or PROFILES_PATH)
-    config['notifications'] = enabled
-    save_profiles(config, path or PROFILES_PATH)
+    path = path or PROFILES_PATH
+    with saving(path):
+        config = load_config(path)
+        config['notifications'] = enabled
+        save_profiles(config, path)
 
 
 def update_check_state(path: Path | None = None) -> dict:

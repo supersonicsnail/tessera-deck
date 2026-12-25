@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import threading
+import time
 
 from config_store import write_atomic
 from platform_support import IS_LINUX, load
@@ -102,6 +103,25 @@ class InstanceLock:
         finally:
             self.handle.close()
             self.handle = None
+
+
+SAVE_WAIT_SECONDS = 5.0  # a save takes a fraction of a second
+
+
+@contextlib.contextmanager
+def saving(profiles, wait=SAVE_WAIT_SECONDS):
+    """Hold this from reading `profiles` until the changed file is written. The editors, the tray and the host are
+    programs of their own; without it one of them could write over what another saved in between."""
+    path = Path(profiles)
+    lock, deadline = InstanceLock(path.with_name(path.stem + '.local.lock')), time.monotonic() + wait
+    while not lock.acquire():
+        if time.monotonic() > deadline:
+            raise ValueError('Another Tessera window is still saving. Try again.')
+        time.sleep(.02)
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 def session_locked() -> bool:

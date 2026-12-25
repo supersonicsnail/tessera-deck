@@ -272,25 +272,28 @@ class EditorTests(unittest.TestCase):
             self.assertEqual(self.editor.export_diagnostics()['path'], str(self.temp / 'bundle.zip'))
         self.assertIsNone(build.call_args.args[1])
 
-    def test_a_tray_save_during_the_editor_save_is_kept_or_refused(self):
+    def test_a_save_by_a_program_without_our_lock_is_kept_or_refused(self):
         from unittest.mock import patch
         from tessera_app import Conflict
-        from tessera_tray import set_brightness
         backup = config_store.backup
 
-        def tray_writes_once(change):
+        def dim():
+            disk = json.loads(self.path.read_text(encoding='utf-8'))
+            self.path.write_text(json.dumps(dict(disk, display=dict(disk.get('display', {}), brightness=30))), encoding='utf-8')
+
+        def writes_once(change):
             def run(*args, **kwargs):  # another program saves while the editor checks and backs up
                 if change:
                     change.pop()()
                 return backup(*args, **kwargs)
             return run
         state, changed = self.open_and_rename()
-        with patch('config_store.backup', side_effect=tray_writes_once([lambda: set_brightness(30, self.path)])):
+        with patch('config_store.backup', side_effect=writes_once([dim])):
             saved = self.editor.save({'config': changed, 'revision': state['revision']})
         self.assertEqual(label(saved['config']), 'changed')
-        self.assertEqual(saved['config']['display']['brightness'], 30, 'the tray level is not overwritten')
+        self.assertEqual(saved['config']['display']['brightness'], 30, 'the other level is not overwritten')
         again = renamed(saved['config'], 'mine')
-        with patch('config_store.backup', side_effect=tray_writes_once([lambda: self.rename_on_disk('elsewhere')])):
+        with patch('config_store.backup', side_effect=writes_once([lambda: self.rename_on_disk('elsewhere')])):
             with self.assertRaises(Conflict):
                 self.editor.save({'config': again, 'revision': saved['revision']})
         on_disk = json.loads(self.path.read_text(encoding='utf-8'))

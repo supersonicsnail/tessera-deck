@@ -66,6 +66,7 @@ const address = (text) => {
     !/^(?:https?:\/\/)?(?:localhost|[\w-]+(?:\.[\w-]+)*\.[a-z]{2,})(?::\d+)?(?:[/?#]\S*)?$/i.test(text)
   )
     return null;
+  if (!URL.canParse(url)) return null;
   return /\.(?:exe|lnk|bat|cmd|ps1|txt|pdf|docx?|xlsx?|png|jpe?g|zip)$/i.test(text) && !/^https?:/i.test(text)
     ? null
     : url;
