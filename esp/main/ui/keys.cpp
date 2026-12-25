@@ -610,22 +610,20 @@ void build_page_ahead(KeyPage *ahead, const deck_button_t *list, int count) {
     key_scale = scale;
     keys_shown.image_missing = missing;
 }
+/* Every key and its versions, copied at once. Static: 28 keys are too big for the LVGL task's stack. */
+EXT_RAM_BSS_ATTR static deck_button_t shown_keys[DECK_MAX_BUTTONS];
 /* A new page replaces a few hundred widgets. Each one created, styled and placed would mark its area for redraw and
  * walk its parents to see whether it shows: the page is marked once instead, as a whole. */
 static void build_shown_page() {
     lv_display_t *display = lv_obj_get_display(keys_area);
     lv_display_enable_invalidation(display, false);
-    /* Versions read before the copy: a change that lands during it bumps them again and is drawn next tick. */
-    const uint32_t buttons = deck_model_buttons_version(), live = deck_model_live_version();
+    uint32_t buttons = 0, live = 0;
+    const int count = deck_model_buttons(shown_keys, DECK_MAX_BUTTONS, &buttons, &live);
     if (keys_shown.buttons != buttons) answers_stale();
     keys_shown.image_missing = false;
     keys_shown.images = deck_image_generation();
     confirm_stop(); /* a new page ends a confirm hold */
-    EXT_RAM_BSS_ATTR static deck_button_t list[DECK_MAX_BUTTONS];
-    int count = 0; /* static: 28 keys are too big for the LVGL task's stack */
-    for (int n = 0; n < deck_model_button_count() && count < DECK_MAX_BUTTONS; ++n)
-        if (deck_model_get_button(n, &list[count])) ++count;
-    build_page(list, count);
+    build_page(shown_keys, count);
     keys_shown.buttons = buttons;
     keys_shown.live = live;
     lv_display_enable_invalidation(display, true);
@@ -634,11 +632,12 @@ static void build_shown_page() {
 }
 /* Labels, colors and gauge values change in place: a rebuild would drop a touch in progress. */
 static void update_live() {
-    const uint32_t version = deck_model_live_version(); /* before the copy, as in build_shown_page */
-    for (int n = 0; n < deck_model_button_count(); ++n) {
-        deck_button_t item{};
-        if (!deck_model_get_button(n, &item) || item.id < 1 || item.id > DECK_MAX_BUTTONS || !page->keys[item.id - 1])
-            continue;
+    uint32_t buttons = 0, version = 0;
+    const int count = deck_model_buttons(shown_keys, DECK_MAX_BUTTONS, &buttons, &version);
+    if (buttons != keys_shown.buttons) return; /* a new layout landed just now: the next tick builds it */
+    for (int n = 0; n < count; ++n) {
+        const deck_button_t &item = shown_keys[n];
+        if (item.id < 1 || item.id > DECK_MAX_BUTTONS || !page->keys[item.id - 1]) continue;
         const int slot = item.id - 1;
         if (auto *value = page->value_label[slot]) {
             if (strcmp(lv_label_get_text(value), item.gauge_text)) gauge_value(value, item.gauge_text);

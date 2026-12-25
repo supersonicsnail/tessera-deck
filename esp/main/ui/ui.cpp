@@ -170,6 +170,7 @@ extern "C" void ui_show_view(int index) {
     if (screen) set_view(index);
 }
 extern "C" void ui_rotation_changed(void) {
+    if (!screen) return; /* the UI could not be loaded; the console still answers */
     drop_view_pictures();
     drop_key_pictures();
     redraw_t3_message();
