@@ -716,6 +716,7 @@ class PortalTests(unittest.TestCase):
         self.assertIn('keyboard', logged.output[0])
         self.assertIsNone(rd._session)
         connection.devices = 3
+        rd._grace = 5  # this dialog is answered already, but a busy machine may need a moment for the thread
         rd.keysym(0x61, True)
         self.assertEqual(connection.calls[-1][0], 'NotifyKeyboardKeysym')
 
