@@ -37,10 +37,10 @@ jobs:
         with:
           node-version: '22'
       - name: Install Playwright (exact version from package.json)
-        run: |
-          npm install --no-audit --no-fund
-          npx playwright install --only-shell chromium
+        run: npm install --no-audit --no-fund
       - name: Use the Workbench
+        env:
+          CHROMIUM: /usr/bin/google-chrome  # it is on the runner; Playwright 1.55 has no Chromium for its Ubuntu 26.04
         run: npx playwright test --shard=${{ matrix.part }}/4 --workers=2
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
