@@ -438,14 +438,21 @@ class ControlServer:
                         return self.reply(400, {'error': str(exc)})
                 self.reply(404, {'error': 'Not found'})
 
+            def drop_body(self):
+                """Read what a refused request still sends. Closing before that resets the connection on Windows, and the
+                caller then may not get the answer."""
+                with contextlib.suppress(OSError, ValueError):
+                    self.rfile.read(min(max(int(self.headers.get('Content-Length', 0)), 0), MAX_BODY))
+
             def do_POST(self):
                 grant = self.authorized()
                 if grant is None:
-                    return
+                    return self.drop_body()
                 route = self.path.removeprefix('/v1/') if self.path.startswith('/v1/') else None
                 handler = api.routes.get(route)
                 if handler is None:
-                    return self.reply(404, {'error': 'Not found'})
+                    self.reply(404, {'error': 'Not found'})
+                    return self.drop_body()
                 try:
                     length = int(self.headers.get('Content-Length', 0))
                     if not 0 <= length <= MAX_BODY:
