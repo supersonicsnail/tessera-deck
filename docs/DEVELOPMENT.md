@@ -74,6 +74,7 @@ Use the virtual environment that `Tessera.cmd --setup` creates in `host\.venv`. 
 
 | Task | Command |
 |---|---|
+| All host and editor tests, several at once as in CI | `host\.venv\Scripts\python.exe tests\run_parallel.py` |
 | All host and editor tests | `host\.venv\Scripts\python.exe -m unittest discover -s tests` |
 | One test file | `host\.venv\Scripts\python.exe -m unittest discover -s tests -p test_host_actions.py` |
 | Terminal UI self-check | `host\.venv\Scripts\python.exe host\tessera_terminal.py --check` |
