@@ -67,8 +67,8 @@ def rail_items(choice: dict, profiles: dict, actions: bool = True, todo: bool = 
     """The rail's buttons: the chosen screens (Keys is always there) and shortcuts to pages that still exist.
     todo=False for a panel without the to-do screen: its firmware refuses a rail that names one."""
     screens = [OLD_SCREENS.get(name, name) for name in choice.get('screens', DEFAULT_SCREENS)]
-    screens = [name for index, name in enumerate(screens) if name in SCREENS and name not in screens[:index]
-               and (todo or name != 'todo') and (discord or name != 'discord') and (spotify or name != 'spotify')]
+    optional = {'todo': todo, 'discord': discord, 'spotify': spotify}
+    screens = [name for name in dict.fromkeys(screens) if name in SCREENS and optional.get(name, True)]
     if 'keys' not in screens:
         screens.insert(0, 'keys')
     items = [{'k': name} for name in screens]
@@ -84,7 +84,7 @@ def rail_items(choice: dict, profiles: dict, actions: bool = True, todo: bool = 
 
 
 def rail_payload(items: list[dict]) -> str:
-    return _line({'rail': [{key: (value[:31] if key in ('p', 'g') else value) for key, value in item.items() if key != 'a'}
+    return _line({'rail': [{key: value[:31] if key in ('p', 'g') else value for key, value in item.items() if key != 'a'}
                            for item in items]})
 
 

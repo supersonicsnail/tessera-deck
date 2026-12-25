@@ -30,9 +30,8 @@ ASK_AGAIN_SECONDS = 1.0
 # It answers get_info before its boot screen has finished; a layout sent in that moment can lose bytes on the UART.
 SETTLE_AFTER_RESET_SECONDS = 1.5
 # What the panel reports in get_info, for the moment before it has answered: CacheLimit in esp/main/deck_images.cpp,
-# the landscape screen, LAYOUT_MAX in esp/main/main.cpp.
+# LAYOUT_MAX in esp/main/main.cpp.
 PANEL_CACHE_BYTES = 16 * 1024 * 1024
-PANEL_SIZE = (1280, 800)
 OFFLINE_LAYOUT_BYTES = 16384
 OTA_CHUNK = 512  # image bytes per AD_OTA_DATA line; OTA_CHUNK in esp/main/main.cpp
 OTA_WINDOW = 2048  # the panel acknowledges every OTA_WINDOW bytes; OTA_ACK_BYTES in esp/main/main.cpp
@@ -73,9 +72,17 @@ def layout_bytes(buttons, grid=None):
     return len(layout_payload(buttons, grid).encode())
 
 
-def panel_grid(info):
-    """The key grid of a panel from its get_info answer. ValueError for a grid nobody can use."""
-    return key_grid.grid_from_info(info)
+def note_reply(panel, line):
+    """Reader thread: hand the answer to a layout, a grid change or an image to the thread that waits for it."""
+    if line.startswith('AD_CFG_END '):
+        panel.cfg_reply = line
+        panel.cfg_done.set()
+    elif line.startswith('AD_GRID '):
+        panel.grid_reply = line
+        panel.grid_done.set()
+    elif line.startswith(('AD_IMG_DATA ', 'AD_IMG_END ', 'AD_IMG_HAS ')):
+        panel.asset_reply = line
+        panel.asset_done.set()
 
 
 class GridChanged(ValueError):
@@ -105,28 +112,29 @@ class PanelSerial:
     def __init__(self, port, log, baud=None):
         if serial is None:
             raise RuntimeError('Install host/requirements.txt first')
-        self.log = log
-        self.write_lock = threading.RLock()
-        self.rx = bytearray()
-        self.cfg_done = threading.Event()
-        self.cfg_reply = ''
-        self.grid_done = threading.Event()
-        self.grid_reply = ''
-        self.asset_done = threading.Event()
-        self.asset_reply = ''
-        self.assets_sent = OrderedDict()  # name -> decoded bytes on the panel, oldest first
-        self.answers = queue.Queue(maxsize=32)  # AD_WIFI_* and AD_LINK_* answers, for the daemon's wifi_ask
-        self.ser = serial.Serial()
         if baud is None:
             from host_runtime import port_baud
             baud = port_baud(port)
-        self.ser.port, self.ser.baudrate = port, baud
-        self.ser.timeout, self.ser.write_timeout = 0.1, 2
-        self.ser.dtr = self.ser.rts = False  # on the UART boards these lines drive EN and IO0
+        ser = serial.Serial()
+        ser.port, ser.baudrate = port, baud
+        ser.timeout, ser.write_timeout = 0.1, 2
+        ser.dtr = ser.rts = False  # on the UART boards these lines drive EN and IO0
         # On Linux this takes flock, which esptool and idf.py also take, so they see a busy port instead of flashing
         # through the host's pings. A monitor that does not lock can still open it. Windows opens ports exclusively.
-        self.ser.exclusive = True
-        self.ser.open()
+        ser.exclusive = True
+        ser.open()
+        self.start_session(ser, log)
+
+    def start_session(self, ser, log):
+        """Talk to the panel over the open port `ser`, which is closed again when it is not a usable panel."""
+        self.ser, self.log = ser, log
+        self.write_lock = threading.RLock()
+        self.rx = bytearray()
+        self.cfg_done, self.cfg_reply = threading.Event(), ''
+        self.grid_done, self.grid_reply = threading.Event(), ''
+        self.asset_done, self.asset_reply = threading.Event(), ''
+        self.assets_sent = OrderedDict()  # name -> decoded bytes on the panel, oldest first
+        self.answers = queue.Queue(maxsize=32)  # AD_WIFI_* and AD_LINK_* answers, for the daemon's wifi_ask
         self.info = {}
         try:
             self.verify()
@@ -193,7 +201,7 @@ class PanelSerial:
 
     @property
     def grid(self):
-        return panel_grid(getattr(self, 'info', {}))
+        return key_grid.grid_from_info(getattr(self, 'info', {}))
 
     @property
     def grids(self):
@@ -239,16 +247,13 @@ class PanelSerial:
         value = self.info.get('imgCache')
         return value if type(value) is int and value > 0 else PANEL_CACHE_BYTES
 
-    @property
-    def screen_size(self):
-        w, h = self.info.get('w'), self.info.get('h')
-        return (w, h) if type(w) is int and type(h) is int and w > 0 and h > 0 else PANEL_SIZE
-
     def close(self):
         self.ser.close()
 
     def send_line(self, text):
-        raw = (text + '\n').encode('utf-8')
+        self._write((text + '\n').encode('utf-8'))
+
+    def _write(self, raw):
         with self.write_lock:
             if self.ser.write(raw) != len(raw):
                 raise OSError('Incomplete USB write')
@@ -264,10 +269,7 @@ class PanelSerial:
 
     def send_piece(self, verb, offset, data):
         """One binary piece: the header line, then exactly len(data) raw bytes (docs/PROTOCOL.md, binary pieces)."""
-        raw = f'{verb} {offset} {len(data)}\n'.encode() + data
-        with self.write_lock:
-            if self.ser.write(raw) != len(raw):
-                raise OSError('Incomplete write')
+        self._write(f'{verb} {offset} {len(data)}\n'.encode() + data)
 
     def read_lines(self):
         self.rx.extend(self.ser.read(max(1, min(self.ser.in_waiting, 4096))))
@@ -323,24 +325,30 @@ class PanelSerial:
             self.send_line(f'AD_OTA_BEGIN {len(data)} {hashlib.sha256(data).hexdigest()}')
             self.expect('AD_OTA_BEGIN', 'OK', 30)
             silent = 0
-            piece = self.binary_piece()
-            for offset in range(0, len(data) if piece else 0, piece or 1):  # over Wi-Fi: raw pieces, each answered
-                self.send_piece('AD_OTA_BIN', offset, data[offset:offset + piece])
-                done = min(len(data), offset + piece)
-                if not self.ota_confirmed(done, OTA_ANSWER_SECONDS):
-                    raise TimeoutError('The panel did not answer AD_OTA_BIN')
-                progress(done * 100 / len(data))
-            for offset in range(0, len(data) if not piece else 0, OTA_CHUNK):
-                self.send_line(f'AD_OTA_DATA {offset} ' + data[offset:offset + OTA_CHUNK].hex())
-                done = min(len(data), offset + OTA_CHUNK)
-                if done % OTA_WINDOW == 0 or done == len(data):  # wait while the panel erases and writes flash
-                    if self.ota_confirmed(done, OTA_ANSWER_SECONDS):
-                        silent = 0
-                        progress(done * 100 / len(data))
-                    elif (silent := silent + 1) > OTA_LOST_ANSWERS:
-                        raise TimeoutError('The panel did not answer AD_OTA_DATA')
+            for done, verb in self.send_data('OTA', data, OTA_CHUNK, OTA_WINDOW):  # waits while the panel writes flash
+                if self.ota_confirmed(done, OTA_ANSWER_SECONDS):
+                    silent = 0
+                    progress(done * 100 / len(data))
+                elif (silent := silent + 1) > (0 if verb == 'AD_OTA_BIN' else OTA_LOST_ANSWERS):
+                    raise TimeoutError(f'The panel did not answer {verb}')
             self.send_line('AD_OTA_END')
             self.expect('AD_OTA_END', 'OK', 60)  # the panel checks the whole image before it answers
+
+    def send_data(self, what, data, chunk, window):
+        """Send `data` as AD_<what>_BIN pieces (over Wi-Fi: half the bytes of hex) or AD_<what>_DATA hex lines. Yields
+        (bytes sent so far, command) wherever the panel acknowledges: after each piece, or each `window` of lines."""
+        piece = self.binary_piece()
+        verb = f'AD_{what}_BIN' if piece else f'AD_{what}_DATA'
+        step = piece or chunk
+        for offset in range(0, len(data), step):
+            part = data[offset:offset + step]
+            if piece:
+                self.send_piece(verb, offset, part)
+            else:
+                self.send_line(f'{verb} {offset} {part.hex()}')
+            done = offset + len(part)
+            if piece or done % window == 0 or done == len(data):
+                yield done, verb
 
     ack_seconds = 4
 
@@ -352,13 +360,13 @@ class PanelSerial:
         """The page `step` (-1 or +1) from the shown page `of`, or None: there is none that way. A page too large to
         send is sent as none: the swipe then waits for the host, as it always did. The panel drops it if it no longer
         shows `of` (a swipe crossed it on the link)."""
-        payload = layout_payload(buttons, self.layout_grid(), page, of)
+        payload = layout_payload(buttons, self.grid, page, of)
         if len(payload.encode()) > self.layout_max:
             payload = layout_payload(None, of=of)
         self.push_payload(payload, step)
 
     def push_buttons(self, buttons, page=None):
-        payload = layout_payload(buttons, self.layout_grid(), page)
+        payload = layout_payload(buttons, self.grid, page)
         if len(payload.encode()) > self.layout_max:
             raise ValueError('The button layout is too large')
         try:
@@ -418,29 +426,8 @@ class PanelSerial:
             with self.write_lock:
                 self.asset_done.clear()
                 self.asset_reply = ''
-                present = False
-                if self.info.get('imgHas') == 1:
-                    self.send_line(f'AD_IMG_HAS {name}')
-                    if not self.asset_done.wait(self.image_seconds):
-                        raise TimeoutError('The panel did not answer the image lookup')
-                    present = self.asset_reply == 'AD_IMG_HAS OK'
-                    self._image_answer('AD_IMG_HAS OK' if present else 'AD_IMG_HAS MISS', 'the image lookup')
-                if not present:
-                    # As for firmware updates, the panel answers every IMG_WINDOW bytes and the host waits for it,
-                    # so the 8 KB receive buffer cannot overrun and no pauses are needed.
-                    self.send_line(f'AD_IMG_BEGIN {name} {len(raw)} {zlib.crc32(raw)} ack')
-                    piece = self.binary_piece()
-                    if piece:  # over Wi-Fi: raw pieces, half the bytes of hex, each acknowledged
-                        for offset in range(0, len(raw), piece):
-                            self.send_piece('AD_IMG_BIN', offset, raw[offset:offset + piece])
-                            self._image_answer(f'AD_IMG_DATA OK {min(len(raw), offset + piece)}', 'the image data')
-                    for offset in range(0, len(raw) if not piece else 0, IMG_CHUNK):
-                        self.send_line(f'AD_IMG_DATA {offset} ' + raw[offset:offset + IMG_CHUNK].hex())
-                        done = min(len(raw), offset + IMG_CHUNK)
-                        if done % IMG_WINDOW == 0 or done == len(raw):
-                            self._image_answer(f'AD_IMG_DATA OK {done}', 'the image data')
-                    self.send_line('AD_IMG_END')
-                    self._image_answer('AD_IMG_END OK ' + name, 'the image')
+                if not self.has_image(name):
+                    self.send_image(name, raw)
                 bpp = 3 if self.info.get('imgBpp') == 3 else 4
                 self.assets_sent[name] = raw[4] * raw[5] * bpp * raw[6]
             # The panel keeps cache_bytes of decoded images and drops the oldest ones no key shows; forget
@@ -450,3 +437,23 @@ class PanelSerial:
                 if oldest is None:
                     break
                 del self.assets_sent[oldest]
+
+    def has_image(self, name):
+        """Whether the panel saved the image earlier; False for firmware that cannot tell."""
+        if self.info.get('imgHas') != 1:
+            return False
+        self.send_line(f'AD_IMG_HAS {name}')
+        if not self.asset_done.wait(self.image_seconds):
+            raise TimeoutError('The panel did not answer the image lookup')
+        present = self.asset_reply == 'AD_IMG_HAS OK'
+        self._image_answer('AD_IMG_HAS OK' if present else 'AD_IMG_HAS MISS', 'the image lookup')
+        return present
+
+    def send_image(self, name, raw):
+        # As for firmware updates, the panel answers every IMG_WINDOW bytes and the host waits for it,
+        # so the 8 KB receive buffer cannot overrun and no pauses are needed.
+        self.send_line(f'AD_IMG_BEGIN {name} {len(raw)} {zlib.crc32(raw)} ack')
+        for done, _ in self.send_data('IMG', raw, IMG_CHUNK, IMG_WINDOW):
+            self._image_answer(f'AD_IMG_DATA OK {done}', 'the image data')  # also the answer to AD_IMG_BIN
+        self.send_line('AD_IMG_END')
+        self._image_answer('AD_IMG_END OK ' + name, 'the image')

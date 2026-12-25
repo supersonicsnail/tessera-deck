@@ -51,6 +51,35 @@ class ClosedPortTests(unittest.TestCase):
                 self.assertTrue(daemon.connection_failed.is_set())
                 daemon.publish_runtime.assert_called()
 
+    def test_the_reader_of_a_replaced_link_says_nothing_about_the_new_one(self):
+        from unittest.mock import Mock
+        daemon = self.daemon()
+        old, new = Mock(), Mock()
+        daemon.panel = old
+
+        def replaced():
+            daemon.panel = new  # the host connected again while this read was waiting
+            raise OSError('The handle is invalid.')
+        old.read_lines.side_effect = replaced
+        daemon.reader_loop(old)
+        self.assertFalse(daemon.connection_failed.is_set())
+        daemon.publish_runtime.assert_not_called()
+
+    def test_a_set_up_that_fails_lets_go_of_the_port_and_the_services(self):
+        from unittest.mock import Mock
+        daemon = self.daemon()
+        panel = Mock(info={'t3Max': 1100, 'todoMax': 1100, 'spotifyRows': 6}, grid=None)
+        daemon.open_panel = Mock(return_value=(panel, 'wifi:127.0.0.1'))
+        daemon.apply_brightness = Mock(side_effect=OSError('gone'))
+        panel.read_lines.return_value = []
+        daemon.heartbeat = Mock()
+        daemon.connect()
+        self.assertIsNone(daemon.panel)
+        self.assertTrue(daemon.connection_failed.is_set())
+        panel.close.assert_called_once()
+        self.assertEqual([service.send_line for service, _ in daemon.panel_services()], [None] * 3)
+        self.assertGreater(daemon.retry_at, 0)
+
     def test_the_heartbeat_thread_also_ends_quietly_when_the_port_goes_away(self):
         from unittest.mock import Mock
         for error in (TypeError('byref() argument 1 must be _ctypes._CData, not None'), AttributeError('hEvent'),

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import threading
 
+from config_store import write_atomic
 from platform_support import IS_LINUX, load
 
 ESPRESSIF_VID = 0x303A  # Espressif's own USB (Serial/JTAG); the panel's board talks through its CH343 bridge instead
@@ -70,15 +71,6 @@ class SuspendableRLock:
             self._owner, self._count = threading.get_ident(), saved
 
 
-def filelock():
-    """The file-lock module of this system."""
-    if IS_LINUX:
-        from platform_linux import filelock as module
-    else:
-        from platform_windows import filelock as module
-    return module
-
-
 class InstanceLock:
     """OS-level exclusive lock; released automatically when the process dies."""
 
@@ -89,7 +81,7 @@ class InstanceLock:
     def acquire(self):
         handle = open(self.path, 'a+')
         try:
-            filelock().lock(handle)
+            load('filelock').lock(handle)
         except OSError:
             handle.close()
             return False
@@ -104,7 +96,7 @@ class InstanceLock:
         if self.handle is None:
             return
         try:
-            filelock().unlock(self.handle)
+            load('filelock').unlock(self.handle)
         except OSError:
             pass
         finally:
@@ -114,11 +106,7 @@ class InstanceLock:
 
 def session_locked() -> bool:
     """True while the lock screen has the input (Windows: the secure desktop; Linux: logind and the screensaver)."""
-    if IS_LINUX:
-        from platform_linux import session
-    else:
-        from platform_windows import session
-    return session.locked()
+    return load('session').locked()
 
 
 def pc_idle_seconds() -> float:
@@ -129,7 +117,6 @@ def pc_idle_seconds() -> float:
 def _installed_ports():
     from serial.tools import list_ports
     return {port.device: port.serial_number for port in list_ports.comports()}
-
 
 
 def _espressif_ports():
@@ -186,9 +173,7 @@ def pin_port(folder, port):
     name = port_name(port)
     if not name:
         raise ValueError(f'{port!r} is not a port name. Write it like {PORT_EXAMPLE}.')
-    temporary = path.with_suffix('.tmp')
-    temporary.write_text(json.dumps({'port': name}), encoding='utf-8')
-    os.replace(temporary, path)
+    write_atomic(path, json.dumps({'port': name}).encode('utf-8'))
     return name
 
 
@@ -206,9 +191,7 @@ def candidate_ports(requested, state_path, installed=None, espressif=None):
         return [first] if first else []
     # The port name (COM4 on Windows) is a guess: it is tried only when a panel's USB id is on it, so a modem or
     # Bluetooth port there is never opened and its errors never hide what the real panel said.
-    if first not in others:
-        first = None
-    return ([first] if first else []) + [device for device in sorted(others) if device != first]
+    return sorted(others, key=lambda device: (device != first, device))
 
 
 def _remembered(state_path, key):
@@ -267,9 +250,5 @@ def remember_port(port, state_path, installed=None):
         if port == _remembered(state_path, 'port') and not remembered_serial(state_path):
             return
         state = {'port': port}
-    temporary = Path(state_path).with_suffix('.tmp')
-    try:
-        temporary.write_text(json.dumps(state), encoding='utf-8')
-        os.replace(temporary, state_path)
-    except OSError:
-        pass
+    with contextlib.suppress(OSError):
+        write_atomic(Path(state_path), json.dumps(state).encode('utf-8'))

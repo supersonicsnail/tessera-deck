@@ -1,4 +1,5 @@
 """Backlight, dimming, quiet hours and the ambient clock screen of the panel."""
+import contextlib
 import json
 from pathlib import Path
 import time
@@ -56,9 +57,7 @@ class DisplayMixin:
     def send_rotation(self):
         """Display rotation (90 or 270), sent when configured and supported by the panel (rotation in get_info)."""
         rotation = self.config.get('display', {}).get('rotation')
-        if rotation not in (90, 270) or 'rotation' not in getattr(self, 'device_info', {}):
-            return
-        if rotation != getattr(self, 'rotation_sent', None):
+        if rotation in (90, 270) and 'rotation' in self.device_info and rotation != self.rotation_sent:
             self.panel.send_line(f'AD_ROTATION {rotation}')
             self.rotation_sent = rotation
 
@@ -67,7 +66,7 @@ class DisplayMixin:
         night = self.display_settings()['night']
         line = (f'AD_NIGHT {night["from"]} {night["to"]} {night["brightness"]}' if night and night['from'] != night['to']
                 else 'AD_NIGHT off')
-        if line != getattr(self, 'night_sent', None):
+        if line != self.night_sent:
             self.panel.send_line(line)
             self.night_sent = line
 
@@ -108,7 +107,7 @@ class DisplayMixin:
         self.panel.send_line('AD_SCREEN deck')  # a wake always shows the screen under the clock
         self.panel.send_line('AD_DISPLAY_WAKE')
 
-    def dim_display(self, reason):
+    def dim_display(self, reason='by request'):
         # never above the level in force: quiet hours at 5 % with a dim level of 10 % made the panel brighter
         self.panel.send_line(f'AD_DISPLAY_DIM {min(self.display_settings()["dim_level"], self.wanted_brightness())}')
         self.dimmed = True
@@ -146,10 +145,8 @@ class DisplayMixin:
         the tray when the panel cannot show it. A warning or an error wakes a dimmed panel, as a touch would; while
         Windows is locked the panel stays dim."""
         if level in ('warn', 'error') and self.panel is not None and self.dimmed and not self.locked:
-            try:
+            with contextlib.suppress(OSError):  # panel_notice reports a panel that is gone
                 self.wake_display()
-            except OSError:
-                pass  # panel_notice reports a panel that is gone
         if not self.panel_notice(text, level, seconds):
             self.notify('Tessera', text)
 
@@ -160,8 +157,7 @@ class DisplayMixin:
         # sent even when the host thinks the keys show: a touch's 'screen-deck' can cross the host's 'ambient'
         if (self.ambient_active or self.ambient_requested) and self.panel is not None:
             self.panel.send_line('AD_SCREEN deck')
-        self.ambient_active = False
-        self.ambient_requested = False
+        self.ambient_active = self.ambient_requested = False
         self.ambient_sent = ''
 
     def show_screen(self, show):
