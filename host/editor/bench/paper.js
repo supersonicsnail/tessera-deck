@@ -39,8 +39,9 @@ paper.addEventListener(
 paper.addEventListener(
   'click',
   (event) => {
-    const isByMouse = event.detail > 0;
-    if (isByMouse && (isSecondClick() || !isStill(pressedIn))) event.stopPropagation();
+    const isStale = isPressed && !isStill(pressedIn), // also for the keyboard, while the mouse holds a button down
+      isByMouse = event.detail > 0;
+    if (isStale || (isByMouse && isSecondClick())) event.stopPropagation();
   },
   true,
 );
@@ -53,20 +54,29 @@ for (const end of ['pointerup', 'pointercancel'])
     }),
   );
 
-/* Something that takes the place of the tools, such as a question, until it is answered or something changes. */
-let shownInstead = null; // the situation it is for
+let shownFor = []; // the situation that the tools are for
+/* Shows something else in place of the tools, such as a question, until it is answered or the situation changes. */
 function showInstead(...elements) {
-  shownInstead = situation();
+  shownFor = situation();
   tools.replaceChildren(...elements);
 }
 function backToTools() {
-  shownInstead = null;
+  shownFor = [];
   drawPaper();
 }
 
+/* A change from outside must not take the name box away from someone who is writing in it. */
+function isNaming() {
+  const [, , turned, asking] = shownFor;
+  return tools.querySelector('.name:focus') && bench.turned === turned && bench.asking === asking;
+}
+tools.addEventListener('focusout', () => isOutdated && drawPaper());
+
 export function drawPaper() {
-  isOutdated = isPressed;
-  if (isPressed) return;
+  if (isStill(shownFor)) return;
+  isOutdated = isPressed || isNaming();
+  if (isOutdated) return;
+  shownFor = situation();
   pageRow.replaceChildren(
     ...pages(bench.config).map((page, i) =>
       make('button', {
@@ -78,8 +88,6 @@ export function drawPaper() {
     ),
     button('Add a page', addPage),
   );
-  if (shownInstead && isStill(shownInstead)) return;
-  shownInstead = null;
   const { turned, asking } = bench;
   tools.replaceChildren(...(!turned ? waysToAdd() : asking ? question(turned, asking) : keyTools(turned)));
 }
@@ -164,7 +172,7 @@ export function recordShortcut() {
     event.stopPropagation();
     const keys = pressedShortcut(event);
     if (!keys) return;
-    shownInstead = null;
+    shownFor = [];
     attempt(() => useKey(shortcutKey(keys)));
   };
 }
