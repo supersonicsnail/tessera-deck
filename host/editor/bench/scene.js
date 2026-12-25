@@ -25,7 +25,7 @@ import { drawIcon, picture, write, writeToFit } from './pictures.js';
 import { SURFACE, clear, lay, put } from './renderer.js';
 import { around, ball, box, cable, cached, cylinder, extrude, partShape } from './shapes.js';
 import { bench } from './state.js';
-import { nameOf, tileAt, tiles } from './tiles.js';
+import { nameOf, sharedKeysNote, tileAt, tiles } from './tiles.js';
 import { BENCH, unproject } from './view.js';
 
 const CREAM = '#f6efdc',
@@ -110,7 +110,7 @@ function drawPanel() {
       look,
     );
   }
-  const rule = `${bench.hasSharedRow ? 'The bottom row stays' : 'Keys with a pin stay'} on every page`,
+  const rule = sharedKeysNote(),
     foot = picture(rule, 400, 20, 1.5, (g) => write(g, rule, 200, 14.5, 14, DARK));
   lay(foot, GRID.left + (GRID.column * COLUMNS) / 2, bottom - 12, rim + 0.4, 400, 20);
 

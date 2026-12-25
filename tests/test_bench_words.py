@@ -187,6 +187,52 @@ class BenchTest(unittest.TestCase):
         self.assertIn('another window', got[2])
         self.assertEqual(got[3], 'Theirs')
 
+    def bench(self, script):
+        """Runs the page's own files with a stand-in for the page and the host. `disk` is the file; `refuse` picks what is turned down."""
+        return self.node('''const boxes={};
+            globalThis.document={getElementById:id=>boxes[id]??={classList:{toggle(){}}}};globalThis.matchMedia=()=>({matches:true});
+            globalThis.DOMParser=class{parseFromString(){return {documentElement:{children:[],querySelectorAll:()=>[]}};}};globalThis.Path2D=class{addPath(){}};
+            let disk=null,revision=1,refuse=()=>false;
+            globalThis.fetch=async(path,{body})=>{
+              const answer=(data,status=200)=>({ok:status<400,status,json:async()=>data}),name=path.replace('/api/','');
+              await new Promise(done=>setTimeout(done,5));
+              if(name==='config'&&body){const sent=JSON.parse(body);if(refuse(sent.config))return answer({error:'no'},400);
+                if(sent.revision!==revision)return answer({error:'changed'},409);disk=sent.config;revision++;}
+              return answer({config:{config:disk,revision},icons:{icons:[]},programs:{programs:[]},status:{}}[name]);};
+            const {bench}=await load('state'),T=await load('tiles'),A=await load('actions'),H=await load('history');
+            bench.sound=false;
+            const start=async config=>{disk=config;Object.assign(bench,await PC.load(),{page:'main'});T.matchTiles();};
+            const settle=()=>new Promise(done=>setTimeout(done,80)),said=()=>boxes.message.textContent;
+            const addStep=(name,place)=>{A.askFor('step',place);A.useKey(C.catalogue().find(x=>x.key.label===name).key);};
+            const outside=brightness=>{disk={...disk,display:{brightness}};revision++;};''' + script)
+
+    def test_a_step_that_needs_a_hold_keeps_it(self):
+        got = self.bench('''await start(make([key(1,'Chrome'),key(2,'Held',{hold_actions:[{type:'home'}]})]));
+            addStep('Sleep',0);const note=said();addStep('Sleep',1);const refused=said();await settle();
+            return [M.at(disk,'main')[0].key,note,M.at(disk,'main')[1].key,refused,disk];''')
+        self.assertTrue(got[0]['confirm'])
+        self.assertEqual([step['type'] for step in got[0]['actions']], ['open', 'shell'])
+        self.assertIn('Chrome now has to be held to run', got[1])
+        self.assertEqual(len(got[2]['actions']), 1)
+        self.assertIn('already has its own hold', got[3])
+        config_check.validate_config(got[4])
+
+    def test_a_refused_save_keeps_what_others_changed(self):
+        got = self.bench('''await start({...make([key(1,'A')]),display:{brightness:20}});
+            outside(80);refuse=c=>labels(c)[1].startsWith('Bad');
+            const name=label=>A.editKey(T.tileAt[0],{label},label),now=c=>[labels(c)[1],c.display.brightness];
+            name('B');await new Promise(done=>setTimeout(done,2));name('Bad');name('Bad too');await settle();
+            const back=[...now(bench.config),said()];
+            name('C');await settle();const next=now(disk);
+            H.undo();await settle();const undone=now(disk);
+            H.undo();await settle();return [back,next,undone,now(disk),H.canUndo()];''')
+        self.assertEqual(got, [['B', 80, 'Not saved: no'], ['C', 80], ['B', 80], ['A', 80], False])
+
+    def test_a_new_page_says_which_keys_it_shares(self):
+        got = self.bench('''await start(make([key(1,'A')]));A.addPage();const shared=said();
+            await settle();await start(make([key(1,'A'),key(22,'Own')]));A.addPage();return [shared,said()];''')
+        self.assertEqual(got, ['New page. The bottom row stays on every page', 'New page. Keys with a pin stay on every page'])
+
 
 if __name__ == '__main__':
     unittest.main()

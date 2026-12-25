@@ -50,8 +50,10 @@ function save() {
 /* The host refused these keys. Without this it would refuse every later change too. */
 function putBackSaved() {
   bench.config = savedConfig;
-  if (past.at(-1)?.config === savedConfig) bench.page = past.pop().page;
-  else if (!pages(savedConfig).includes(bench.page)) bench.page = pages(savedConfig)[0];
+  // Steps made since then hold refused keys too, so they go
+  const saved = past.findLastIndex(({ config }) => same(config, savedConfig));
+  if (saved >= 0) bench.page = past.splice(saved)[0].page;
+  if (!pages(savedConfig).includes(bench.page)) bench.page = pages(savedConfig)[0];
   Object.assign(bench, { asking: null, turned: null });
   forgetFlights();
   showKeys();
@@ -74,7 +76,7 @@ function takeOver(saved, sent) {
     if (!pages(bench.config).includes(bench.page)) bench.page = pages(bench.config)[0];
     showKeys();
   }
-  savedConfig = newest === sent ? bench.config : sent;
+  savedConfig = newest === sent ? bench.config : saved;
 }
 
 function step(from, to, direction, note) {

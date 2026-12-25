@@ -104,7 +104,7 @@ const SENTENCES = {
   panel_lock: () => 'Locks the panel',
   delay: (a) => `Waits ${(a.ms ?? 100) / 1000} seconds`,
   script: (a) => `Runs ${targetName(a.path)}`,
-  shell: () => 'Runs a command',
+  shell: (a) => (/SetSuspendState/i.test(a.command) ? 'Puts this PC to sleep' : 'Runs a command'),
   http: (a) => `Calls ${short(targetName(a.url))}`,
   media: (a) => (a.op === 'repeat' ? 'Turns repeat on or off' : 'Turns shuffle on or off'),
   mouse: () => 'Uses the mouse',

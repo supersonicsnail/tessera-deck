@@ -70,3 +70,7 @@ export function turnOver(tile) {
 
 export const nameOf = (tile) => parts[tile.part].name;
 export const spanOf = (tile) => parts[tile.part].span;
+
+/* Which keys are on every page. */
+export const sharedKeysNote = () =>
+  `${bench.hasSharedRow ? 'The bottom row stays' : 'Keys with a pin stay'} on every page`;

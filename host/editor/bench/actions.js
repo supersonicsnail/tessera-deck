@@ -8,7 +8,7 @@ import { parts } from './parts.js';
 import * as pc from './pc.js';
 import { click, thud } from './sound.js';
 import { animate, bench, calm, changed } from './state.js';
-import { nameOf, tileAt, turnOver } from './tiles.js';
+import { nameOf, sharedKeysNote, tileAt, turnOver } from './tiles.js';
 
 const idOf = (place) => place + 1; // model.js counts places from 1
 const PART_ON_TRAY_Z = 14;
@@ -66,10 +66,24 @@ function addToKey(key, asking) {
     changed();
     return sayProblem(`${key.label} only shows something, so it can't be used here. Choose another part.`);
   }
-  const old = parts[tileAt[place].part].key,
-    changes =
-      use === 'hold' ? { hold_actions: key.actions } : { actions: [...(old.actions || []), ...(key.actions || [])] };
-  editKey(tileAt[place], changes, (use === 'hold' ? 'When held: ' : 'Then: ') + describe(key));
+  const tile = tileAt[place];
+  if (use === 'hold') return editKey(tile, { hold_actions: key.actions }, `When held: ${describe(key)}`);
+
+  const old = keyOf(tile),
+    changes = { actions: [...(old.actions || []), ...key.actions] };
+  let note = `Then: ${describe(key)}`;
+  if (key.confirm && !old.confirm) {
+    // A tap must not run this by accident. The panel can't do that on a key that has something else for a hold or a double press.
+    if (old.hold_actions?.length || old.double_actions?.length) {
+      changed();
+      return sayProblem(
+        `${old.label} already has its own hold, and ${key.label} needs one too. Put it on another key.`,
+      );
+    }
+    changes.confirm = true;
+    note += `. ${old.label} now has to be held to run`;
+  }
+  editKey(tile, changes, note);
 }
 
 function pointOut(key, { page, id }) {
@@ -162,7 +176,7 @@ export function showPage(page) {
 }
 export function addPage() {
   bench.asking = bench.turned = null;
-  commit(model.addPage(bench.config), 'New page. The bottom row stays on every page');
+  commit(model.addPage(bench.config), `New page. ${sharedKeysNote()}`);
 }
 
 export function setScreen(id, shown) {
