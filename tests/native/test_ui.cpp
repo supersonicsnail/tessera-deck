@@ -906,6 +906,14 @@ static void test_grid_switch(){
     assert(deck_model_set_grid(seven)&&deck_grid_equal(deck_model_grid(),seven)&&deck_model_buttons_version()!=version);updates();
     deck_button_t now[DECK_MAX_BUTTONS]{};int now_count=0;saved_buttons(now,&now_count);
     assert(now_count==4&&now[0].id==1&&now[1].id==8&&now[2].id==15&&now[2].span==3&&now[3].id==20);  /* row and column kept */
+    {   /* the same keys in one copy, with the versions they belong to; a short buffer takes the first ones */
+        deck_button_t all[DECK_MAX_BUTTONS]{};uint32_t layout=0,live=0;
+        assert(deck_model_buttons(all,DECK_MAX_BUTTONS,&layout,&live)==now_count&&!memcmp(all,now,sizeof(all[0])*now_count));
+        assert(layout==deck_model_buttons_version()&&live==deck_model_live_version());
+        assert(deck_model_buttons(all,2,nullptr,nullptr)==2&&deck_model_buttons(nullptr,2,nullptr,nullptr)==0);
+        strcpy(now[0].sub,"live");assert(deck_model_replace_buttons(now,now_count));uint32_t layout2=0,live2=0;
+        assert(deck_model_buttons(all,DECK_MAX_BUTTONS,&layout2,&live2)==now_count&&layout2==layout&&live2==live+1&&!strcmp(all[0].sub,"live"));
+        now[0].sub[0]=0;assert(deck_model_replace_buttons(now,now_count));updates();}
     assert(visible("Seven")&&visible("Last"));capture("keys-7x4.ppm");
     int before=deck_model_last_event_id();deck_event_t event{};
     tap(grid_key_x(seven,8),grid_key_y(seven,8));assert(deck_model_events_since(before,&event,1)==1&&event.button_id==8&&!strcmp(event.label,"Seven"));
