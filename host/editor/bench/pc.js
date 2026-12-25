@@ -78,19 +78,17 @@ async function merge(mine) {
   return { config: merged, revision: disk.revision };
 }
 
-/* Saves the keys. `merged` is only there when another window had changed something: the keys with both changes. */
+/* Saves the keys. Gives them back as they are on disk now, with what other windows and the tray menu changed. */
 export async function save(config, revision) {
-  let sent = { config, revision },
-    merged = null;
+  let sent = { config, revision };
   for (let tries = 0; ; tries++) {
     try {
       const saved = await api('config', sent);
       lastSeen = forPanel(saved.config);
-      return { revision: saved.revision, merged };
+      return { config: lastSeen, revision: saved.revision };
     } catch (error) {
       if (error.status !== 409 || tries > 2) throw error;
       sent = await merge(config);
-      merged = sent.config;
     }
   }
 }

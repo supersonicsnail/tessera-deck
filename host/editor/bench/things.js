@@ -44,7 +44,7 @@ function placeThings() {
       group: 'keys',
       place,
       area: seenAt(...tileCentre(place, span), tile ? 35 : 8, tileWidth(span), TILE.height),
-      name: `${tile ? nameOf(tile) : 'Empty place'}, ${where}${isTurned ? ', turned over' : ''}`,
+      name: `${tile ? nameOf(tile) : 'Empty place'}, ${where}${tile?.isShared ? ', on every page' : ''}${isTurned ? ', turned over' : ''}`,
       use: () => (isTurned ? putBack() : tile ? turnKey(tile) : choosePlace(place)),
     };
   });

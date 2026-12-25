@@ -204,7 +204,7 @@ canvas {
   box-shadow: none;
   color: #26222e;
 }
-#paper #pages button:hover {
+#paper #pages button:not([aria-current]):hover {
   background: #0001;
 }
 #paper #pages [aria-current] {

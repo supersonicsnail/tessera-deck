@@ -110,9 +110,8 @@ function drawPanel() {
       look,
     );
   }
-  const foot = picture('foot', 400, 20, 1.5, (g) =>
-    write(g, 'The bottom row stays on every page', 200, 14.5, 14, DARK),
-  );
+  const rule = `${bench.hasSharedRow ? 'The bottom row stays' : 'Keys with a pin stay'} on every page`,
+    foot = picture(rule, 400, 20, 1.5, (g) => write(g, rule, 200, 14.5, 14, DARK));
   lay(foot, GRID.left + (GRID.column * COLUMNS) / 2, bottom - 12, rim + 0.4, 400, 20);
 
   const text = CONNECTION[bench.link],
@@ -288,11 +287,13 @@ function drawPartsInTheAir() {
 }
 
 /* ---- the tiles ---- */
-function tileFace(id) {
+const PIN_ICON = 'M12 16v6M8 3h8M9 3v7l-3 4v2h12v-2l-3-4V3'; // for keys that are on every page
+function tileFace(id, isShared) {
   const { name, kind, icon, span } = parts[id],
     { ink } = KINDS[kind];
-  return picture(`face ${id}`, tileWidth(span), TILE.height, 1.5, (g, w) => {
+  return picture(`face ${id} ${isShared}`, tileWidth(span), TILE.height, 1.5, (g, w) => {
     drawIcon(g, icon, w / 2, 39, 39, ink, 2);
+    if (isShared) drawIcon(g, PIN_ICON, w - 15, 17, 15, ink, 2);
     writeToFit(g, name, w / 2, 81, 14.5, ink, w - 8);
   });
 }
@@ -323,7 +324,7 @@ function drawTile(tile) {
     showsBack = Math.cos(tile.ry) < 0.4 || tile.nudge > 0;
   put(box(...size, 14, 5), matrix, tile.colour, {
     surface: SURFACE.tile,
-    front: tileFace(tile.shows),
+    front: tileFace(tile.shows, tile.isShared),
     back: showsBack ? tileBack(tile.part, tile.isWaiting) : null,
     size,
     seed: tile.seed,

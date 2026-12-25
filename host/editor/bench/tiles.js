@@ -1,6 +1,6 @@
 /* The tiles on the panel: the current page of the config as things that move. */
 import { rgb } from './colour.js';
-import { COUNT, at, screens } from './model.js';
+import { COUNT, at, isBottomRowShared, screens } from './model.js';
 import { OFFSTAGE } from './layout.js';
 import { KINDS, partOf, parts } from './parts.js';
 import { body } from './springs.js';
@@ -14,6 +14,7 @@ function newTile(part) {
   const tile = body({
     ...OFFSTAGE,
     place: -1, // the first place it covers, or -1 when it is no longer on the page
+    isShared: false, // it is on every page
     part, // what it is
     shows: part, // what is painted on it; becomes `part` halfway through a turn
     turns: 0,
@@ -33,12 +34,12 @@ export function matchTiles() {
   const before = [...tileAt],
     free = new Set(before.filter(Boolean));
   let keys = at(bench.config, bench.page).flatMap((spot, place) =>
-    spot && !spot.covered ? [{ place, part: partOf(spot.key) }] : [],
+    spot && !spot.covered ? [{ place, part: partOf(spot.key), isShared: spot.pinned }] : [],
   );
   tileAt.fill(null);
-  const take = (tile, { place, part }) => {
+  const take = (tile, { place, part, isShared }) => {
     free.delete(tile);
-    tile.place = place;
+    Object.assign(tile, { place, isShared });
     tileAt.fill(tile, place, place + parts[part].span);
     if (tile.part === part) return;
     tile.part = part;
@@ -58,6 +59,7 @@ export function matchTiles() {
   match(({ place, part }) => (isFree(before[place]) ? before[place] : newTile(part)));
   for (const tile of free) tile.place = -1;
   if (bench.turned?.place === -1) bench.turned = null;
+  bench.hasSharedRow = isBottomRowShared(bench.config);
   bench.shownScreens = new Set(screens(bench.config).flatMap(({ id, shown }) => (shown ? [id] : [])));
 }
 

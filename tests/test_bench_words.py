@@ -144,6 +144,30 @@ class BenchTest(unittest.TestCase):
         self.assertEqual(got[:3], [[8, 20], [9, 18], [7, 18]])  # no grid means 6 x 3, as in host/key_grid.py
         self.assertIn('larger than the panel', got[3])
 
+    def test_the_bottom_row_is_on_every_page(self):
+        got = self.node('''const c=make([key(1,'A')],[]),put=M.put(c,'main',22,key(0,'B')),moved=M.move(c,'main',1,23);
+            const old=make([key(1,'A')],[],[key(25,'Own')]);
+            return [labels(put,'other'),labels(moved),labels(moved,'other'),M.isBottomRowShared(put),M.isBottomRowShared(old),labels(M.put(old,'main',22,key(0,'B')),'other')];''')
+        self.assertEqual(got, [{'22': 'B'}, {'23': 'A'}, {'23': 'A'}, True, False, {'25': 'Own'}])
+
+    def test_the_host_takes_every_move_and_every_new_key(self):
+        got = self.node('''const c=make([key(1,'Clock',{span:2,live:'clock',actions:[]}),key(5,'B'),key(6,'C',{span:2}),key(9,'D',{span:3}),key(14,'E')],[key(28,'Home'),key(22,'Wide',{span:2})],[key(1,'X'),key(7,'Y'),key(21,'Z')]);
+            const moved=[],keys=[key(0,'N'),key(0,'N',{span:2}),key(0,'N',{span:2,live:'date',actions:[]})];
+            for(let from=1;from<=28;from++)for(let to=1;to<=28;to++)try{moved.push([from,to,M.move(c,'main',from,to)]);}catch{}
+            const added=[];
+            for(const page of ['main','other'])for(let id=1;id<=28;id++)for(const one of keys)try{added.push(M.put(c,page,id,one));}catch{}
+            return [moved,added];''')
+        got, added = got
+        self.assertGreater(len(got), 300)
+        self.assertGreater(len(added), 120)
+        for config in added:
+            config_check.validate_config(config)
+        for start, end, config in got:
+            with self.subTest(start=start, end=end):
+                config_check.validate_config(config)
+                keys = config['profiles']['main']['pages']['main'] + config['profiles']['main']['pinned']
+                self.assertEqual(sorted(key['label'] for key in keys), ['B', 'C', 'Clock', 'D', 'E', 'Home', 'Wide'])
+
     def test_saving_keeps_the_changes_of_another_window(self):
         got = self.node('''const base=M.forPanel(make([key(1,'A')])),keys=c=>labels(c)[1],shown=c=>c.panel?.screens.join();
             let disk=base,revision=1;
@@ -153,13 +177,13 @@ class BenchTest(unittest.TestCase):
               return answer({config:{config:disk,revision},icons:{icons:[]},programs:{programs:[]},status:{}}[name]);};
             const mine=(await PC.load()).config;
             disk=M.setScreen(disk,'todo',true);revision++;
-            const saved=await PC.save(M.edit(mine,'main',1,{label:'B'}),1),both=[keys(disk),shown(disk),shown(saved.merged)];
-            const next=await PC.save(M.edit(saved.merged,'main',1,{label:'C'}),saved.revision),after=[keys(disk),shown(disk),next.merged];
+            const saved=await PC.save(M.edit(mine,'main',1,{label:'B'}),1),both=[keys(disk),shown(disk),shown(saved.config)];
+            const next=await PC.save(M.edit(saved.config,'main',1,{label:'C'}),saved.revision),after=[keys(disk),shown(disk),shown(next.config)];
             disk=M.edit(disk,'main',1,{label:'Theirs'});revision++;
-            const clash=await PC.save(M.edit(saved.merged,'main',1,{label:'Mine'}),next.revision).catch(e=>e.message);
+            const clash=await PC.save(M.edit(saved.config,'main',1,{label:'Mine'}),next.revision).catch(e=>e.message);
             return [both,after,clash,keys(disk)];''')
         screens = 'keys,t3,mixer,status,todo'
-        self.assertEqual(got[:2], [['B', screens, screens], ['C', screens, None]])
+        self.assertEqual(got[:2], [['B', screens, screens], ['C', screens, screens]])
         self.assertIn('another window', got[2])
         self.assertEqual(got[3], 'Theirs')
 

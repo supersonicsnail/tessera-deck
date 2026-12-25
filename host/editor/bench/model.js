@@ -105,14 +105,21 @@ export function firstEmpty(config, page, span = 1) {
   return firstFree(at(config, page), span);
 }
 
-/* Puts a key on a place. What was there is replaced; its neighbours stay, so a wide key may become narrower. */
+const isBottomRow = (id) => id > COUNT - COLUMNS;
+
+/* The bottom row is for pinned keys, which are on every page. An older config may have keys of one page there. */
+export function isBottomRowShared(config) {
+  return Object.values(profileOf(forPanel(config)).pages).every((list) => !list.some((key) => isBottomRow(key.id)));
+}
+
+/* Puts a key on a place; on a shared bottom row it is pinned. What was there is replaced; its neighbours stay, so a wide key may become narrower. */
 export function put(config, page, id, key) {
   checkPlace(id);
   const next = forPanel(config),
     { own, pinned } = listsOf(next, page),
     places = placesOf(own, pinned);
   const old = places[id - 1],
-    isPinned = !!old?.pinned,
+    isPinned = old ? old.pinned : isBottomRow(id) && isBottomRowShared(next),
     start = old ? old.id : id;
   const wanted = spanOf(key),
     smallest = key.live ? 2 : 1;
@@ -148,13 +155,14 @@ export function move(config, page, from, to) {
   if (!first) throw new Error('There is no key there to move.');
   if (second?.key === first.key) return next;
   const start = first.id,
-    end = second ? second.id : inRow(to, spanOf(first.key));
+    end = inRow(second ? second.id : to, spanOf(first.key)),
+    joinsSharedRow = !first.pinned && !second && isBottomRow(end) && isBottomRowShared(next);
   const newIds = new Map([[start, end]]),
     swapped = new Set([first.key]);
   first.key.id = end;
   if (second) {
     second.key.id = inRow(start, spanOf(second.key));
-    newIds.set(end, second.key.id);
+    newIds.set(second.id, second.key.id);
     swapped.add(second.key);
   }
   if (pinned.some((a, i) => pinned.some((b, j) => i < j && overlaps(a, b))))
@@ -168,6 +176,8 @@ export function move(config, page, from, to) {
     list.forEach((key) => renumber(key, (id) => numbers.get(id) ?? id));
   }
   pinned.forEach((key) => renumber(key, (id) => newIds.get(id) ?? id));
+  if (first.key.id === start) throw new Error('This key is too wide for that place.');
+  if (joinsSharedRow) pinned.push(...own.splice(own.indexOf(first.key), 1));
   return next;
 }
 

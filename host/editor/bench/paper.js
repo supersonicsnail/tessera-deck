@@ -17,7 +17,21 @@ export function make(tag, props = {}, ...children) {
 export const button = (text, onclick) => make('button', { type: 'button', textContent: text, onclick });
 const note = (text) => make('p', { textContent: text });
 
+/* Leaving the name box saves the name. When a click on a button did that, the button has to stay until it is clicked. */
+let isPressed = false,
+  isOutdated = false;
+document.getElementById('paper').addEventListener('pointerdown', () => (isPressed = true), true);
+for (const end of ['pointerup', 'pointercancel'])
+  addEventListener(end, () =>
+    setTimeout(() => {
+      isPressed = false;
+      if (isOutdated) drawPaper();
+    }),
+  );
+
 export function drawPaper() {
+  isOutdated = isPressed;
+  if (isPressed) return;
   pageRow.replaceChildren(
     ...pages(bench.config).map((page, i) =>
       make('button', {
@@ -53,10 +67,11 @@ function keyTools(tile) {
     button('Try it', () => tryKey(tile)),
     button('Take off', () => takeOff(tile)),
     button('Also do…', () => askFor('step', tile.place)),
-    hasHold
-      ? button('Stop hold', () => editKey(tile, { hold_actions: null }, 'Holding it does nothing extra now'))
-      : button('When held…', () => askFor('hold', tile.place)),
   ];
+  if (key.confirm) buttons.push(note('Hold this key for a moment to run it.'));
+  else if (hasHold)
+    buttons.push(button('Stop hold', () => editKey(tile, { hold_actions: null }, 'Holding it does nothing extra now')));
+  else buttons.push(button('When held…', () => askFor('hold', tile.place)));
   if (steps.length > 1)
     buttons.push(button('Remove last step', () => editKey(tile, { actions: steps.slice(0, -1) }, 'Step removed')));
   if (hasHold) buttons.push(note('When held: ' + describe({ actions: key.hold_actions })));

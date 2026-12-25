@@ -1,7 +1,7 @@
 /* What people do on the bench: use a part, move a key, take it off, turn it over, hide a screen. */
 import { describe } from './describe.js';
 import { commit, showKeys } from './history.js';
-import { attempt, say } from './message.js';
+import { attempt, say, sayProblem } from './message.js';
 import * as model from './model.js';
 import { fly, nudge, refuseToHide, socketOf } from './motion.js';
 import { parts } from './parts.js';
@@ -59,7 +59,13 @@ export function useKey(key, place = null, flight = null) {
   );
 }
 
-function addToKey(key, { use, place }) {
+function addToKey(key, asking) {
+  const { use, place } = asking;
+  if (!key.actions?.length) {
+    bench.asking = asking; // still waiting for a part that does something
+    changed();
+    return sayProblem(`${key.label} only shows something, so it can't be used here. Choose another part.`);
+  }
   const old = parts[tileAt[place].part].key,
     changes =
       use === 'hold' ? { hold_actions: key.actions } : { actions: [...(old.actions || []), ...(key.actions || [])] };
@@ -77,7 +83,9 @@ function putKey(key, place, flight) {
   const old = tileAt[place],
     config = model.put(bench.config, bench.page, idOf(place), key);
   if (old && flight) old.isWaiting = true;
-  commit({ config }, old ? `${nameOf(old)} is now ${key.label}` : `${key.label} is on your panel`);
+  const isShared = model.at(config, bench.page)[place].pinned,
+    note = old ? `${nameOf(old)} is now ${key.label}` : `${key.label} is on your panel`;
+  commit({ config }, isShared ? `${note}, on every page` : note);
   if (flight) flyTo(tileAt[place], flight, !old);
 }
 

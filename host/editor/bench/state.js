@@ -9,6 +9,7 @@ export const bench = {
   // What this PC has
   programs: [], // {name, target}
   icons: {}, // icon id -> svg
+  hasSharedRow: true, // the bottom row is the same on every page, as in `config`
   shownScreens: new Set(), // ids of the screens on the panel's side, as in `config`
   link: 'off', // how the panel is connected: 'usb', 'wifi' or 'off'
   tray: { groups: [], cells: {} }, // see layOutTray()
