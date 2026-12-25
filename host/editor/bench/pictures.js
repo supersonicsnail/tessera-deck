@@ -67,6 +67,17 @@ export function write(g, text, x, y, size, ink, { weight = 500, align = 'center'
   lines.forEach((line, i) => g.fillText(line, x, y + i * size * 1.25));
 }
 
+/* Writes a few lines between two heights: smaller when they don't fit. */
+export function writeInside(g, text, x, [top, bottom], size, ink, width) {
+  let fitting = size;
+  const isTooTall = () => {
+    g.font = font(fitting, 600);
+    return top + linesOf(g, text, width).length * fitting * 1.25 > bottom;
+  };
+  while (isTooTall() && fitting > size * 0.7) fitting -= 0.2;
+  write(g, text, x, top + fitting, fitting, ink, { width, weight: 600 });
+}
+
 /* Writes one line that never gets wider than its place: smaller first, then cut short. */
 export function writeToFit(g, text, x, y, size, ink, width) {
   const tooWide = (line, at) => {

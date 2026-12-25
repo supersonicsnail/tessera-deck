@@ -228,6 +228,24 @@ class BenchTest(unittest.TestCase):
             H.undo();await settle();return [back,next,undone,now(disk),H.canUndo()];''')
         self.assertEqual(got, [['B', 80, 'Not saved: no'], ['C', 80], ['B', 80], ['A', 80], False])
 
+    def test_what_another_window_deletes_stays_deleted(self):
+        got = self.bench('''await start({...make([key(1,'A')]),calendar:{url:'x'}});
+            const name=label=>{A.editKey(T.tileAt[0],{label},label);return settle();},now=()=>[labels(disk)[1],'calendar' in disk];
+            await name('B');const {calendar,...rest}=disk;disk=rest;revision++;
+            const seen=[];for(const label of ['C','D']){await name(label);seen.push(now());}
+            for(const step of [H.undo,H.undo,H.undo,H.redo]){step();await settle();seen.push(now());}return seen;''')
+        self.assertEqual(got, [[name, False] for name in 'CDCBAB'])
+
+    def test_a_short_description_keeps_the_last_step(self):
+        got = self.node('''const open=name=>({type:'open',target:name+'.exe'}),sleep=C.catalogue().find(x=>x.key.label==='Sleep').key.actions[0];
+            const say=(...names)=>D.describeShortly({label:'K',actions:[...names.map(open),sleep]});
+            return [say('Chrome'),say('Chrome',...Array(9).fill('Calculator')),say('x'.repeat(60),'y'.repeat(60))];''')
+        self.assertEqual(got[0], 'Opens Chrome, then puts this PC to sleep')
+        self.assertTrue(got[1].startswith('Opens Chrome, opens Calculator'))
+        for text in got:
+            self.assertLessEqual(len(text), 95)
+            self.assertTrue(text.endswith('then puts this PC to sleep'), text)
+
     def test_a_new_page_says_which_keys_it_shares(self):
         got = self.bench('''await start(make([key(1,'A')]));A.addPage();const shared=said();
             await settle();await start(make([key(1,'A'),key(22,'Own')]));A.addPage();return [shared,said()];''')

@@ -64,7 +64,7 @@ function keyTools(tile) {
     steps = key.actions || [],
     hasHold = key.hold_actions?.length > 0;
   const buttons = [
-    button('Try it', () => tryKey(tile)),
+    button('Try it', () => (key.confirm ? askToTry(tile, key) : tryKey(tile))),
     button('Take off', () => takeOff(tile)),
     button('Also do…', () => askFor('step', tile.place)),
   ];
@@ -80,6 +80,21 @@ function keyTools(tile) {
     buttons.push(button('Remove last step', () => editKey(tile, { actions: steps.slice(0, -1) }, 'Step removed')));
   if (hasHold) buttons.push(note('When held: ' + describe({ actions: key.hold_actions })));
   return [nameBox(tile, key), ...buttons];
+}
+
+/* On the panel this key has to be held, so one click must not run it here either. */
+function askToTry(tile, key) {
+  const cancel = button('Cancel', drawPaper);
+  tools.replaceChildren(
+    note(`Run ${key.label} on this PC now?`),
+    note(describe(key)),
+    button('Run it now', () => {
+      drawPaper();
+      tryKey(tile);
+    }),
+    cancel,
+  );
+  cancel.focus();
 }
 
 function nameBox(tile, key) {

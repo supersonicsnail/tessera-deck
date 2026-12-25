@@ -62,11 +62,19 @@ function putBackSaved() {
 /* Another window or the tray menu may have changed something too. Its parts of the config also go into what can be
    undone, or the next undo would take them away. A step where that part was different is dropped for the same reason. */
 function takeOver(saved, sent) {
-  const theirs = Object.keys(saved).filter((part) => !same(saved[part], sent[part])),
+  const parts = Object.keys({ ...sent, ...saved }), // a part only `sent` has was taken away by them
+    theirs = parts.filter((part) => !same(saved[part], sent[part])),
     newest = bench.config;
   if (theirs.length) {
     const hasSame = ({ config }) => theirs.every((part) => same(config[part], sent[part]));
-    const withTheirs = (config) => ({ ...config, ...Object.fromEntries(theirs.map((part) => [part, saved[part]])) });
+    const withTheirs = (config) => {
+      const next = { ...config };
+      for (const part of theirs) {
+        if (part in saved) next[part] = saved[part];
+        else delete next[part];
+      }
+      return next;
+    };
     for (const steps of [past, future]) {
       const kept = steps.filter(hasSame).map(({ config, page }) => ({ config: withTheirs(config), page }));
       steps.splice(0, steps.length, ...kept);

@@ -1,7 +1,7 @@
 /* Parts: everything that can be drawn as a key. The tray holds parts, and every key on the panel is one too.
    A part is {name, kind, does, icon, span, key}. A program has a `program` instead of a key, until it is used. */
 import { catalogue, timerKey } from './catalogue.js';
-import { describe } from './describe.js';
+import { describe, describeShortly } from './describe.js';
 import { outlineOf } from './icon-path.js';
 import { bench } from './state.js';
 
@@ -108,6 +108,7 @@ export function partOf({ id: _place, ...key }) {
     name: key.label || 'No name',
     kind: kindOf(key),
     does: describe(key),
+    brief: describeShortly(key),
     icon: iconPath(key.icon),
     span: key.span || 1,
     key,
@@ -120,13 +121,29 @@ export function trayParts() {
   const known = Object.fromEntries(catalogue().map(({ key }) => [key.label, key]));
   const add = (kind, name, key) => {
     const id = `tray ${kind} ${name}`;
-    parts[id] = { name, kind, does: describe(key), icon: iconPath(key.icon), span: 1, key };
+    parts[id] = {
+      name,
+      kind,
+      does: describe(key),
+      brief: describeShortly(key),
+      icon: iconPath(key.icon),
+      span: 1,
+      key,
+    };
     return id;
   };
   const addProgram = ({ name, target }) => {
     const id = `tray program ${name}`,
       icon = PROGRAM_ICONS.find(([test]) => test.test(name))?.[1];
-    parts[id] = { name, kind: 'open', does: `Opens ${name}`, icon: iconPath(icon), span: 1, program: target };
+    parts[id] = {
+      name,
+      kind: 'open',
+      does: `Opens ${name}`,
+      brief: `Opens ${name}`,
+      icon: iconPath(icon),
+      span: 1,
+      program: target,
+    };
     return id;
   };
   const rank = ({ name }) => (FAVOURITES.includes(name) ? FAVOURITES.indexOf(name) : FAVOURITES.length);

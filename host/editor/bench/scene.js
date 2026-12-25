@@ -21,7 +21,7 @@ import { multiply, placeAt } from './matrix.js';
 import { COLUMNS, ROWS, SCREENS } from './model.js';
 import { aerial, flights, matrixOf, plug, screenTiles, soundSwitch, tweezers, undoKnob } from './motion.js';
 import { KINDS, parts } from './parts.js';
-import { drawIcon, picture, write, writeToFit } from './pictures.js';
+import { drawIcon, picture, write, writeInside, writeToFit } from './pictures.js';
 import { SURFACE, clear, lay, put } from './renderer.js';
 import { around, ball, box, cable, cached, cylinder, extrude, partShape } from './shapes.js';
 import { bench } from './state.js';
@@ -299,8 +299,7 @@ function tileFace(id, isShared) {
 }
 /* The wooden back: a hole for the part, and what the key does. */
 function tileBack(id, isEmpty) {
-  const { does, span } = parts[id],
-    text = does.length > 44 ? does.slice(0, 43) + '…' : does;
+  const { brief, span } = parts[id];
   return picture(isEmpty ? `empty back ${span}` : `back ${id}`, tileWidth(span), TILE.height, 2.6, (g, w) => {
     const shade = g.createRadialGradient(w / 2 - 3, 31, 6, w / 2, 36, 25);
     shade.addColorStop(0, '#160c06');
@@ -315,7 +314,7 @@ function tileBack(id, isEmpty) {
     g.beginPath();
     g.arc(w / 2, 36.5, 24.7, 0.5, 2.6);
     g.stroke();
-    if (!isEmpty) write(g, text, w / 2, 75, 7.6, '#2f1a0a', { width: w - 12, weight: 600 });
+    if (!isEmpty) writeInside(g, brief, w / 2, [68, TILE.height - 3], 7.6, '#2f1a0a', w - 12);
   });
 }
 function drawTile(tile) {

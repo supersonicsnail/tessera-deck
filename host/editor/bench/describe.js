@@ -122,9 +122,30 @@ function describeAction(action, label) {
   return SENTENCES[action.type]?.(action, label) || 'Does something this version does not know';
 }
 
-export function describe(key) {
+const THEN = ', then ';
+
+function stepsOf(key) {
   const actions = key.actions || [];
-  if (!actions.length) return key.live || key.gauge ? `Shows ${key.label || 'live information'}` : 'Does nothing yet';
-  const parts = actions.map((action, i) => describeAction(action, actions.length === 1 ? key.label : ''));
-  return parts.map((part, i) => (i ? part[0].toLowerCase() + part.slice(1) : part)).join(', then ');
+  return actions
+    .map((action) => describeAction(action, actions.length === 1 ? key.label : ''))
+    .map((text, i) => (i ? text[0].toLowerCase() + text.slice(1) : text));
+}
+
+export function describe(key) {
+  if (key.actions?.length) return stepsOf(key).join(THEN);
+  return key.live || key.gauge ? `Shows ${key.label || 'live information'}` : 'Does nothing yet';
+}
+
+/* For a small place. The last step always stays: it may be the one that puts the PC to sleep. */
+export function describeShortly(key, longest = 95) {
+  const whole = describe(key);
+  if (whole.length <= longest) return whole;
+  const steps = stepsOf(key),
+    last = steps.pop();
+  while (steps.length) {
+    const text = [...steps, `…${THEN.slice(1)}${last}`].join(', ');
+    if (text.length <= longest) return text;
+    steps.pop();
+  }
+  return `…${THEN.slice(1)}${last}`;
 }
