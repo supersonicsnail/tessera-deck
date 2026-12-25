@@ -149,12 +149,7 @@ jobs:
         if: needs.changes.outputs.firmware == 'true'
         run: >
           cppcheck --enable=warning,portability --inline-suppr --std=c++17 --error-exitcode=1 --quiet
-          -I esp/main -I esp/main/ui esp/main/main.cpp esp/main/deck_model.c esp/main/deck_images.cpp esp/main/frame_bench.cpp esp/main/time_service.c
-          esp/main/ui/ambient.cpp esp/main/ui/board_defaults.cpp esp/main/ui/boot.cpp esp/main/ui/discord.cpp
-          esp/main/ui/drawer.cpp esp/main/ui/fast_draw.cpp esp/main/ui/key_swipe.cpp esp/main/ui/keys.cpp
-          esp/main/ui/logo.cpp esp/main/ui/mixer.cpp esp/main/ui/notice.cpp esp/main/ui/rail.cpp
-          esp/main/ui/spotify.cpp esp/main/ui/status.cpp esp/main/ui/t3_list.cpp esp/main/ui/t3_thread.cpp
-          esp/main/ui/todo.cpp esp/main/ui/ui.cpp esp/main/ui/view_pictures.cpp esp/main/ui/widgets.cpp esp/main/ui/a8_font.c
+          -I esp/main -I esp/main/ui esp/main/main.cpp esp/main/deck_model.c esp/main/deck_images.cpp esp/main/frame_bench.cpp esp/main/time_service.c esp/main/nvs_keep.c esp/main/ui/ui.cpp esp/main/ui/a8_font.c
       - name: Check the board's display and drawing sources
         if: needs.changes.outputs.firmware == 'true'
         run: >

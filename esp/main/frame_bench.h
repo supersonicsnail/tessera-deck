@@ -7,3 +7,5 @@
 std::string frame_bench_run();
 // FQ_REDRAW: the screen on the glass redrawn whole `runs` times (dry: drawing only), as {"ms":median,...}.
 std::string frame_bench_redraw(int runs, bool dry);
+// Runs an FQ_ console line and answers it (link_printf; the caller flushes); false for any other line.
+bool frame_bench_command(const char* line);

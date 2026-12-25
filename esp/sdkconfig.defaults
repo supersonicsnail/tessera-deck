@@ -5,7 +5,7 @@ CONFIG_ESPTOOLPY_FLASHSIZE_32MB=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 # The table at 0xA000 leaves the bootloader (at 0x2000) 32 KB of room; at 0x8000 it was 91% full.
 CONFIG_PARTITION_TABLE_OFFSET=0xA000
-# Built for speed (-O2): LVGL's drawing loops are most of a frame. The image grows by about a third; the 6 MB slots
+# Built for speed (-O2): LVGL's drawing loops are most of a frame. The image grows by about a third; the 8 MB slots
 # and 32 MB of flash have room.
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
 # Without this GCC 15 warnings in the managed components stop the build.

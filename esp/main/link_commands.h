@@ -1,5 +1,5 @@
 #pragma once
-/* The console lines of the Wi-Fi link (docs/WIFI.md): AD_WIFI_SET/CLEAR/STATUS and AD_LINK_PAIR/FORGET/LIST. */
+/* The console lines of the Wi-Fi link (docs/WIFI.md): AD_WIFI_SET/CLEAR/STATUS/SCAN/NETWORKS and AD_LINK_PAIR/FORGET/LIST. */
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -11,7 +11,9 @@ extern "C" {
 
 /* True when the line was one of these (answered with link_printf; the caller flushes). */
 bool link_command(const char *line);
-/* get_info's Wi-Fi fields: wifi, link, devices, linkPort. */
+/* Prints the object as one line (link_printf; the caller flushes), then deletes it. */
+void link_print_json(cJSON *object);
+/* get_info's Wi-Fi fields: wifi, link, devices, linkPort, wifiScan. */
 void link_add_info(cJSON *reply);
 /* One line for the About sheet: the panel's address and network, and whether a device uses the link. Never the
  * password. Returns the wifi_svc_state_t. ui.cpp has a weak empty one (-1), so the native UI tests build without

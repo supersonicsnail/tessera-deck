@@ -1,9 +1,9 @@
 #include "link_commands.h"
 
-#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 
+#include "hex.h"
 #include "link/host_link.h"
 #include "link/link_server.h"
 #include "link/link_store.h"
@@ -12,18 +12,7 @@
 
 static bool from_hex(const char *text, uint8_t *out, size_t len)
 {
-    if (!text || strlen(text) != len * 2) return false;
-    for (size_t i = 0; i < len; ++i) {
-        unsigned value = 0;
-        for (int j = 0; j < 2; ++j) {
-            const char c = (char)tolower((unsigned char)text[2 * i + j]);
-            if (c >= '0' && c <= '9') value = value * 16 + (unsigned)(c - '0');
-            else if (c >= 'a' && c <= 'f') value = value * 16 + (unsigned)(c - 'a' + 10);
-            else return false;
-        }
-        out[i] = (uint8_t)value;
-    }
-    return true;
+    return text && strlen(text) == len * 2 && hex_decode(text, out, len);
 }
 
 static void to_hex(const uint8_t *data, size_t len, char *out)
@@ -49,6 +38,16 @@ static bool printable(const char *text, size_t max)
     for (size_t i = 0; i < len; ++i)
         if ((unsigned char)text[i] < 32 || text[i] == 127) return false;
     return true;
+}
+
+void link_print_json(cJSON *object)
+{
+    char *text = cJSON_PrintUnformatted(object);
+    if (text) {
+        link_printf("%s\n", text);
+        cJSON_free(text);
+    }
+    cJSON_Delete(object);
 }
 
 static void wifi_set(const char *json)
@@ -87,12 +86,7 @@ static void print_wifi_status(void)
     cJSON_AddNumberToObject(reply, "rssi", status.rssi);
     cJSON_AddNumberToObject(reply, "channel", status.channel);
     cJSON_AddStringToObject(reply, "cp", status.cp_version);
-    char *text = cJSON_PrintUnformatted(reply);
-    if (text) {
-        link_printf("%s\n", text);
-        cJSON_free(text);
-    }
-    cJSON_Delete(reply);
+    link_print_json(reply);
 }
 
 static void print_networks(void)
@@ -113,12 +107,7 @@ static void print_networks(void)
         cJSON_AddBoolToObject(item, "ghz5", networks[i].ghz5);
         cJSON_AddItemToArray(list, item);
     }
-    char *text = cJSON_PrintUnformatted(reply);
-    if (text) {
-        link_printf("%s\n", text);
-        cJSON_free(text);
-    }
-    cJSON_Delete(reply);
+    link_print_json(reply);
 }
 
 static void link_pair(const char *json)
@@ -142,9 +131,10 @@ static void link_pair(const char *json)
         return;
     }
     const esp_err_t result = link_store_pair(&device);
-    link_server_drop(device.id); /* a new key: a session made with the old one ends */
-    noise_wipe(&device, sizeof(device));
     link_printf("AD_LINK_PAIR %s\n", result == ESP_OK ? "OK" : result == ESP_ERR_NO_MEM ? "FULL" : "STORAGE");
+    host_link_flush();  /* the answer first: the device may be pairing itself again over its own session */
+    if (result == ESP_OK) link_server_drop(device.id);  /* a new key or role: a session made with the old one ends */
+    noise_wipe(&device, sizeof(device));
 }
 
 static void link_list(void)
@@ -164,12 +154,7 @@ static void link_list(void)
         cJSON_AddBoolToObject(item, "online", link_server_device_online(devices[i].id));
         cJSON_AddItemToArray(list, item);
     }
-    char *text = cJSON_PrintUnformatted(reply);
-    if (text) {
-        link_printf("%s\n", text);
-        cJSON_free(text);
-    }
-    cJSON_Delete(reply);
+    link_print_json(reply);
 }
 
 bool link_command(const char *line)
@@ -183,10 +168,10 @@ bool link_command(const char *line)
     else if (!strncmp(line, "AD_LINK_PAIR ", 13)) link_pair(line + 13);
     else if (!strncmp(line, "AD_LINK_FORGET ", 15)) {
         uint8_t id[LINK_ID_LEN];
-        const bool known = from_hex(line + 15, id, LINK_ID_LEN) && link_store_forget(id) == ESP_OK;
-        link_printf("AD_LINK_FORGET %s\n", known ? "OK" : "UNKNOWN");
+        const esp_err_t result = from_hex(line + 15, id, LINK_ID_LEN) ? link_store_forget(id) : ESP_ERR_NOT_FOUND;
+        link_printf("AD_LINK_FORGET %s\n", result == ESP_OK ? "OK" : result == ESP_ERR_NOT_FOUND ? "UNKNOWN" : "STORAGE");
         host_link_flush();  /* the answer first: a device that forgets itself is dropped right after */
-        if (known) link_server_drop(id);
+        if (result == ESP_OK) link_server_drop(id);
     } else if (!strcmp(line, "AD_LINK_LIST")) link_list();
     else return false;
     return true;

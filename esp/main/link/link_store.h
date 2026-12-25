@@ -33,9 +33,11 @@ typedef struct {
 void link_store_load(void); /* once, after nvs_flash_init */
 /* A copy of a paired device by id (with its key), or false. */
 bool link_store_find(const uint8_t id[LINK_ID_LEN], link_device_t *out);
+/* Whether this copy still says how the device is paired: not forgotten since, nor paired again with another key or role. */
+bool link_store_current(const link_device_t *device);
 /* Adds, or replaces a device with the same id. ESP_ERR_NO_MEM when all four places are taken. */
 esp_err_t link_store_pair(const link_device_t *device);
-esp_err_t link_store_forget(const uint8_t id[LINK_ID_LEN]); /* ESP_ERR_NOT_FOUND when unknown */
+esp_err_t link_store_forget(const uint8_t id[LINK_ID_LEN]); /* ESP_ERR_NOT_FOUND when unknown; still paired after any other error */
 int link_store_devices(link_device_t out[LINK_DEVICES_MAX]); /* the paired ones, keys zeroed */
 bool link_store_has_role(int role);                          /* a paired device of this role (LINK_ROLE_PC...) */
 bool link_store_wifi(link_wifi_t *out);                      /* false when no network is set */
