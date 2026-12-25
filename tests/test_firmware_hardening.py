@@ -23,12 +23,12 @@ class FirmwareHardeningTests(unittest.TestCase):
     def test_brightness_reaches_nvs_only_through_the_rate_limit(self):
         firmware = (ROOT / 'esp/main/main.cpp').read_text(encoding='utf-8')
         self.assertIn('BRIGHTNESS_SAVE_INTERVAL_US = 60LL * 1000000', firmware)
-        calls = re.findall(r'\bsave_brightness\(', firmware)
-        # the definition plus the single call in brightness_flush_if_due
-        self.assertEqual(len(calls), 2)
+        # NVS is written through nvs_keep_* or a handle; the brightness key only once, in brightness_flush_if_due
+        writes = re.findall(r'\bnvs_(?:keep|set)_\w+\([^;]*"brightness"', firmware)
+        self.assertEqual(len(writes), 1)
         flush = firmware[firmware.index('static void brightness_flush_if_due'):]
         flush = flush[:flush.index('\n}\n')]
-        self.assertIn('save_brightness(', flush)
+        self.assertIn('nvs_keep_u8(SETTINGS_NAMESPACE, "brightness"', flush)
         self.assertIn('BRIGHTNESS_SAVE_INTERVAL_US', flush)
 
 

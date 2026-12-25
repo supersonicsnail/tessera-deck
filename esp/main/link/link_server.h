@@ -13,7 +13,7 @@ extern "C" {
 /* Starts listening once (later calls do nothing). The tasks run on core 1. */
 void link_server_start(uint16_t port);
 int link_server_online(void); /* open sessions */
-/* Ends every session of a device (after it was forgotten). */
+/* Ends every session of a device, after the store changed: it was forgotten, or paired again. */
 void link_server_drop(const uint8_t id[8]);
 bool link_server_device_online(const uint8_t id[8]);
 

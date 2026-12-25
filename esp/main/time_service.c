@@ -7,13 +7,14 @@
 
 #include "esp_log.h"
 #include "nvs.h"
+#include "nvs_keep.h"
 
 static const char *TAG = "fq_time";
 #define NAMESPACE "time"
+#define DAY_MINUTES (24 * 60)
+#define OFFSET_MAX (14 * 60)
 static int s_offset = TIME_OFFSET_UNKNOWN;  /* minutes east of UTC */
 static int s_night_from, s_night_to, s_night_level = 30;  /* from == to: no night hours */
-static char s_date_text[24] = "";
-static char s_time_text[12] = "--:--";
 static bool s_12h;
 
 void time_service_set_12h(bool twelve)
@@ -41,32 +42,27 @@ static void use_zone(int offset)
     tzset();
 }
 
-static void keep_i16(const char *key, int value)
+/* A stored setting within [low, high]; anything else leaves *out as it is. */
+static void load_i16(nvs_handle_t handle, const char *key, int low, int high, int *out)
 {
-    nvs_handle_t handle;
-    if (nvs_open(NAMESPACE, NVS_READWRITE, &handle) != ESP_OK) return;
-    int16_t stored = 0;
-    if (nvs_get_i16(handle, key, &stored) != ESP_OK || stored != value) {
-        if (nvs_set_i16(handle, key, (int16_t)value) == ESP_OK) nvs_commit(handle);
-    }
-    nvs_close(handle);
+    int16_t value = 0;
+    if (nvs_get_i16(handle, key, &value) == ESP_OK && value >= low && value <= high) *out = value;
 }
 
 esp_err_t time_service_init(void)
 {
     nvs_handle_t handle;
     if (nvs_open(NAMESPACE, NVS_READONLY, &handle) == ESP_OK) {
-        int16_t value = 0;
-        if (nvs_get_i16(handle, "utc_off", &value) == ESP_OK && value >= -14 * 60 && value <= 14 * 60) s_offset = value;
-        if (nvs_get_i16(handle, "night_from", &value) == ESP_OK && value >= 0 && value < 1440) s_night_from = value;
-        if (nvs_get_i16(handle, "night_to", &value) == ESP_OK && value >= 0 && value < 1440) s_night_to = value;
-        if (nvs_get_i16(handle, "night_lvl", &value) == ESP_OK && value >= 1 && value <= 100) s_night_level = value;
+        load_i16(handle, "utc_off", -OFFSET_MAX, OFFSET_MAX, &s_offset);
+        load_i16(handle, "night_from", 0, DAY_MINUTES - 1, &s_night_from);
+        load_i16(handle, "night_to", 0, DAY_MINUTES - 1, &s_night_to);
+        load_i16(handle, "night_lvl", 1, 100, &s_night_level);
         nvs_close(handle);
     }
     /* Without a known zone the panel keeps the computer's local time as if it were UTC: exactly what the computer
      * showed, in every country. */
     use_zone(s_offset);
-    ESP_LOGI(TAG, "Time service ready; zone %s", s_offset == TIME_OFFSET_UNKNOWN ? "not known yet" : getenv("TZ"));
+    ESP_LOGI(TAG, "Time service ready; zone %s", time_service_zone_known() ? getenv("TZ") : "not known yet");
     return ESP_OK;
 }
 
@@ -90,7 +86,7 @@ static bool local_time(struct tm *out_time)
 
 bool time_service_set_from_host(int year, int month, int day, int hour, int minute, int second, int utc_offset_min)
 {
-    if (utc_offset_min != TIME_OFFSET_UNKNOWN && (utc_offset_min < -14 * 60 || utc_offset_min > 14 * 60)) {
+    if (utc_offset_min != TIME_OFFSET_UNKNOWN && (utc_offset_min < -OFFSET_MAX || utc_offset_min > OFFSET_MAX)) {
         ESP_LOGW(TAG, "Rejected a UTC offset of %d minutes", utc_offset_min);
         return false;
     }
@@ -99,18 +95,12 @@ bool time_service_set_from_host(int year, int month, int day, int hour, int minu
         ESP_LOGW(TAG, "Rejected an invalid time from the PC: %04d-%02d-%02d %02d:%02d", year, month, day, hour, minute);
         return false;
     }
-    struct tm tm_set = {0};
-    tm_set.tm_year = year - 1900;
-    tm_set.tm_mon = month - 1;
-    tm_set.tm_mday = day;
-    tm_set.tm_hour = hour;
-    tm_set.tm_min = minute;
-    tm_set.tm_sec = second;
-    tm_set.tm_isdst = 0;
+    struct tm tm_set = {.tm_year = year - 1900, .tm_mon = month - 1, .tm_mday = day,
+                        .tm_hour = hour, .tm_min = minute, .tm_sec = second};
     /* The local time as if it were UTC, then the offset taken off: real UTC when the offset is known. */
     use_zone(TIME_OFFSET_UNKNOWN);
     const time_t as_utc = mktime(&tm_set);
-    if (utc_offset_min != s_offset && utc_offset_min != TIME_OFFSET_UNKNOWN) keep_i16("utc_off", utc_offset_min);
+    if (utc_offset_min != s_offset && utc_offset_min != TIME_OFFSET_UNKNOWN) nvs_keep_i16(NAMESPACE, "utc_off", (int16_t)utc_offset_min);
     s_offset = utc_offset_min;
     use_zone(s_offset);
     struct timeval tv = { .tv_sec = as_utc - (s_offset == TIME_OFFSET_UNKNOWN ? 0 : s_offset * 60), .tv_usec = 0 };
@@ -128,6 +118,7 @@ int time_service_today(void)
 
 const char *time_service_date_text(void)
 {
+    static char text[24];
     static const char *weekdays[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
     static const char *months[] = {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
@@ -136,23 +127,24 @@ const char *time_service_date_text(void)
     if (!local_time(&tm_now)) {
         return "Clock not set";
     }
-    snprintf(s_date_text, sizeof(s_date_text), "%s %d %s %d", weekdays[tm_now.tm_wday],
+    snprintf(text, sizeof(text), "%s %d %s %d", weekdays[tm_now.tm_wday],
              tm_now.tm_mday, months[tm_now.tm_mon], tm_now.tm_year + 1900);
-    return s_date_text;
+    return text;
 }
 
 const char *time_service_time_text(void)
 {
+    static char text[12];
     struct tm tm_now = {0};
     if (!local_time(&tm_now)) {
         return "--:--";
     }
     if (s_12h) {
-        snprintf(s_time_text, sizeof(s_time_text), "%d:%02d", tm_now.tm_hour % 12 ? tm_now.tm_hour % 12 : 12, tm_now.tm_min);
+        snprintf(text, sizeof(text), "%d:%02d", tm_now.tm_hour % 12 ? tm_now.tm_hour % 12 : 12, tm_now.tm_min);
     } else {
-        snprintf(s_time_text, sizeof(s_time_text), "%02d:%02d", tm_now.tm_hour, tm_now.tm_min);
+        snprintf(text, sizeof(text), "%02d:%02d", tm_now.tm_hour, tm_now.tm_min);
     }
-    return s_time_text;
+    return text;
 }
 
 int time_service_minute_of_day(void)
@@ -163,13 +155,13 @@ int time_service_minute_of_day(void)
 
 void time_service_set_night(int from_min, int to_min, int level)
 {
-    if (from_min < 0 || from_min >= 1440 || to_min < 0 || to_min >= 1440 || level < 1 || level > 100) return;
+    if (from_min < 0 || from_min >= DAY_MINUTES || to_min < 0 || to_min >= DAY_MINUTES || level < 1 || level > 100) return;
     s_night_from = from_min;
     s_night_to = to_min;
     s_night_level = level;
-    keep_i16("night_from", from_min);
-    keep_i16("night_to", to_min);
-    keep_i16("night_lvl", level);
+    nvs_keep_i16(NAMESPACE, "night_from", (int16_t)from_min);
+    nvs_keep_i16(NAMESPACE, "night_to", (int16_t)to_min);
+    nvs_keep_i16(NAMESPACE, "night_lvl", (int16_t)level);
 }
 
 int time_service_night_level(void)

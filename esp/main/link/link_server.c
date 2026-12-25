@@ -29,6 +29,7 @@ static const char PROLOGUE[] = "tessera-link 1";
 typedef struct {
     int fd;                 /* -1 when free */
     uint8_t id[LINK_ID_LEN];
+    uint32_t session;       /* host_link's number once lines may flow, else 0; this and `send` under send_lock */
     noise_cipher_t send;
     SemaphoreHandle_t send_lock;
     uint8_t *frame;         /* 2 + LINK_FRAME_MAX + tag: one encrypted message on its way out */
@@ -81,12 +82,17 @@ static bool send_all(int fd, const uint8_t *data, size_t len)
     return true;
 }
 
-/* host_link calls this from the console task to send its output to a session. */
-static void session_send(int index, const uint8_t *data, size_t len)
+/* host_link calls this from the console task to send its output to a session. The slot may have passed to another
+ * device since host_link chose it: that one must not get the bytes. */
+static void session_send(int index, uint32_t session, const uint8_t *data, size_t len)
 {
     slot_t *slot = &s_slots[index];
     xSemaphoreTake(slot->send_lock, portMAX_DELAY);
-    bool ok = slot->fd >= 0;
+    if (slot->session != session) {
+        xSemaphoreGive(slot->send_lock);
+        return;
+    }
+    bool ok = true;
     while (ok && len) {
         const size_t chunk = len < LINK_FRAME_MAX ? len : LINK_FRAME_MAX;
         const size_t sealed = chunk + NOISE_TAG_LEN;
@@ -97,7 +103,7 @@ static void session_send(int index, const uint8_t *data, size_t len)
         data += chunk;
         len -= chunk;
     }
-    if (!ok && slot->fd >= 0) shutdown(slot->fd, SHUT_RDWR); /* its task sees the error and closes the session */
+    if (!ok) shutdown(slot->fd, SHUT_RDWR); /* its task sees the error and closes the session */
     xSemaphoreGive(slot->send_lock);
 }
 
@@ -122,6 +128,23 @@ static int claim_slot(const uint8_t id[LINK_ID_LEN], int fd)
     return -1;
 }
 
+/* Lets the device's lines through, unless it was forgotten or paired anew during the handshake. link_server_drop takes
+ * s_lock after the store changed, so either this sees the change or the drop sees this session. */
+static bool session_begin(int index, const link_device_t *device, noise_cipher_t *send_cipher)
+{
+    slot_t *slot = &s_slots[index];
+    xSemaphoreTake(slot->send_lock, portMAX_DELAY);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (link_store_current(device)) {
+        slot->send = *send_cipher;
+        slot->session = host_link_session_open(index, (link_role_t)device->role, session_send);
+    }
+    const bool open = slot->session != 0;
+    xSemaphoreGive(s_lock);
+    xSemaphoreGive(slot->send_lock);
+    return open;
+}
+
 static void session_task(void *arg)
 {
     const int fd = (int)(intptr_t)arg;
@@ -132,8 +155,8 @@ static void session_task(void *arg)
 
     uint8_t hello[HELLO_LEN], msg1[NOISE_MSG1_LEN], reply[2 + NOISE_MSG2_LEN], e_secret[32];
     uint8_t prologue[sizeof(PROLOGUE) - 1 + LINK_ID_LEN];
-    link_device_t device;
-    noise_cipher_t recv_cipher = {0};
+    link_device_t device = {0};
+    noise_cipher_t recv_cipher = {0}, send_cipher = {0};
     int index = -1;
     uint8_t *in = NULL;
     const int64_t until = esp_timer_get_time() + HANDSHAKE_US;
@@ -148,11 +171,9 @@ static void session_task(void *arg)
     memcpy(prologue, PROLOGUE, sizeof(PROLOGUE) - 1);
     memcpy(prologue + sizeof(PROLOGUE) - 1, device.id, LINK_ID_LEN);
     random_bytes(e_secret, sizeof(e_secret));
-    noise_cipher_t send_cipher;
     const int verified = noise_respond(device.key, prologue, sizeof(prologue), msg1, e_secret, reply + 2, &send_cipher,
                                       &recv_cipher);
     noise_wipe(e_secret, sizeof(e_secret));
-    noise_wipe(device.key, sizeof(device.key));
     if (verified != 0) {
         ESP_LOGW(TAG, "%s: the key did not match", device.name);
         goto done;
@@ -161,8 +182,6 @@ static void session_task(void *arg)
     reply[1] = NOISE_MSG2_LEN;
     index = claim_slot(device.id, fd);
     if (index < 0) goto done;
-    s_slots[index].send = send_cipher;
-    noise_wipe(&send_cipher, sizeof(send_cipher));
     if (!send_all(fd, reply, sizeof(reply))) goto done;
     in = (uint8_t *)heap_caps_malloc(LINK_FRAME_MAX + NOISE_TAG_LEN, MALLOC_CAP_SPIRAM);
     uint8_t *plain = (uint8_t *)heap_caps_malloc(LINK_FRAME_MAX, MALLOC_CAP_SPIRAM);
@@ -170,7 +189,14 @@ static void session_task(void *arg)
         heap_caps_free(plain);
         goto done;
     }
-    host_link_session_open(index, (link_role_t)device.role, session_send);
+    const bool open = session_begin(index, &device, &send_cipher);
+    noise_wipe(&send_cipher, sizeof(send_cipher));
+    noise_wipe(device.key, sizeof(device.key));
+    if (!open) {
+        ESP_LOGW(TAG, "%s: its pairing changed while it connected", device.name);
+        heap_caps_free(plain);
+        goto done;
+    }
     ESP_LOGI(TAG, "%s connected", device.name);
     for (;;) {
         uint8_t header[2];
@@ -195,11 +221,14 @@ done:
         xSemaphoreTake(s_slots[index].send_lock, portMAX_DELAY);
         xSemaphoreTake(s_lock, portMAX_DELAY);
         s_slots[index].fd = -1;
+        s_slots[index].session = 0;
         noise_wipe(&s_slots[index].send, sizeof(noise_cipher_t));
         xSemaphoreGive(s_lock);
         xSemaphoreGive(s_slots[index].send_lock);
     }
     noise_wipe(&recv_cipher, sizeof(recv_cipher));
+    noise_wipe(&send_cipher, sizeof(send_cipher));
+    noise_wipe(device.key, sizeof(device.key));
     heap_caps_free(in);
     shutdown(fd, SHUT_RDWR);
     close(fd);
@@ -294,6 +323,9 @@ void link_server_drop(const uint8_t id[LINK_ID_LEN])
     if (!s_started) return;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     for (int i = 1; i < HOST_LINK_SOURCES; ++i)
-        if (s_slots[i].fd >= 0 && memcmp(s_slots[i].id, id, LINK_ID_LEN) == 0) shutdown(s_slots[i].fd, SHUT_RDWR);
+        if (s_slots[i].fd >= 0 && memcmp(s_slots[i].id, id, LINK_ID_LEN) == 0) {
+            host_link_session_close(i); /* now: lines it already sent are not handled any more */
+            shutdown(s_slots[i].fd, SHUT_RDWR);
+        }
     xSemaphoreGive(s_lock);
 }

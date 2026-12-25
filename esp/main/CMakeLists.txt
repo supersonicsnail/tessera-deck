@@ -6,6 +6,7 @@ idf_component_register(
         "deck_images.cpp"
         "frame_bench.cpp"
         "link_commands.c"
+        "nvs_keep.c"
         "wifi_service.c"
         "link/host_link.c"
         "link/link_server.c"

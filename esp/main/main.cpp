@@ -1,44 +1,45 @@
-#include "esp_log.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#include "lvgl.h"
-#include "bsp/esp-bsp.h"
-#include "bsp/display.h"
-
-#include <atomic>
-#include <new>
-#include <cstdint>
-#include <cstdlib>
-#include <cstdio>
-#include <cstring>
-#include <climits>
-#include <cerrno>
-#include <fcntl.h>
-#include "cJSON.h"
-#include "esp_heap_caps.h"
-#include "esp_attr.h"
-#include "esp_app_desc.h"
-#include "esp_timer.h"
-#include "deck_images.h"
-#include "frame_bench.h"
-#include "protocol_version.h"
-#include "sdkconfig.h"
-#include "driver/uart.h"
-#include "driver/uart_vfs.h"
-#include "esp_system.h"
-#include "esp_random.h"
-#include "esp_rom_sys.h"
-#include "nvs.h"
-#include "nvs_flash.h"
-#include "esp_ota_ops.h"
-#include "esp_littlefs.h"
-#include "esp_task_wdt.h"
-#include "psa/crypto.h"
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <ctime>
+#include <iterator>
+#include <new>
+#include <string>
+#include <vector>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "bsp/display.h"
+#include "bsp/esp-bsp.h"
+#include "cJSON.h"
+#include "driver/uart.h"
+#include "driver/uart_vfs.h"
+#include "esp_app_desc.h"
+#include "esp_attr.h"
+#include "esp_heap_caps.h"
+#include "esp_littlefs.h"
+#include "esp_log.h"
+#include "esp_ota_ops.h"
+#include "esp_random.h"
+#include "esp_system.h"
+#include "esp_task_wdt.h"
+#include "esp_timer.h"
+#include "lvgl.h"
+#include "nvs.h"
+#include "nvs_flash.h"
+#include "psa/crypto.h"
+#include "sdkconfig.h"
+
+#include "deck_images.h"
+#include "frame_bench.h"
+#include "hex.h"
+#include "nvs_keep.h"
+#include "protocol_version.h"
 
 extern "C" {
 #include "deck_model.h"
@@ -108,7 +109,7 @@ static void flush_place(void)
 
 static int s_rotation = CONFIG_TESSERA_DISPLAY_ROTATION == 270 ? 270 : 90;
 
-static void load_brightness(void)
+static void load_settings(void)
 {
     nvs_handle_t handle;
     uint8_t value = 0;
@@ -124,39 +125,11 @@ static void load_brightness(void)
     nvs_close(handle);
 }
 
-static void save_rotation(int degrees)
-{
-    nvs_handle_t handle;
-    int16_t stored = 0;
-    if (nvs_open(SETTINGS_NAMESPACE, NVS_READWRITE, &handle) != ESP_OK) return;
-    if (nvs_get_i16(handle, "rotation", &stored) != ESP_OK || stored != degrees) {
-        if (nvs_set_i16(handle, "rotation", static_cast<int16_t>(degrees)) == ESP_OK) nvs_commit(handle);
-    }
-    nvs_close(handle);
-}
-
-static void save_brightness(int level)
-{
-    nvs_handle_t handle;
-    uint8_t stored = 0;
-    if (nvs_open(SETTINGS_NAMESPACE, NVS_READWRITE, &handle) != ESP_OK) return;
-    /* The host repeats the level on every connect; only write real changes. */
-    if (nvs_get_u8(handle, "brightness", &stored) != ESP_OK || stored != level) {
-        if (nvs_set_u8(handle, "brightness", static_cast<uint8_t>(level)) == ESP_OK) nvs_commit(handle);
-    }
-    nvs_close(handle);
-}
-
 /* The level is applied at once but written to NVS at most once per BRIGHTNESS_SAVE_INTERVAL_US: a port writer
  * looping AD_BRIGHTNESS 10/11 would otherwise commit on every line and wear out the small NVS partition. */
 static constexpr int64_t BRIGHTNESS_SAVE_INTERVAL_US = 60LL * 1000000;
 static int s_brightness_pending = 0;  /* 0 while nothing waits to be saved */
 static int64_t s_brightness_saved_at = -BRIGHTNESS_SAVE_INTERVAL_US;
-
-static void brightness_save_soon(int level)
-{
-    s_brightness_pending = level;
-}
 
 static void brightness_flush_if_due(void)
 {
@@ -164,7 +137,7 @@ static void brightness_flush_if_due(void)
     const int64_t now = esp_timer_get_time();
     if (now - s_brightness_saved_at < BRIGHTNESS_SAVE_INTERVAL_US) return;
     s_brightness_saved_at = now;
-    save_brightness(s_brightness_pending);
+    nvs_keep_u8(SETTINGS_NAMESPACE, "brightness", static_cast<uint8_t>(s_brightness_pending));
     s_brightness_pending = 0;
 }
 
@@ -192,14 +165,19 @@ static int away_level(void)
     return level < s_brightness ? level : s_brightness;
 }
 
+static void light_panel(void)
+{
+    deck_model_set_dimmed(false);
+    (void)bsp_display_set_panel_on(true);
+    bsp_display_brightness_fade(s_brightness, BSP_BRIGHTNESS_FADE_MS);
+}
+
 static void presence_return(void)
 {
     s_presence = PRESENCE_HERE;
     deck_model_set_ambient("");
     deck_model_request_screen(DECK_SCREEN_DECK);
-    deck_model_set_dimmed(false);
-    (void)bsp_display_set_panel_on(true);
-    bsp_display_brightness_fade(s_brightness, BSP_BRIGHTNESS_FADE_MS);
+    light_panel();
 }
 
 /* Called once per loop; `woke` when a touch just woke a dimmed panel. */
@@ -296,19 +274,35 @@ static void store_mount(void)
         ESP_LOGW(TAG, "storage partition not mounted");
 }
 
-static int64_t unix_now(void)
+/* Before the host set the clock it is 1970. */
+static bool clock_was_set(time_t when) { return when > 1600000000; }
+
+/* Writes a whole file under a temporary name; the caller renames it into place, so a power cut leaves the old one. */
+static bool write_temp(const char *path, const char *data, size_t size)
 {
-    const time_t now = time(nullptr);
-    return now > 1600000000 ? static_cast<int64_t>(now) : 0;  /* before the host set the clock it is 1970 */
+    FILE *file = fopen(path, "wb");
+    if (!file) return false;
+    bool ok = fwrite(data, 1, size, file) == size;
+    ok = fclose(file) == 0 && ok;
+    if (!ok) unlink(path);
+    return ok;
+}
+
+/* The file's text, or "" when it is missing, empty or over `max` bytes. */
+static std::string read_text(const char *path, size_t max)
+{
+    FILE *file = fopen(path, "rb");
+    if (!file) return {};
+    std::string text(max + 1, '\0');
+    const size_t size = fread(text.data(), 1, max + 1, file);
+    fclose(file);
+    text.resize(size > max ? 0 : size);
+    return text;
 }
 
 static bool layout_write(const std::string &json)
 {
-    FILE *file = fopen(LAYOUT_TEMP, "wb");
-    if (!file) return false;
-    bool ok = fwrite(json.data(), 1, json.size(), file) == json.size();
-    ok = fclose(file) == 0 && ok;
-    if (!ok) { unlink(LAYOUT_TEMP); return false; }
+    if (!write_temp(LAYOUT_TEMP, json.data(), json.size())) return false;
     /* The current file was a layout the panel accepted: it becomes the previous good copy. */
     unlink(LAYOUT_BACKUP);
     rename(LAYOUT_FILE, LAYOUT_BACKUP);  /* fails harmlessly when nothing was saved yet */
@@ -335,7 +329,8 @@ static void layout_save_task(void *arg)
     LayoutSave *job = static_cast<LayoutSave *>(arg);
     if (layout_write(job->json)) {
         s_layout_version_saved = job->version;
-        s_layout_saved_unix = unix_now();
+        const time_t now = time(nullptr);
+        s_layout_saved_unix = clock_was_set(now) ? now : 0;
     } else {
         ESP_LOGW(TAG, "could not save the layout for offline use");
     }
@@ -364,13 +359,8 @@ static void layout_flush_if_due(void)
 
 static bool layout_load(const char *path)
 {
-    FILE *file = fopen(path, "rb");
-    if (!file) return false;
-    std::string json(LAYOUT_MAX + 1, '\0');
-    const size_t size = fread(json.data(), 1, LAYOUT_MAX + 1, file);
-    fclose(file);
-    if (size == 0 || size > LAYOUT_MAX) return false;
-    json.resize(size);
+    const std::string json = read_text(path, LAYOUT_MAX);
+    if (json.empty()) return false;
     EXT_RAM_BSS_ATTR static deck_button_t buttons[DECK_MAX_BUTTONS];  /* static: up to 5 KB, and this runs once, at boot */
     int count = 0;
     deck_grid_t saved{};
@@ -381,9 +371,9 @@ static bool layout_load(const char *path)
     const deck_grid_t grid = deck_model_grid();
     if (!deck_grid_equal(saved, grid)) count = deck_grid_convert(buttons, count, saved, grid);
     if (!deck_model_replace_buttons(buttons, count)) return false;
-    for(int i=0;i<count;++i)deck_image_restore(buttons[i].icon);
+    for (int i = 0; i < count; ++i) deck_image_restore(buttons[i].icon);
     struct stat info = {};
-    if (stat(path, &info) == 0 && info.st_mtime > 1600000000) s_layout_saved_unix = info.st_mtime;
+    if (stat(path, &info) == 0 && clock_was_set(info.st_mtime)) s_layout_saved_unix = info.st_mtime;
     ESP_LOGI(TAG, "restored the last layout from %s: %d buttons", path, count);
     s_layout_version_saved = deck_model_buttons_version();
     return true;
@@ -396,7 +386,7 @@ static const char *GRID_KEY = "grid";
 static void grid_setup(void)
 {
     static const deck_grid_t offered[] = {{6, 3}, {7, 4}, {8, 4}};
-    deck_model_offer_grids(offered, sizeof(offered) / sizeof(offered[0]));
+    deck_model_offer_grids(offered, std::size(offered));
     deck_grid_t grid = {7, 4};
     nvs_handle_t handle;
     uint8_t value = 0;
@@ -408,18 +398,6 @@ static void grid_setup(void)
         nvs_close(handle);
     }
     deck_model_set_grid(grid);
-}
-
-static void grid_save(deck_grid_t grid)
-{
-    nvs_handle_t handle;
-    uint8_t stored = 0;
-    const uint8_t value = static_cast<uint8_t>(grid.cols << 4 | grid.rows);
-    if (nvs_open(SETTINGS_NAMESPACE, NVS_READWRITE, &handle) != ESP_OK) return;
-    if (nvs_get_u8(handle, GRID_KEY, &stored) != ESP_OK || stored != value) {
-        if (nvs_set_u8(handle, GRID_KEY, value) == ESP_OK) nvs_commit(handle);
-    }
-    nvs_close(handle);
 }
 
 static void layout_restore(void)
@@ -442,15 +420,10 @@ static void todo_save_task(void *)
     uint32_t version = 0;
     char *json = deck_model_todo_save_json(&version);
     bool ok = false;
-    if (json && strlen(json) <= TODO_FILE_MAX) {
-        FILE *file = fopen(TODO_TEMP, "wb");
-        if (file) {
-            const size_t size = strlen(json);
-            ok = fwrite(json, 1, size, file) == size;
-            ok = fclose(file) == 0 && ok;
-            ok = ok && (unlink(TODO_FILE), rename(TODO_TEMP, TODO_FILE) == 0);
-            if (!ok) unlink(TODO_TEMP);
-        }
+    if (json && strlen(json) <= TODO_FILE_MAX && write_temp(TODO_TEMP, json, strlen(json))) {
+        unlink(TODO_FILE);
+        ok = rename(TODO_TEMP, TODO_FILE) == 0;
+        if (!ok) unlink(TODO_TEMP);
     }
     free(json);
     if (ok) s_todo_version_saved = version;
@@ -476,13 +449,8 @@ static void todo_flush_if_due(void)
 static void todo_restore(void)
 {
     if (!s_store_ready) return;
-    FILE *file = fopen(TODO_FILE, "rb");
-    if (!file) return;
-    std::string json(TODO_FILE_MAX + 1, '\0');
-    const size_t size = fread(json.data(), 1, TODO_FILE_MAX + 1, file);
-    fclose(file);
-    if (size == 0 || size > TODO_FILE_MAX) return;
-    json.resize(size);
+    const std::string json = read_text(TODO_FILE, TODO_FILE_MAX);
+    if (json.empty()) return;
     if (deck_model_todo_restore(json.c_str())) s_todo_version_saved = s_todo_version_seen = deck_model_todo_version();
     else ESP_LOGW(TAG, "the saved to-do list was not readable");
 }
@@ -529,6 +497,7 @@ struct OtaJob {
     uint8_t sha[32] = {};
     psa_hash_operation_t hash = PSA_HASH_OPERATION_INIT;
     bool active = false;
+    uint32_t session = 0;  /* who sends it (host_link_source_session) */
 };
 static OtaJob s_ota;
 
@@ -541,27 +510,8 @@ static void ota_abort(void)
     s_ota.active = false;
 }
 
-static int hex_value(char c)
-{
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
-
-/* Decodes exactly strlen(hex)/2 bytes into out; false for odd length, too much data or a non-hex digit. */
-static bool hex_decode(const char *hex, uint8_t *out, size_t capacity, size_t *length)
-{
-    const size_t digits = strlen(hex);
-    if (digits % 2 || digits / 2 > capacity) return false;
-    for (size_t i = 0; i < digits / 2; ++i) {
-        const int high = hex_value(hex[2 * i]), low = hex_value(hex[2 * i + 1]);
-        if (high < 0 || low < 0) return false;
-        out[i] = static_cast<uint8_t>(high << 4 | low);
-    }
-    *length = digits / 2;
-    return true;
-}
+/* Another link must not continue, or by a wrong piece end, the update this one is sending. */
+static bool ota_ours(void) { return s_ota.active && s_ota.session == host_link_source_session(); }
 
 static void ota_reply(const char *command, const char *result)
 {
@@ -576,9 +526,8 @@ static void ota_begin(const char *args)
     char extra = 0;
     ota_abort();
     s_ota.slot = esp_ota_get_next_update_partition(nullptr);
-    size_t sha_length = 0;
     if (sscanf(args, "%u %64s %c", &size, digest, &extra) != 2 || strlen(digest) != 64 ||
-        !hex_decode(digest, s_ota.sha, sizeof(s_ota.sha), &sha_length)) return ota_reply("AD_OTA_BEGIN", "FAIL usage");
+        !hex_decode(digest, s_ota.sha, sizeof(s_ota.sha))) return ota_reply("AD_OTA_BEGIN", "FAIL usage");
     if (!s_ota.slot) return ota_reply("AD_OTA_BEGIN", "FAIL no_slot");
     if (size == 0 || size > s_ota.slot->size) return ota_reply("AD_OTA_BEGIN", "FAIL too_big");
     /* Sequential writes erase one sector at a time, so no single call blocks the task for seconds. */
@@ -591,56 +540,57 @@ static void ota_begin(const char *args)
     }
     s_ota.size = size;
     s_ota.received = 0;
+    s_ota.session = host_link_source_session();
     s_ota.active = true;
     ESP_LOGI(TAG, "receiving %u bytes of firmware into %s", size, s_ota.slot->label);
     ota_reply("AD_OTA_BEGIN", "OK");
 }
 
-/* The bytes of one AD_OTA_BIN piece (Wi-Fi binary transfer); answered after every piece. */
-static void ota_bytes(unsigned long offset, const uint8_t *data, size_t length)
+static void ota_data_failed(const char *result)
 {
-    if (!s_ota.active) return ota_reply("AD_OTA_DATA", "FAIL not_started");
-    if (offset != s_ota.received) { ota_abort(); return ota_reply("AD_OTA_DATA", "FAIL offset"); }
-    if (!length || s_ota.received + length > s_ota.size) { ota_abort(); return ota_reply("AD_OTA_DATA", "FAIL too_long"); }
+    ota_abort();
+    ota_reply("AD_OTA_DATA", result);
+}
+
+/* Writes the next bytes of the image; acknowledged after each piece (`ack_all`) or every OTA_ACK_BYTES. */
+static void ota_write(const uint8_t *data, size_t length, bool ack_all)
+{
+    if (!length || s_ota.received + length > s_ota.size) return ota_data_failed("FAIL too_long");
     if (esp_ota_write(s_ota.handle, data, length) != ESP_OK ||
-        psa_hash_update(&s_ota.hash, data, length) != PSA_SUCCESS) {
-        ota_abort();
-        return ota_reply("AD_OTA_DATA", "FAIL write");
-    }
+        psa_hash_update(&s_ota.hash, data, length) != PSA_SUCCESS) return ota_data_failed("FAIL write");
     s_ota.received += length;
+    if (!ack_all && s_ota.received % OTA_ACK_BYTES && s_ota.received != s_ota.size) return;
     link_printf("AD_OTA_DATA OK %u\n", static_cast<unsigned>(s_ota.received));
     host_link_flush();
 }
 
-static void ota_data(char *args)
+/* The bytes of one AD_OTA_BIN piece (Wi-Fi binary transfer); answered after every piece. */
+static void ota_bytes(unsigned long offset, const uint8_t *data, size_t length)
 {
-    if (!s_ota.active) return ota_reply("AD_OTA_DATA", "FAIL not_started");
+    if (!ota_ours()) return ota_reply("AD_OTA_DATA", "FAIL not_started");
+    if (offset != s_ota.received) return ota_data_failed("FAIL offset");
+    ota_write(data, length, true);
+}
+
+static void ota_data(const char *args)
+{
+    if (!ota_ours()) return ota_reply("AD_OTA_DATA", "FAIL not_started");
     char *end = nullptr;
     const unsigned long offset = strtoul(args, &end, 10);
-    if (end == args || *end != ' ') { ota_abort(); return ota_reply("AD_OTA_DATA", "FAIL usage"); }
-    if (offset != s_ota.received) { ota_abort(); return ota_reply("AD_OTA_DATA", "FAIL offset"); }
+    if (end == args || *end != ' ') return ota_data_failed("FAIL usage");
+    if (offset != s_ota.received) return ota_data_failed("FAIL offset");
+    const char *hex = end + 1;
+    const size_t digits = strlen(hex);
     uint8_t chunk[OTA_CHUNK];
-    size_t length = 0;
-    if (!hex_decode(end + 1, chunk, sizeof(chunk), &length) || length == 0) {
-        ota_abort();
-        return ota_reply("AD_OTA_DATA", "FAIL data");
-    }
-    if (s_ota.received + length > s_ota.size) { ota_abort(); return ota_reply("AD_OTA_DATA", "FAIL too_long"); }
-    if (esp_ota_write(s_ota.handle, chunk, length) != ESP_OK ||
-        psa_hash_update(&s_ota.hash, chunk, length) != PSA_SUCCESS) {
-        ota_abort();
-        return ota_reply("AD_OTA_DATA", "FAIL write");
-    }
-    s_ota.received += length;
-    if (s_ota.received % OTA_ACK_BYTES == 0 || s_ota.received == s_ota.size) {
-        link_printf("AD_OTA_DATA OK %u\n", static_cast<unsigned>(s_ota.received));
-        host_link_flush();
-    }
+    if (!digits || digits % 2 || digits / 2 > sizeof(chunk) || !hex_decode(hex, chunk, digits / 2))
+        return ota_data_failed("FAIL data");
+    ota_write(chunk, digits / 2, false);
 }
 
 static void ota_end(void)
 {
-    if (!s_ota.active || s_ota.received != s_ota.size) { ota_abort(); return ota_reply("AD_OTA_END", "FAIL incomplete"); }
+    if (!ota_ours()) return ota_reply("AD_OTA_END", "FAIL incomplete");
+    if (s_ota.received != s_ota.size) { ota_abort(); return ota_reply("AD_OTA_END", "FAIL incomplete"); }
     uint8_t digest[32];
     size_t digest_length = 0;
     const bool hashed = psa_hash_finish(&s_ota.hash, digest, sizeof(digest), &digest_length) == PSA_SUCCESS;
@@ -657,7 +607,7 @@ static void ota_end(void)
     esp_restart();
 }
 
-static void ota_command(char *line)
+static void ota_command(const char *line)
 {
     if (!strncmp(line, "AD_OTA_BEGIN ", 13)) ota_begin(line + 13);
     else if (!strncmp(line, "AD_OTA_DATA ", 12)) ota_data(line + 12);
@@ -687,6 +637,36 @@ static void draw_timing(lv_event_t *event)
     if (took > s_draw_max_us) s_draw_max_us = took;
 }
 
+/* ---- the console: the line protocol with the host (docs/PROTOCOL.md), over USB and Wi-Fi (link/host_link.h) ---- */
+
+/* The most bytes one binary piece (AD_IMG_BIN, AD_OTA_BIN) may carry, and how long the rest of one may take. */
+#define BIN_PIECE_MAX 16384
+#define BIN_STALL_US (2LL * 1000000)
+/* How long half a line may keep the other links waiting. Pulling the USB cable or a restarting PC leaves a stray byte. */
+#define LINE_STALL_US (1LL * 1000000)
+
+/* The chunked layout push: AD_CFG_BEGIN, AD_CFG_DATA..., AD_CFG_END. */
+static struct {
+    char *text;  /* LAYOUT_MAX + 1 bytes of PSRAM */
+    size_t length;
+    bool active, too_big;
+    int step;    /* -1 or +1: the push is a page kept ahead, not the one to show */
+    uint32_t session;  /* who sends it (host_link_source_session) */
+} s_push;
+
+static uint32_t s_image_session;  /* who began the image upload in progress */
+
+/* A binary piece (docs/WIFI.md, binary transfer): "AD_IMG_BIN <offset> <length>" or "AD_OTA_BIN …", then exactly
+ * <length> raw bytes from the same source. They are collected here between reads, so the loop never blocks. */
+enum BinKind { BIN_IMAGE, BIN_FIRMWARE, BIN_REFUSED /* the bytes are read and dropped */ };
+static struct {
+    uint8_t *data;  /* BIN_PIECE_MAX bytes of PSRAM */
+    size_t left, got;
+    unsigned long offset;
+    BinKind kind;
+    int64_t heard;
+} s_bin;
+
 /* Parse "<digits>" within [low, high]; returns false for anything else. */
 static bool parse_percent(const char *text, long low, long high, int *out)
 {
@@ -696,14 +676,634 @@ static bool parse_percent(const char *text, long low, long high, int *out)
     *out = static_cast<int>(value);
     return true;
 }
-/* Binary pieces (AD_IMG_BIN, AD_OTA_BIN): the most bytes one may carry, and how long the rest of one may take. */
-#define BIN_PIECE_MAX 16384
-#define BIN_STALL_US (2LL * 1000000)
-/* How long half a line may keep the other links waiting. Pulling the USB cable or a restarting PC leaves a stray byte. */
-#define LINE_STALL_US (1LL * 1000000)
 
-/* USB console: line protocol with the Windows host. The panel has no network
- * stack; the host link (UART0 through the board's CH343 bridge) is the only transport. */
+static void send_info(void)
+{
+    cJSON *reply = cJSON_CreateObject();
+    const auto text = [reply](const char *name, const char *value) { cJSON_AddStringToObject(reply, name, value); };
+    const auto number = [reply](const char *name, double value) { cJSON_AddNumberToObject(reply, name, value); };
+    static const uint32_t boot_id = esp_random();
+    const deck_grid_t grid = deck_model_grid();
+    text("type", "info");
+    text("boardId", BOARD_ID);
+    text("firmwareVersion", esp_app_get_description()->version);
+    number("bootId", boot_id);
+    number("protocol", TESSERA_PROTOCOL);
+    number("cols", grid.cols);
+    number("rows", grid.rows);
+    deck_grid_t offered[DECK_GRIDS_MAX];
+    const int offered_count = deck_model_grids(offered, DECK_GRIDS_MAX);
+    cJSON *grids = cJSON_AddArrayToObject(reply, "grids");
+    for (int i = 0; i < offered_count; ++i) {
+        const int pair[] = {offered[i].cols, offered[i].rows};
+        cJSON_AddItemToArray(grids, cJSON_CreateIntArray(pair, 2));
+    }
+    number("uptime", esp_timer_get_time() / 1000000);
+    number("heap", heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    number("psramFree", heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    number("w", BSP_SCREEN_W);  /* the screen as the UI sees it (landscape) */
+    number("h", BSP_SCREEN_H);
+    number("rotation", s_rotation);
+    number("imgCache", deck_image_cache_limit());
+    text("reset", reset_reason_name());
+    number("ota", 1);
+    number("imgAck", 1);  /* "AD_IMG_BEGIN <id> <bytes> <crc> ack", see deck_images.cpp */
+    number("bin", BIN_PIECE_MAX);  /* AD_IMG_BIN / AD_OTA_BIN pieces up to this size */
+    number("quick", 1);
+    number("notify", 1);  /* shows AD_NOTIFY as a banner; older firmware gets a Windows notification */
+    number("statsMax", DECK_STATS_MAX);  /* readings on the status screen; a host that finds none sends 8 */
+    /* Sizes the host would otherwise assume (docs/GRID.md). */
+    number("layoutMax", LAYOUT_MAX);
+    number("imgSize", deck_image_size(grid.cols));
+    number("imgHas", 1);
+    number("imgBpp", 3);
+    number("railMax", DECK_RAIL_MAX);
+    number("fadersMax", DECK_FADERS_MAX);
+    number("t3Max", DECK_T3_MAX);  /* the T3 screen; the host sends AD_T3 only to a panel that has it */
+    number("discordMax", DECK_DISCORD_MAX);
+    number("spotifyRows", DECK_SPOTIFY_ROWS);
+    number("todoMax", DECK_TODO_MAX);  /* the to-do screen: AD_TODO, and "todo" on the rail */
+    number("ahead", 1);  /* takes the pages either side ahead (AD_CFG_BEGIN -1/+1): swipes follow the finger */
+    link_add_info(reply);  /* protocol 6: wifi, link, devices, linkPort (docs/WIFI.md) */
+    number("layoutSaved", static_cast<double>(s_layout_saved_unix.load()));
+    number("draws", s_draws.exchange(0));
+    number("drawMaxMs", s_draw_max_us.exchange(0) / 1000.0);
+    if (bsp_display_headless()) number("screen", 0);  /* no screen answered at start */
+    app_confirm();  /* the host can talk to this firmware: keep it */
+    link_print_json(reply);
+}
+
+static void json_request(const char *line)
+{
+    cJSON *request = cJSON_Parse(line);
+    const cJSON *cmd = cJSON_GetObjectItemCaseSensitive(request, "cmd");
+    if (cJSON_IsString(cmd) && !strcmp(cmd->valuestring, "get_info")) send_info();
+    cJSON_Delete(request);
+}
+
+static bool show_view(const char *wanted)
+{
+    static const char *const names[] = {"keys", "t3", "mixer", "status", "todo", "discord", "spotify"};
+    if (!strcmp(wanted, "agents")) wanted = "t3";  /* an older host's name for the T3 screen */
+    for (int view = 0; view < static_cast<int>(std::size(names)); ++view) {
+        if (strcmp(wanted, names[view])) continue;
+        deck_model_request_view(view);
+        return true;
+    }
+    return false;
+}
+
+static bool set_context(const char *json)
+{
+    cJSON *context = cJSON_Parse(json);
+    const cJSON *profile = cJSON_GetObjectItemCaseSensitive(context, "profile");
+    const cJSON *page = cJSON_GetObjectItemCaseSensitive(context, "page");
+    const bool valid = cJSON_IsString(profile) && cJSON_IsString(page);
+    /* The page a swipe has just left was sent before the host heard of the swipe: accepted, not shown. */
+    if (valid && !deck_model_page_left(page->valuestring)) {
+        deck_model_page_acknowledged(page->valuestring);
+        if (strcmp(profile->valuestring, deck_model_context().profile) != 0) deck_model_clear_neighbours();
+        const auto whole = [context](const char *name) {  /* the swipe positions; absent or odd means 0 */
+            const cJSON *item = cJSON_GetObjectItemCaseSensitive(context, name);
+            return cJSON_IsNumber(item) && item->valuedouble >= 0 && item->valuedouble <= 255 ? item->valueint : 0;
+        };
+        deck_model_set_context_at(profile->valuestring, page->valuestring,
+                                  cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(context, "canBack")), whole("pageNo"),
+                                  whole("pages"), whole("profileNo"), whole("profiles"));
+    }
+    cJSON_Delete(context);
+    return valid;
+}
+
+/* The host confirms a key action: "ok|alert <id>". */
+static bool key_feedback(const char *args)
+{
+    char kind[8] = {};
+    int id = 0;
+    if (sscanf(args, "%7s %d", kind, &id) != 2 || id <= 0) return false;
+    deck_model_request_feedback(id, strcmp(kind, "alert") == 0 ? DECK_FEEDBACK_ALERT : DECK_FEEDBACK_OK);
+    return true;
+}
+
+/* "22:00 07:00 30": night hours the panel applies by itself while no computer is there; or "off". */
+static bool set_night(const char *args)
+{
+    if (!strcmp(args, "off")) {
+        time_service_set_night(0, 0, 30);
+        return true;
+    }
+    int from_h = 0, from_m = 0, to_h = 0, to_m = 0, level = 0;
+    if (sscanf(args, "%2d:%2d %2d:%2d %3d", &from_h, &from_m, &to_h, &to_m, &level) != 5 ||
+        from_h < 0 || from_h >= 24 || to_h < 0 || to_h >= 24 || from_m < 0 || from_m >= 60 ||
+        to_m < 0 || to_m >= 60 || level < 1 || level > 100) return false;
+    time_service_set_night(from_h * 60 + from_m, to_h * 60 + to_m, level);
+    return true;
+}
+
+/* Local PC time "YYYY-MM-DDTHH:MM:SS": the clock works without Wi-Fi. Then optionally " 12h" or " 24h", and the
+ * computer's offset from UTC in minutes (" +330"). */
+static bool set_time(const char *args)
+{
+    int year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
+    if (sscanf(args, "%4d-%2d-%2dT%2d:%2d:%2d", &year, &month, &day, &hour, &minute, &second) != 6) return false;
+    char hours[4] = "";
+    int offset = TIME_OFFSET_UNKNOWN;
+    if (const char *rest = strchr(args, ' ')) {
+        char sign = 0;
+        int minutes = 0;
+        const int got = sscanf(rest, " %3s %c%d", hours, &sign, &minutes);
+        if (got == 3 && (sign == '+' || sign == '-')) offset = sign == '-' ? -minutes : minutes;
+    }
+    if (!time_service_set_from_host(year, month, day, hour, minute, second, offset)) return false;
+    if (!strcmp(hours, "12h") || !strcmp(hours, "24h")) time_service_set_12h(hours[0] == '1');
+    return true;
+}
+
+/* With -1 or +1: the page before or after the one shown, kept for a swipe (deck_model_set_neighbour). */
+static void layout_begin(const char *step)
+{
+    if (step && strcmp(step, "-1") && strcmp(step, "+1")) return;
+    s_push.step = !step ? 0 : *step == '-' ? -1 : 1;
+    s_push.session = host_link_source_session();
+    s_push.active = true;
+    s_push.too_big = false;
+    s_push.length = 0;
+    if (s_push.text) s_push.text[0] = '\0';
+    link_printf("AD_CFG_BEGIN OK\n");
+}
+
+static void layout_data(const char *chunk)
+{
+    if (!s_push.active || s_push.session != host_link_source_session()) return;
+    const size_t size = strlen(chunk);
+    if (!s_push.text || s_push.length + size > LAYOUT_MAX) {
+        s_push.active = false;
+        s_push.too_big = true;  /* answered once, at AD_CFG_END, so the host gets exactly one reply */
+        return;
+    }
+    memcpy(s_push.text + s_push.length, chunk, size + 1);
+    s_push.length += size;
+}
+
+/* The page's name (the host adds it from protocol "ahead" on): for a page kept ahead, and to drop a push of the page a
+ * swipe just left, which can cross the swipe on the link. */
+struct PushedPage {
+    char name[DECK_CONTEXT_TEXT_MAX + 1] = "";
+    char of[DECK_CONTEXT_TEXT_MAX + 1] = "";  /* the page it is beside */
+    bool none = false;                        /* no page that way */
+};
+
+static PushedPage pushed_page(const char *json)
+{
+    PushedPage page;
+    cJSON *root = cJSON_Parse(json);
+    const cJSON *name = cJSON_GetObjectItemCaseSensitive(root, "page");
+    const cJSON *of = cJSON_GetObjectItemCaseSensitive(root, "of");
+    if (cJSON_IsString(name)) snprintf(page.name, sizeof(page.name), "%s", name->valuestring);
+    if (cJSON_IsString(of)) snprintf(page.of, sizeof(page.of), "%s", of->valuestring);
+    page.none = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "none"));
+    cJSON_Delete(root);
+    return page;
+}
+
+/* Shows the pushed keys; false when the model refuses them. */
+static bool layout_show(const PushedPage &page, const deck_button_t *buttons, int count)
+{
+    if (page.name[0]) {
+        /* Another page than the one shown, not by a swipe: the pages kept either side were the old page's. */
+        if (!deck_model_page_left(page.name) && strcmp(page.name, deck_model_context().page) != 0)
+            deck_model_clear_neighbours();
+        deck_model_page_acknowledged(page.name);
+        if (deck_model_page_left(page.name)) return true;  /* a swipe has just left it: the host is moving on */
+    }
+    if (!deck_model_replace_buttons(buttons, count)) return false;
+    ESP_LOGI(TAG, "deck reprogrammed over USB: %d buttons", count);
+    layout_remember(s_push.text);
+    std::vector<std::string> icons;
+    for (int n = 0; n < count; ++n) icons.emplace_back(buttons[n].icon);
+    deck_image_keep(icons);  /* trims the image cache as the host trims its record of it */
+    return true;
+}
+
+static void layout_end(const char *)
+{
+    if (s_push.session != host_link_source_session()) {  /* another link's push goes on */
+        link_printf("AD_CFG_END INVALID\n");
+        return;
+    }
+    const bool complete = s_push.active && s_push.text, too_big = s_push.too_big;
+    s_push.active = s_push.too_big = false;
+    s_push.length = 0;
+    if (!complete) {
+        if (too_big) link_printf("AD_CFG_END TOO_BIG %u\n", static_cast<unsigned>(LAYOUT_MAX));
+        else link_printf("AD_CFG_END INVALID\n");
+        return;
+    }
+    const deck_grid_t grid = deck_model_grid();
+    deck_button_t buttons[DECK_MAX_BUTTONS];
+    int count = 0;
+    const deck_layout_result_t parsed =
+        deck_model_layout_from_json(s_push.text, &grid, buttons, DECK_MAX_BUTTONS, &count, nullptr);
+    const PushedPage page = pushed_page(s_push.text);
+    if (s_push.step && page.of[0] && strcmp(page.of, deck_model_context().page) != 0) {
+        link_printf("AD_CFG_END OK 0\n");  /* beside a page no longer shown (a swipe crossed it): dropped */
+    } else if (s_push.step && page.none) {
+        deck_model_set_neighbour(s_push.step, nullptr, -1, "");
+        link_printf("AD_CFG_END OK 0\n");
+    } else if (parsed == DECK_LAYOUT_OTHER_GRID) {
+        link_printf("AD_CFG_END GRID %dx%d\n", grid.cols, grid.rows);  /* the host reads get_info again */
+    } else if (parsed == DECK_LAYOUT_OK && s_push.step) {
+        deck_model_set_neighbour(s_push.step, buttons, count, page.name);
+        link_printf("AD_CFG_END OK %d\n", count);
+    } else if (parsed == DECK_LAYOUT_OK && layout_show(page, buttons, count)) {
+        link_printf("AD_CFG_END OK %d\n", count);
+    } else {
+        link_printf("AD_CFG_END INVALID\n");
+    }
+}
+
+static void t3_tile(const char *args)
+{
+    if (!deck_model_t3_tile_from_json(args)) link_printf("AD_T3_TILE INVALID\n");
+}
+
+/* Switches to one of the board's grids and keeps it; the keys on show are rearranged and redrawn. */
+static void set_grid(const char *args)
+{
+    deck_grid_t grid{};
+    if (deck_grid_parse(args, &grid) && deck_model_set_grid(grid)) {
+        nvs_keep_u8(SETTINGS_NAMESPACE, GRID_KEY, static_cast<uint8_t>(grid.cols << 4 | grid.rows));
+        link_printf("AD_GRID OK %dx%d\n", grid.cols, grid.rows);
+    } else {
+        link_printf("AD_GRID INVALID\n");
+    }
+}
+
+/* Simulate a key press from the host (deck testing over USB). */
+static void press_key(const char *id)
+{
+    link_printf("AD_PRESS %s\n", deck_model_record_press(atoi(id)) ? "OK" : "UNKNOWN");
+}
+
+static void show_screen(const char *name)
+{
+    const bool deck = !strcmp(name, "deck");
+    if (!deck && strcmp(name, "ambient")) return;
+    deck_model_request_screen(deck ? DECK_SCREEN_DECK : DECK_SCREEN_AMBIENT);
+    link_printf("{\"type\":\"screen\",\"queued\":true}\n");
+}
+
+static void set_output(const char *name) { deck_model_set_endpoint(false, name); }
+static void set_input(const char *name) { deck_model_set_endpoint(true, name); }
+
+static void set_ambient(const char *text)
+{
+    deck_model_set_ambient(text ? text : "");
+    link_printf("AD_AMBIENT OK\n");
+}
+
+static void set_brightness(const char *args)
+{
+    int level = 0;
+    if (!parse_percent(args, 1, 100, &level)) {
+        link_printf("AD_BRIGHTNESS INVALID\n");
+        return;
+    }
+    s_brightness = s_brightness_pending = level;
+    deck_model_set_brightness(level);
+    deck_model_set_dimmed(false);
+    const esp_err_t result = bsp_display_brightness_fade(level, BSP_BRIGHTNESS_FADE_MS);
+    link_printf("AD_BRIGHTNESS %s %d\n", result == ESP_OK ? "OK" : "FAILED", level);
+}
+
+static esp_err_t rotate(int degrees)
+{
+    if (degrees == s_rotation) return ESP_OK;
+    if (!bsp_display_lock(500)) return ESP_ERR_TIMEOUT;
+    ui_rotation_changed();
+    const esp_err_t result = bsp_display_set_rotation(degrees);
+    bsp_display_unlock();
+    if (result == ESP_OK) {
+        s_rotation = degrees;
+        nvs_keep_i16(SETTINGS_NAMESPACE, "rotation", static_cast<int16_t>(degrees));
+    }
+    return result;
+}
+
+static void set_rotation(const char *args)
+{
+    const int degrees = !strcmp(args, "90") ? 90 : !strcmp(args, "270") ? 270 : 0;
+    if (!degrees) {
+        link_printf("AD_ROTATION INVALID\n");
+        return;
+    }
+    const esp_err_t result = rotate(degrees);
+    link_printf("AD_ROTATION %s %d\n", result == ESP_OK ? "OK" : "FAILED", s_rotation);
+}
+
+static void lock_panel(const char *args)
+{
+    if (strcmp(args, "1") && strcmp(args, "0")) return;
+    deck_model_set_locked(*args == '1');
+    link_printf("AD_PANEL_LOCK OK %s\n", args);
+}
+
+static void dim_display(const char *args)
+{
+    int level = 0;
+    if (!parse_percent(args, 0, 100, &level)) {
+        link_printf("AD_DISPLAY_DIM INVALID\n");
+        return;
+    }
+    const esp_err_t result = bsp_display_brightness_set(level);
+    if (result == ESP_OK) deck_model_set_dimmed(true);
+    link_printf("AD_DISPLAY_DIM %s %d\n", result == ESP_OK ? "OK" : "FAILED", level);
+}
+
+/* The host sends this with every page and every key's feedback. Only a dimmed panel needs the full redraw: on an awake
+ * one it drew the whole screen twice more on each page change. */
+static void wake_display(const char *)
+{
+    const bool was_dimmed = deck_model_dimmed();
+    (void)bsp_display_set_panel_on(true);
+    const esp_err_t result = bsp_display_brightness_fade(s_brightness, BSP_BRIGHTNESS_FADE_MS);
+    deck_model_set_dimmed(false);
+    bool queued = false;
+    if (result == ESP_OK && was_dimmed && bsp_display_lock(200)) {
+        queued = lv_async_call([](void *) {
+            if (lv_screen_active()) lv_obj_invalidate(lv_screen_active());
+        }, nullptr) == LV_RESULT_OK;
+        bsp_display_unlock();
+    }
+    link_printf("AD_DISPLAY_WAKE %s %s\n", esp_err_to_name(result), queued ? "QUEUED" : "NO_REDRAW");
+}
+
+/* "<NAME> <arguments>", answered "<NAME> OK" or "<NAME> INVALID". */
+static const struct {
+    const char *name;
+    bool (*apply)(const char *args);
+} CHECKED_COMMANDS[] = {
+    {"AD_T3", deck_model_t3_from_json},
+    {"AD_T3_DETAIL", deck_model_t3_detail_from_json},
+    {"AD_T3_TEXT", deck_model_t3_text_from_json},
+    {"AD_TODO", deck_model_todo_from_json},
+    {"AD_RAIL", deck_model_rail_from_json},
+    {"AD_VIEW", show_view},
+    {"AD_SPOTIFY_NOW", deck_model_spotify_now_from_json},
+    {"AD_SPOTIFY_LIST", deck_model_spotify_list_from_json},
+    {"AD_DISCORD", deck_model_discord_from_json},
+    {"AD_MIXER", deck_model_faders_from_json},
+    {"AD_STATS", deck_model_stats_from_json},
+    {"AD_CONTEXT", set_context},
+    {"AD_FEEDBACK", key_feedback},
+    {"AD_NOTIFY", deck_model_notice_from_line},
+    {"AD_NIGHT", set_night},
+    {"AD_TIME", set_time},
+};
+
+/* Commands that write their own answer, if any. */
+enum CommandArgs { ARGS_NONE, ARGS_NEEDED, ARGS_OPTIONAL /* nullptr without them */ };
+static const struct {
+    const char *name;
+    CommandArgs args;
+    void (*run)(const char *args);
+} COMMANDS[] = {
+    {"AD_T3_TILE", ARGS_NEEDED, t3_tile},
+    {"AD_CFG_BEGIN", ARGS_OPTIONAL, layout_begin},
+    {"AD_CFG_DATA", ARGS_NEEDED, layout_data},
+    {"AD_CFG_END", ARGS_NONE, layout_end},
+    {"AD_GRID", ARGS_NEEDED, set_grid},
+    {"AD_PRESS", ARGS_NEEDED, press_key},
+    {"AD_SCREEN", ARGS_NEEDED, show_screen},
+    {"AD_OUTPUT", ARGS_NEEDED, set_output},
+    {"AD_INPUT", ARGS_NEEDED, set_input},
+    {"AD_AMBIENT", ARGS_OPTIONAL, set_ambient},
+    {"AD_BRIGHTNESS", ARGS_NEEDED, set_brightness},
+    {"AD_ROTATION", ARGS_NEEDED, set_rotation},
+    {"AD_PANEL_LOCK", ARGS_NEEDED, lock_panel},
+    {"AD_DISPLAY_DIM", ARGS_NEEDED, dim_display},
+    {"AD_DISPLAY_WAKE", ARGS_NONE, wake_display},
+};
+
+/* An unknown command, or a known one without the arguments it needs, gets no answer. */
+static void deck_command(const char *line)
+{
+    const size_t length = strcspn(line, " ");
+    const char *const args = line[length] ? line + length + 1 : nullptr;
+    const auto named = [line, length](const char *name) { return strlen(name) == length && !memcmp(line, name, length); };
+    for (const auto &command : CHECKED_COMMANDS) {
+        if (!args || !named(command.name)) continue;
+        link_printf("%s %s\n", command.name, command.apply(args) ? "OK" : "INVALID");
+        return;
+    }
+    for (const auto &command : COMMANDS) {
+        if (!named(command.name)) continue;
+        if (command.args == ARGS_OPTIONAL || (command.args == ARGS_NEEDED) == (args != nullptr)) command.run(args);
+        return;
+    }
+}
+
+/* A device that may not send this line; a server device may only drive the T3 screen (docs/WIFI.md, roles). */
+static void deny(const char *line)
+{
+    link_printf("%.*s DENIED\n", static_cast<int>(strcspn(line, " ")), line);
+    host_link_flush();
+}
+
+static void bin_failed(bool firmware, const char *reason)
+{
+    if (firmware) {
+        ota_abort();
+        link_printf("AD_OTA_DATA FAIL %s\n", reason);
+    } else {
+        link_printf("AD_IMG_DATA INVALID\n");
+    }
+    host_link_flush();
+}
+
+/* A binary piece follows this line: its bytes are taken before anything else can read them as lines. */
+static bool bin_begin(const char *line, bool allowed)
+{
+    const bool firmware = !strncmp(line, "AD_OTA_BIN ", 11);
+    if (!firmware && strncmp(line, "AD_IMG_BIN ", 11)) return false;
+    unsigned long offset = 0, length = 0;
+    char extra = 0;
+    if (sscanf(line + 11, "%lu %lu %c", &offset, &length, &extra) != 2 || length < 1 || length > BIN_PIECE_MAX || !s_bin.data) {
+        if (!allowed) deny(line);
+        else if (firmware && !ota_ours()) ota_reply("AD_OTA_DATA", "FAIL not_started");
+        else bin_failed(firmware, "usage");  /* the length is unknown, so nothing can be skipped: refuse the upload */
+        return true;
+    }
+    s_bin.kind = !allowed ? BIN_REFUSED : firmware ? BIN_FIRMWARE : BIN_IMAGE;
+    s_bin.offset = offset;
+    s_bin.left = length;
+    s_bin.got = 0;
+    s_bin.heard = esp_timer_get_time();
+    if (!allowed) deny(line);
+    return true;
+}
+
+/* Takes the piece's bytes out of what was read, and handles the piece when it is whole. Returns how many it took. */
+static int bin_take(const uint8_t *data, size_t size)
+{
+    const size_t take = std::min(s_bin.left, size);
+    if (s_bin.kind != BIN_REFUSED) memcpy(s_bin.data + s_bin.got, data, take);
+    s_bin.got += take;
+    s_bin.left -= take;
+    if (s_bin.left) return static_cast<int>(take);
+    if (s_bin.kind == BIN_FIRMWARE) {
+        ota_bytes(s_bin.offset, s_bin.data, s_bin.got);
+    } else if (s_bin.kind == BIN_IMAGE) {
+        std::string reply = "AD_IMG_DATA INVALID";
+        if (s_image_session == host_link_source_session())
+            deck_image_bytes(static_cast<unsigned>(s_bin.offset), s_bin.data, s_bin.got, reply);
+        link_printf("%s\n", reply.c_str());
+        host_link_flush();
+    }
+    return static_cast<int>(take);
+}
+
+/* The rest of a piece never came: lines are read again, and the upload is refused. */
+static void bin_stalled(void)
+{
+    s_bin.left = 0;
+    if (s_bin.kind == BIN_REFUSED) return;  /* answered when it began */
+    if (s_bin.kind == BIN_FIRMWARE && !ota_ours()) return ota_reply("AD_OTA_DATA", "FAIL not_started");
+    if (s_bin.kind == BIN_IMAGE && s_image_session == host_link_source_session()) deck_image_cancel();
+    bin_failed(s_bin.kind == BIN_FIRMWARE, "stalled");
+}
+
+/* AD_IMG_*; false when the line is something else. */
+static bool image_line(const char *line)
+{
+    std::string reply;
+    const bool data = !strncmp(line, "AD_IMG_DATA ", 12);
+    if ((data || !strcmp(line, "AD_IMG_END")) && s_image_session != host_link_source_session())
+        reply = data ? "AD_IMG_DATA INVALID" : "AD_IMG_END INVALID";  /* another link's upload goes on */
+    else if (!deck_image_command(line, reply)) return false;
+    if (!strncmp(line, "AD_IMG_BEGIN ", 13)) s_image_session = host_link_source_session();
+    if (!reply.empty()) link_printf("%s\n", reply.c_str());
+    return true;
+}
+
+/* An upload whose sender's connection ended: nobody else can finish it, and it holds flash or PSRAM. */
+static void drop_orphaned_uploads(void)
+{
+    if (s_push.active && !host_link_session_live(s_push.session)) s_push.active = false;
+    if (s_ota.active && !host_link_session_live(s_ota.session)) {
+        ESP_LOGW(TAG, "the firmware update stopped: its sender disconnected");
+        ota_abort();
+    }
+    if (!host_link_session_live(s_image_session)) {
+        deck_image_cancel();
+        s_image_session = 0;
+    }
+}
+
+static void console_line(const char *line)
+{
+    if (!host_link_session_live(host_link_source_session())) return;  /* forgotten or disconnected since it sent this */
+    const bool allowed = host_link_allowed(line);
+    if (allowed) host_link_note_line(line);  /* a refused line changes nothing, not even who gets the touches */
+    if (host_link_source_is_pc()) deck_model_note_host();  /* the Zima server is not the PC */
+    if (bin_begin(line, allowed)) return;
+    if (!allowed) return deny(line);
+    if (link_command(line) || frame_bench_command(line)) {
+        /* answered there */
+    } else if (!strncmp(line, "AD_OTA_", 7)) {
+        ota_command(line);
+    } else if (image_line(line)) {
+        /* answered there */
+    } else if (line[0] == '{') {
+        json_request(line);
+    } else {
+        deck_command(line);
+    }
+    host_link_flush();
+}
+
+/* Stream Deck behaviour: every physical key press is pushed to the connected host immediately as a JSON line. */
+static void send_key_events(void)
+{
+    static int sent = 0;
+    if (deck_model_last_event_id() <= sent) return;
+    deck_event_t events[8];
+    const int count = deck_model_events_since(sent, events, 8);
+    for (int i = 0; i < count; ++i) {
+        cJSON *event = cJSON_CreateObject();
+        cJSON_AddStringToObject(event, "type", "deck_event");
+        cJSON_AddNumberToObject(event, "id", events[i].id);
+        cJSON_AddNumberToObject(event, "button", events[i].button_id);
+        cJSON_AddStringToObject(event, "label", events[i].label);
+        if (events[i].hold) cJSON_AddTrueToObject(event, "hold");
+        link_print_json(event);
+        sent = events[i].id;
+    }
+    host_link_flush_to(HOST_LINK_CONTROL);
+}
+
+/* What the panel tells the host by itself: the slider, the touch that left the clock, taps and key presses. */
+static void send_touches(void)
+{
+    /* The about sheet's slider: apply at once, save and tell the host when the finger lifts. */
+    int level = 0;
+    bool save = false;
+    if (deck_model_take_brightness_request(&level, &save)) {
+        s_brightness = level;
+        if (!deck_model_dimmed()) bsp_display_brightness_set(level);
+        if (save) {
+            s_brightness_pending = level;
+            link_printf("{\"type\":\"brightness\",\"level\":%d}\n", level);
+            host_link_flush_to(HOST_LINK_CONTROL);
+        }
+    }
+    if (deck_model_take_touch_return()) {
+        link_printf("{\"type\":\"screen\",\"name\":\"deck\",\"by\":\"touch\"}\n");
+        host_link_flush_to(HOST_LINK_CONTROL);
+    }
+    /* Touches on the T3 and mixer screens: the UI wrote each one as a finished JSON line. */
+    char touched[128];
+    while (deck_model_take_line(touched, sizeof(touched))) {
+        link_printf("%s\n", touched);
+        /* T3 taps go to whoever runs the T3 screen (the laptop or the Zima server); mixer taps to the PC */
+        host_link_flush_to(strstr(touched, "\"type\":\"t3\"") ? HOST_LINK_T3 : HOST_LINK_CONTROL);
+    }
+    send_key_events();
+}
+
+/* Once per read, not once per byte: an image upload is hundreds of KB. */
+static void console_housekeeping(void)
+{
+    static uint32_t wake_seen = deck_model_wake_sequence();
+    static bool wifi_busy = false;
+    if (!s_app_confirmed && esp_timer_get_time() > 60LL * 1000000) app_confirm();
+    /* A touch on the dimmed panel: restore the backlight here and tell the host, which resets its idle timer instead
+     * of seeing a key press. An AD_DISPLAY_DIM that was already in the buffer may have dimmed again after the touch:
+     * the panel is lit now, so it is not dimmed, or the next tap would only "wake" it. */
+    const uint32_t wake = deck_model_wake_sequence();
+    const bool woke = wake != wake_seen;
+    if (woke) {
+        wake_seen = wake;
+        light_panel();
+        link_printf("{\"type\":\"wake\"}\n");
+        host_link_flush_to(HOST_LINK_CONTROL);
+    }
+    drop_orphaned_uploads();
+    presence_tick(woke);
+    bsp_display_brightness_tick(esp_timer_get_time());
+    layout_flush_if_due();
+    todo_flush_if_due();
+    brightness_flush_if_due();
+    flush_place();
+    send_touches();
+    /* Power save off while a device is connected over Wi-Fi: modem sleep delays key presses. */
+    const bool linked = link_server_online() > 0;
+    if (linked != wifi_busy) {
+        wifi_busy = linked;
+        wifi_service_set_busy(linked);
+    }
+}
+
 static void usb_console_task(void *)
 {
     static uint8_t received[2048];
@@ -711,720 +1311,51 @@ static void usb_console_task(void *)
     char line[1100];
     size_t used = 0;
     bool overflow = false;
-    int deck_events_emitted = 0;
-    /* Accumulator for the chunked AD_CFG_BEGIN/DATA/END config push. */
-    static char *cfg_buf = static_cast<char *>(heap_caps_calloc(1, LAYOUT_MAX + 1, MALLOC_CAP_SPIRAM));
-    size_t cfg_len = 0;
-    bool cfg_active = false;
-    bool cfg_too_big = false;
-    int cfg_step = 0;  /* -1 or +1: the push is a page kept ahead, not the one to show */
-    /* A binary piece (docs/WIFI.md, binary transfer): "AD_IMG_BIN <offset> <length>" or "AD_OTA_BIN …", then exactly
-     * <length> raw bytes from the same source. They are collected here between reads, so the loop never blocks. */
-    static uint8_t *bin_buf = static_cast<uint8_t *>(heap_caps_malloc(BIN_PIECE_MAX, MALLOC_CAP_SPIRAM));
-    size_t bin_left = 0, bin_got = 0;
-    unsigned long bin_offset = 0;
-    char bin_kind = 0;        /* 'I' image, 'O' firmware, 'D' refused (the bytes are read and dropped) */
-    int64_t bin_heard = 0;
-    int64_t line_heard = 0;   /* the last bytes from the source of the line being read */
-    const uint32_t boot_id = esp_random();
-    const char *const reset_reason = reset_reason_name();
-    uint32_t wake_seen = deck_model_wake_sequence();
-    bool wifi_busy = false;
+    int64_t line_heard = 0;  /* the last bytes from the source of the line being read */
+    s_push.text = static_cast<char *>(heap_caps_calloc(1, LAYOUT_MAX + 1, MALLOC_CAP_SPIRAM));
+    s_bin.data = static_cast<uint8_t *>(heap_caps_malloc(BIN_PIECE_MAX, MALLOC_CAP_SPIRAM));
     /* A hung loop restarts the panel (CONFIG_ESP_TASK_WDT_TIMEOUT_S); every read below returns within 5 ms. */
     const bool watched = esp_task_wdt_add(nullptr) == ESP_OK;
     for (;;) {
-        /* Housekeeping once per read, not once per byte: an image upload is hundreds of KB. */
         if (rx_at >= rx_size) {
-        if (watched) esp_task_wdt_reset();
-        if (!s_app_confirmed && esp_timer_get_time() > 60LL * 1000000) app_confirm();
-        /* A touch on the dimmed panel: restore the backlight here and tell the
-         * host, which resets its idle timer instead of seeing a key press. */
-        const uint32_t wake = deck_model_wake_sequence();
-        if (wake != wake_seen) {
-            wake_seen = wake;
-            /* An AD_DISPLAY_DIM that was already in the buffer may have dimmed again after the touch: the panel is lit
-             * now, so it is not dimmed, or the next tap would only "wake" it. */
-            deck_model_set_dimmed(false);
-            (void)bsp_display_set_panel_on(true);
-            bsp_display_brightness_fade(s_brightness, BSP_BRIGHTNESS_FADE_MS);
-            link_printf("{\"type\":\"wake\"}\n");
-            host_link_flush_to(HOST_LINK_CONTROL);
-            presence_tick(true);
-        } else {
-            presence_tick(false);
-        }
-        bsp_display_brightness_tick(esp_timer_get_time());
-        layout_flush_if_due();
-        todo_flush_if_due();
-        brightness_flush_if_due();
-        flush_place();
-        /* The about sheet's slider: apply at once, save and tell the host when the finger lifts. */
-        int wanted_level = 0;
-        bool save_level = false;
-        if (deck_model_take_brightness_request(&wanted_level, &save_level)) {
-            s_brightness = wanted_level;
-            if (!deck_model_dimmed()) bsp_display_brightness_set(s_brightness);
-            if (save_level) {
-                brightness_save_soon(s_brightness);
-                link_printf("{\"type\":\"brightness\",\"level\":%d}\n", s_brightness);
-                host_link_flush_to(HOST_LINK_CONTROL);
-            }
-        }
-        if (deck_model_take_touch_return()) {
-            link_printf("{\"type\":\"screen\",\"name\":\"deck\",\"by\":\"touch\"}\n");
-            host_link_flush_to(HOST_LINK_CONTROL);
-        }
-        /* Touches on the T3 and mixer screens: the UI wrote each one as a finished JSON line. */
-        char touched[128];
-        while (deck_model_take_line(touched, sizeof(touched))) {
-            link_printf("%s\n", touched);
-            /* T3 taps go to whoever runs the T3 screen (the laptop or the Zima server); mixer taps to the PC */
-            host_link_flush_to(strstr(touched, "\"type\":\"t3\"") ? HOST_LINK_T3 : HOST_LINK_CONTROL);
-        }
-        /* Stream Deck behaviour: every physical key press is pushed to the
-         * connected host immediately as a JSON line on this console, so no
-         * network path is needed for the deck to act. */
-        int last_event = deck_model_last_event_id();
-        if (last_event > deck_events_emitted) {
-            deck_event_t events[8];
-            int count = deck_model_events_since(deck_events_emitted, events, 8);
-            for (int i = 0; i < count; ++i) {
-                cJSON *event = cJSON_CreateObject();
-                cJSON_AddStringToObject(event, "type", "deck_event");
-                cJSON_AddNumberToObject(event, "id", events[i].id);
-                cJSON_AddNumberToObject(event, "button", events[i].button_id);
-                cJSON_AddStringToObject(event, "label", events[i].label);
-                if (events[i].hold) cJSON_AddTrueToObject(event, "hold");
-                char *text = cJSON_PrintUnformatted(event);
-                if (text) { link_printf("%s\n", text); cJSON_free(text); }
-                cJSON_Delete(event);
-                deck_events_emitted = events[i].id;
-            }
-            host_link_flush_to(HOST_LINK_CONTROL);
-        }
-            /* Power save off while a device is connected over Wi-Fi: modem sleep delays key presses. */
-            const bool linked = link_server_online() > 0;
-            if (linked != wifi_busy) {
-                wifi_busy = linked;
-                wifi_service_set_busy(linked);
-            }
-            rx_size = host_link_read(received, sizeof(received), used == 0 && !overflow && !bin_left);
+            if (watched) esp_task_wdt_reset();
+            console_housekeeping();
+            rx_size = host_link_read(received, sizeof(received), used == 0 && !overflow && !s_bin.left);
             rx_at = 0;
             if (rx_size == HOST_LINK_GONE) {  /* the session of a half-read line ended: drop that half */
+                memset(line, 0, sizeof(line));  /* it may have held a password or a key */
                 used = 0;
                 overflow = false;
-                rx_size = 0;
-                bin_left = 0;
+                s_bin.left = 0;
             }
-            if (bin_left && rx_size <= 0 && esp_timer_get_time() - bin_heard > BIN_STALL_US) {
-                bin_left = 0;  /* the rest never came: lines are read again, and the upload is refused */
-                if (bin_kind == 'I') { std::string none; deck_image_bytes(UINT_MAX, nullptr, 0, none); }
-                if (bin_kind == 'O') ota_abort();
-                link_printf("%s\n", bin_kind == 'O' ? "AD_OTA_DATA FAIL stalled" : "AD_IMG_DATA INVALID");
-                host_link_flush();
+            const int64_t now = esp_timer_get_time();
+            if (rx_size <= 0) {
+                if (s_bin.left) {
+                    if (now - s_bin.heard > BIN_STALL_US) bin_stalled();
+                } else if ((used || overflow) && now - line_heard > LINE_STALL_US && host_link_others_waiting()) {
+                    memset(line, 0, sizeof(line));
+                    used = 0;  /* the rest never came: drop that half, so the next read takes the others */
+                    overflow = false;
+                }
+                continue;
             }
-            if ((used || overflow) && !bin_left && rx_size <= 0 && esp_timer_get_time() - line_heard > LINE_STALL_US &&
-                host_link_others_waiting()) {
-                used = 0;  /* the rest never came: drop that half, so the next read takes the others */
-                overflow = false;
-            }
-            if (rx_size <= 0) continue;
-            line_heard = esp_timer_get_time();
-            if (bin_left) bin_heard = line_heard;
+            line_heard = now;
+            if (s_bin.left) s_bin.heard = now;
         }
-        if (bin_left) {
-            const size_t take = std::min(bin_left, static_cast<size_t>(rx_size - rx_at));
-            if (bin_kind != 'D') memcpy(bin_buf + bin_got, received + rx_at, take);
-            rx_at += static_cast<int>(take);
-            bin_got += take;
-            bin_left -= take;
-            if (bin_left) continue;
-            if (bin_kind == 'O') {
-                ota_bytes(bin_offset, bin_buf, bin_got);
-            } else if (bin_kind == 'I') {
-                std::string reply;
-                deck_image_bytes(static_cast<unsigned>(bin_offset), bin_buf, bin_got, reply);
-                link_printf("%s\n", reply.c_str());
-                host_link_flush();
-            }
+        if (s_bin.left) {
+            rx_at += bin_take(received + rx_at, static_cast<size_t>(rx_size - rx_at));
             continue;
         }
-        int ch = received[rx_at++];
+        const char ch = static_cast<char>(received[rx_at++]);
         if (ch == '\r') continue;
         if (ch != '\n') {
-            if (used + 1 < sizeof(line)) line[used++] = (char)ch;
+            if (used + 1 < sizeof(line)) line[used++] = ch;
             else overflow = true;
             continue;
         }
         line[used] = '\0';
-        if (!overflow && used) {
-            host_link_note_line(line);
-            if (host_link_source_is_pc()) deck_model_note_host();  /* the Zima server is not the PC */
-        }
-        /* A binary piece follows this line: its bytes are taken before anything else can read them as lines. */
-        if (!overflow && (!strncmp(line, "AD_IMG_BIN ", 11) || !strncmp(line, "AD_OTA_BIN ", 11))) {
-            unsigned long offset = 0, length = 0;
-            char extra = 0;
-            const bool ok = sscanf(line + 11, "%lu %lu %c", &offset, &length, &extra) == 2 && length >= 1 &&
-                            length <= BIN_PIECE_MAX && bin_buf;
-            used = 0;
-            if (!ok) {  /* the length is unknown, so nothing can be skipped: refuse the upload */
-                if (line[3] == 'O') ota_abort();
-                link_printf("%s\n", line[3] == 'O' ? "AD_OTA_DATA FAIL usage" : "AD_IMG_DATA INVALID");
-                host_link_flush();
-                continue;
-            }
-            const bool allowed = host_link_allowed(line);
-            bin_kind = !allowed ? 'D' : line[3] == 'O' ? 'O' : 'I';
-            bin_offset = offset;
-            bin_left = length;
-            bin_got = 0;
-            bin_heard = esp_timer_get_time();
-            if (!allowed) {
-                link_printf("%.10s DENIED\n", line);
-                host_link_flush();
-            }
-            continue;
-        }
-        /* A server device may only drive the T3 screen (docs/WIFI.md, roles). */
-        if (!overflow && used && !host_link_allowed(line)) {
-            link_printf("%.*s DENIED\n", static_cast<int>(strcspn(line, " ")), line);
-            host_link_flush();
-            used = 0;
-            continue;
-        }
-        if (!overflow && link_command(line)) {
-            host_link_flush();
-            memset(line, 0, sizeof(line));
-            used = 0;
-            continue;
-        }
-        std::string image_reply;
-        if (!overflow && strncmp(line, "AD_OTA_", 7) == 0) {
-            ota_command(line);
-            used = 0;
-            continue;
-        }
-        if (!overflow && deck_image_command(line, image_reply)) {
-            if (!image_reply.empty()) {link_printf("%s\n", image_reply.c_str());host_link_flush();}
-            used=0;overflow=false;
-            continue;
-        }
-        if (!overflow && line[0] == '{') {
-            cJSON *request=cJSON_Parse(line);
-            const cJSON *cmd=cJSON_GetObjectItemCaseSensitive(request,"cmd");
-            if(cJSON_IsString(cmd)&&!strcmp(cmd->valuestring,"get_info")) {
-                cJSON *reply=cJSON_CreateObject();const esp_app_desc_t *app=esp_app_get_description();
-                cJSON_AddStringToObject(reply,"type","info");cJSON_AddStringToObject(reply,"boardId",BOARD_ID);
-                cJSON_AddStringToObject(reply,"firmwareVersion",app->version);cJSON_AddNumberToObject(reply,"bootId",boot_id);
-                cJSON_AddNumberToObject(reply,"protocol",TESSERA_PROTOCOL);
-                {const deck_grid_t grid=deck_model_grid();cJSON_AddNumberToObject(reply,"cols",grid.cols);cJSON_AddNumberToObject(reply,"rows",grid.rows);
-                 deck_grid_t offered[DECK_GRIDS_MAX];const int offered_count=deck_model_grids(offered,DECK_GRIDS_MAX);
-                 cJSON *grids=cJSON_AddArrayToObject(reply,"grids");
-                 for(int i=0;i<offered_count;++i){cJSON *pair=cJSON_CreateArray();cJSON_AddItemToArray(pair,cJSON_CreateNumber(offered[i].cols));
-                     cJSON_AddItemToArray(pair,cJSON_CreateNumber(offered[i].rows));cJSON_AddItemToArray(grids,pair);}}
-                cJSON_AddNumberToObject(reply,"uptime",esp_timer_get_time()/1000000);cJSON_AddNumberToObject(reply,"heap",heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
-                cJSON_AddNumberToObject(reply,"psramFree",heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
-                /* The screen as the UI sees it (landscape) and the image cache size. */
-                cJSON_AddNumberToObject(reply,"w",BSP_SCREEN_W);cJSON_AddNumberToObject(reply,"h",BSP_SCREEN_H);
-                cJSON_AddNumberToObject(reply,"rotation",s_rotation);
-                cJSON_AddNumberToObject(reply,"imgCache",static_cast<double>(deck_image_cache_limit()));
-                cJSON_AddStringToObject(reply,"reset",reset_reason);cJSON_AddNumberToObject(reply,"ota",1);
-                cJSON_AddNumberToObject(reply,"imgAck",1);  /* "AD_IMG_BEGIN <id> <bytes> <crc> ack", see deck_images.cpp */
-                cJSON_AddNumberToObject(reply,"bin",BIN_PIECE_MAX);  /* AD_IMG_BIN / AD_OTA_BIN pieces up to this size */
-                cJSON_AddNumberToObject(reply,"quick",1);
-                cJSON_AddNumberToObject(reply,"notify",1);  /* shows AD_NOTIFY as a banner; older firmware gets a Windows notification */
-                cJSON_AddNumberToObject(reply,"statsMax",DECK_STATS_MAX);  /* readings on the status screen; a host that finds none sends 8 */
-                /* Sizes the host would otherwise assume (docs/GRID.md); the 1280 x 800 layout raises some of them. */
-                cJSON_AddNumberToObject(reply,"layoutMax",LAYOUT_MAX);cJSON_AddNumberToObject(reply,"imgSize",deck_image_size(deck_model_grid().cols));
-                cJSON_AddNumberToObject(reply,"imgHas",1);
-                cJSON_AddNumberToObject(reply,"imgBpp",3);
-                cJSON_AddNumberToObject(reply,"railMax",DECK_RAIL_MAX);cJSON_AddNumberToObject(reply,"fadersMax",DECK_FADERS_MAX);
-                cJSON_AddNumberToObject(reply,"t3Max",DECK_T3_MAX);
-                cJSON_AddNumberToObject(reply,"discordMax",DECK_DISCORD_MAX);
-                cJSON_AddNumberToObject(reply,"spotifyRows",DECK_SPOTIFY_ROWS);
-                cJSON_AddNumberToObject(reply,"todoMax",DECK_TODO_MAX);  /* the to-do screen: AD_TODO, and "todo" on the rail */
-                cJSON_AddNumberToObject(reply,"ahead",1);  /* takes the pages either side ahead (AD_CFG_BEGIN -1/+1): swipes follow the finger */
-                link_add_info(reply);  /* protocol 6: wifi, link, devices, linkPort (docs/WIFI.md) */  /* the T3 screen; the host sends AD_T3 only to a panel that has it */
-                cJSON_AddNumberToObject(reply,"layoutSaved",static_cast<double>(s_layout_saved_unix.load()));
-                cJSON_AddNumberToObject(reply,"draws",s_draws.exchange(0));
-                cJSON_AddNumberToObject(reply,"drawMaxMs",s_draw_max_us.exchange(0)/1000.0);
-                if(bsp_display_headless())cJSON_AddNumberToObject(reply,"screen",0);  /* no screen answered at start */
-                app_confirm();  /* the host can talk to this firmware: keep it */
-                char *text=cJSON_PrintUnformatted(reply);
-                if(text){link_printf("%s\n",text);cJSON_free(text);}cJSON_Delete(reply);host_link_flush();
-            }
-            cJSON_Delete(request);
-            memset(line, 0, sizeof(line));
-            used = 0;
-            overflow = false;
-            continue;
-        }
-        /* Cockpit screens (protocol 4): one JSON line each for the mixer and the PC's readings. The T3 screen has
-         * three: its lanes, the opened thread, and that thread's message in pieces (host/t3_link.py). */
-        if (!overflow && strncmp(line, "AD_T3 ", 6) == 0) {
-            link_printf("AD_T3 %s\n", deck_model_t3_from_json(line + 6) ? "OK" : "INVALID");
-            host_link_flush();
-        }
-        if (!overflow && strncmp(line, "AD_T3_DETAIL ", 13) == 0) {
-            link_printf("AD_T3_DETAIL %s\n", deck_model_t3_detail_from_json(line + 13) ? "OK" : "INVALID");
-            host_link_flush();
-        }
-        if (!overflow && strncmp(line, "AD_T3_TILE ", 11) == 0) {
-            if (!deck_model_t3_tile_from_json(line + 11)) link_printf("AD_T3_TILE INVALID\n");
-            host_link_flush();
-        }
-        if (!overflow && strncmp(line, "AD_T3_TEXT ", 11) == 0) {
-            link_printf("AD_T3_TEXT %s\n", deck_model_t3_text_from_json(line + 11) ? "OK" : "INVALID");
-            host_link_flush();
-        }
-        if (!overflow && strncmp(line, "AD_TODO ", 8) == 0) {
-            link_printf("AD_TODO %s\n", deck_model_todo_from_json(line + 8) ? "OK" : "INVALID");
-            host_link_flush();
-        }
-        if (!overflow && strncmp(line, "AD_RAIL ", 8) == 0) {
-            link_printf("AD_RAIL %s\n", deck_model_rail_from_json(line + 8) ? "OK" : "INVALID");
-            host_link_flush();
-        }
-        if (!overflow && strncmp(line, "AD_VIEW ", 8) == 0) {
-            static const char *const names[] = {"keys", "t3", "mixer", "status", "todo", "discord", "spotify"};
-            int view = -1;
-            for (int i = 0; i < 7; ++i) if (!strcmp(line + 8, names[i])) view = i;
-            if (!strcmp(line + 8, "agents")) view = 1;  /* an older host's name for the T3 screen */
-            if (view >= 0) deck_model_request_view(view);
-            link_printf("AD_VIEW %s\n", view >= 0 ? "OK" : "INVALID");
-            host_link_flush();
-        }
-        if (!overflow && strncmp(line, "AD_SPOTIFY_NOW ", 15) == 0) {
-            link_printf("AD_SPOTIFY_NOW %s\n", deck_model_spotify_now_from_json(line + 15) ? "OK" : "INVALID");
-            host_link_flush();
-        }
-        if (!overflow && strncmp(line, "AD_SPOTIFY_LIST ", 16) == 0) {
-            link_printf("AD_SPOTIFY_LIST %s\n", deck_model_spotify_list_from_json(line + 16) ? "OK" : "INVALID");
-            host_link_flush();
-        }
-        if (!overflow && strncmp(line, "AD_DISCORD ", 11) == 0) {
-            link_printf("AD_DISCORD %s\n", deck_model_discord_from_json(line + 11) ? "OK" : "INVALID");
-            host_link_flush();
-        }
-        if (!overflow && strncmp(line, "AD_MIXER ", 9) == 0) {
-            link_printf("AD_MIXER %s\n", deck_model_faders_from_json(line + 9) ? "OK" : "INVALID");
-            host_link_flush();
-        }
-        if (!overflow && strncmp(line, "AD_STATS ", 9) == 0) {
-            link_printf("AD_STATS %s\n", deck_model_stats_from_json(line + 9) ? "OK" : "INVALID");
-            host_link_flush();
-        }
-        if (!overflow && strcmp(line, "FQ_BENCH") == 0) {  /* speed test for the road to 60 fps, never sent by the host */
-            const std::string report = frame_bench_run();
-            link_printf("FQ_BENCH %s\n", report.c_str());
-            host_link_flush();
-        }
-        if (!overflow && strncmp(line, "FQ_SWIPE ", 9) == 0) {  /* speed tests: a finger played back (bsp_touch_inject) */
-            int x0, y0, x1, y1, move_ms, hold_ms = 0;
-            const int got = sscanf(line + 9, "%d %d %d %d %d %d", &x0, &y0, &x1, &y1, &move_ms, &hold_ms);
-            const bool ok = got >= 5 && move_ms >= 0 && hold_ms >= 0 &&
-                            bsp_touch_inject(x0, y0, x1, y1, static_cast<uint32_t>(move_ms), static_cast<uint32_t>(hold_ms));
-            link_printf("FQ_SWIPE %s\n", ok ? "OK" : "INVALID");
-            host_link_flush();
-        }
-        if (!overflow && strncmp(line, "FQ_REDRAW", 9) == 0) {  /* speed tests: FQ_REDRAW [runs] [dry] */
-            int runs = 10;
-            sscanf(line + 9, "%d", &runs);
-            const std::string report = frame_bench_redraw(runs, strstr(line, "dry") != nullptr);
-            link_printf("FQ_REDRAW %s\n", report.c_str());
-            host_link_flush();
-        }
-        if (!overflow && strncmp(line, "FQ_PROF ", 8) == 0) {  /* speed tests: FQ_PROF start | stop | dump */
-            const char *what = line + 8;
-            if (!strcmp(what, "start")) {
-                link_printf("FQ_PROF %s\n", bsp_prof_start() ? "OK" : "NONE");
-            } else if (!strcmp(what, "stop")) {
-                bsp_prof_stop();
-                link_printf("FQ_PROF OK\n");
-            } else if (!strcmp(what, "dump")) {
-                for (int core = 0; core < 2; ++core) {
-                    const uint32_t *pcs = nullptr;
-                    const int n = bsp_prof_samples(core, &pcs);
-                    for (int at = 0; at < n; at += 256) {
-                        char chunk[256 * 9 + 32];
-                        int len = snprintf(chunk, sizeof(chunk), "FQ_PROF c%d", core);
-                        for (int i = at; i < n && i < at + 256; ++i) len += snprintf(chunk + len, sizeof(chunk) - len, " %08x", (unsigned)pcs[i]);
-                        link_printf("%s\n", chunk);
-                        host_link_flush();
-                    }
-                }
-                link_printf("FQ_PROF END\n");
-            } else {
-                link_printf("FQ_PROF INVALID\n");
-            }
-            host_link_flush();
-        }
-        if (!overflow && strncmp(line, "FQ_TL ", 6) == 0) {  /* speed tests: FQ_TL start | stop | dump (LVGL timeline) */
-            const char *what = line + 6;
-            if (!strcmp(what, "start")) {
-                link_printf("FQ_TL %s\n", bsp_tl_start() ? "OK" : "NONE");
-            } else if (!strcmp(what, "stop")) {
-                bsp_tl_stop();
-                link_printf("FQ_TL OK\n");
-            } else if (!strncmp(what, "dump", 4)) {  /* FQ_TL dump <from>: 256 events from there, then their names */
-                const uint32_t *words = nullptr;
-                const int n = bsp_tl_events(&words);
-                int from = 0;
-                sscanf(what + 4, "%d", &from);
-                EXT_RAM_BSS_ATTR static uint32_t names[512];
-                int named = 0;
-                const int upto = std::min(n, from + 256);
-                for (int at = std::max(from, 0); at < upto; at += 32) {
-                    char chunk[32 * 36 + 32];
-                    int len = snprintf(chunk, sizeof(chunk), "FQ_TL e");
-                    for (int i = at; i < upto && i < at + 32; ++i) {
-                        const uint32_t *e = words + 4 * i;
-                        len += snprintf(chunk + len, sizeof(chunk) - len, " %08x %08x %08x %x", (unsigned)e[0], (unsigned)e[1],
-                                        (unsigned)e[2], (unsigned)e[3]);
-                        for (int k = 1; k <= ((e[3] & 0x100u) ? 1 : 2); ++k) {  /* a value event's task word is the value */
-                            bool known = false;
-                            for (int j = 0; j < named && !known; ++j) known = names[j] == e[k];
-                            if (!known && named < 512) names[named++] = e[k];
-                        }
-                    }
-                    link_printf("%s\n", chunk);
-                    host_link_flush();
-                }
-#ifndef SIM_SDKCONFIG
-                for (int j = 0; j < named; ++j) {  /* tags are strings in flash; tasks (in RAM) have names */
-                    const uint32_t a = names[j];
-                    const char *text = "?";
-                    if (a >= 0x4FF00000u && a < 0x4FFC0000u) {  /* internal RAM: a task (TCBs live there) */
-                        text = pcTaskGetName((TaskHandle_t)(uintptr_t)a);
-                    } else if (a >= 0x40000000u && a < 0x4C000000u) {  /* flash, or rodata copied to PSRAM */
-                        text = (const char *)(uintptr_t)a;
-                    }
-                    link_printf("FQ_TL s %08x %.48s\n", (unsigned)a, text ? text : "?");
-                }
-#endif
-                link_printf("FQ_TL END %d %d\n", upto, n);
-            } else {
-                link_printf("FQ_TL INVALID\n");
-            }
-            host_link_flush();
-        }
-        if (!overflow && strcmp(line, "FQ_FLUSH") == 0) {  /* speed tests: PPA flush shapes */
-            EXT_RAM_BSS_ATTR static char out[1024];
-            out[0] = '\0';
-            if (bsp_display_lock(2000)) {
-                bsp_display_bench_flush(out, sizeof(out));
-                lv_obj_invalidate(lv_screen_active());
-                bsp_display_unlock();
-            }
-            link_printf("FQ_FLUSH %s\n", out);
-            host_link_flush();
-        }
-        if (!overflow && strcmp(line, "FQ_COPY") == 0) {  /* speed tests: PSRAM to PSRAM copies */
-            EXT_RAM_BSS_ATTR static char out[1024];
-            out[0] = '\0';
-            if (bsp_display_lock(2000)) {
-                bsp_display_bench_copy(out, sizeof(out));
-                bsp_display_unlock();
-            }
-            link_printf("FQ_COPY %s\n", out);
-            host_link_flush();
-        }
-        if (!overflow && strcmp(line, "FQ_TRACE") == 0) {  /* speed tests: the frames shown since the last FQ_TRACE */
-            constexpr size_t kTraceJson = 256 * 64;
-            char *json = static_cast<char *>(heap_caps_malloc(kTraceJson, MALLOC_CAP_SPIRAM));
-            if (json) {
-                bsp_display_trace_json(json, kTraceJson);
-                link_printf("FQ_TRACE %s\n", json);
-                heap_caps_free(json);
-            } else {
-                link_printf("FQ_TRACE []\n");
-            }
-            host_link_flush();
-        }
-        if (!overflow && strcmp(line, "FQ_UI_STATUS") == 0) {
-            char *labels = static_cast<char *>(heap_caps_malloc(4096, MALLOC_CAP_SPIRAM));
-            int screen = -1;
-            if (labels && bsp_display_lock(200)) {
-                screen = ui_debug_visible_text(labels, 4096);
-                bsp_display_unlock();
-            }
-            cJSON *status = cJSON_CreateObject();
-            if (status) {
-                cJSON_AddNumberToObject(status, "screen", screen);
-                cJSON_AddStringToObject(status, "labels", screen >= 0 ? labels : "UI busy");
-                char *text = cJSON_PrintUnformatted(status);
-                if (text) { link_printf("FQ_UI_STATUS %s\n", text); cJSON_free(text); }
-                cJSON_Delete(status);
-                host_link_flush();
-            }
-            heap_caps_free(labels);
-        }
-        if (!overflow && (strcmp(line, "AD_CFG_BEGIN") == 0 || strcmp(line, "AD_CFG_BEGIN -1") == 0 ||
-                          strcmp(line, "AD_CFG_BEGIN +1") == 0)) {
-            /* With -1 or +1: the page before or after the one shown, kept for a swipe (deck_model_set_neighbour). */
-            cfg_step = line[12] == ' ' ? (line[13] == '-' ? -1 : 1) : 0;
-            cfg_active = true;
-            cfg_too_big = false;
-            cfg_len = 0;
-            if (cfg_buf) cfg_buf[0] = '\0';
-            link_printf("AD_CFG_BEGIN OK\n");
-            host_link_flush();
-        }
-        if (!overflow && strncmp(line, "AD_CFG_DATA ", 12) == 0 && cfg_active) {
-            size_t chunk = strlen(line + 12);
-            if (!cfg_buf || cfg_len + chunk > LAYOUT_MAX) {
-                cfg_active = false;
-                cfg_too_big = true;  /* answered once, at AD_CFG_END, so the host gets exactly one reply */
-            } else {
-                memcpy(cfg_buf + cfg_len, line + 12, chunk);
-                cfg_len += chunk;
-                cfg_buf[cfg_len] = '\0';
-            }
-        }
-        if (!overflow && strcmp(line, "AD_CFG_END") == 0) {
-            const deck_grid_t grid = deck_model_grid();
-            deck_layout_result_t parsed = DECK_LAYOUT_INVALID;
-            deck_button_t buttons[DECK_MAX_BUTTONS];
-            int count = 0;
-            if (cfg_active && cfg_buf)
-                parsed = deck_model_layout_from_json(cfg_buf, &grid, buttons, DECK_MAX_BUTTONS, &count, nullptr);
-            /* The page's name (the host adds it from protocol "ahead" on): for a page kept ahead, and to drop a push of
-             * the page a swipe just left, which can cross the swipe on the link. "none": no page that way. */
-            char page[DECK_CONTEXT_TEXT_MAX + 1] = "", of[DECK_CONTEXT_TEXT_MAX + 1] = "";
-            bool none = false;
-            if (cfg_active && cfg_buf) {
-                if (cJSON *root = cJSON_Parse(cfg_buf)) {
-                    const cJSON *name = cJSON_GetObjectItemCaseSensitive(root, "page");
-                    if (cJSON_IsString(name)) snprintf(page, sizeof(page), "%s", name->valuestring);
-                    none = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "none"));
-                    const cJSON *centre = cJSON_GetObjectItemCaseSensitive(root, "of");  /* the page it is beside */
-                    if (cJSON_IsString(centre)) snprintf(of, sizeof(of), "%s", centre->valuestring);
-                    cJSON_Delete(root);
-                }
-            }
-            /* Another page than the one shown, not by a swipe: the pages kept either side were the old page's. */
-            if (cfg_active && !cfg_step && parsed == DECK_LAYOUT_OK && page[0] && !deck_model_page_left(page) &&
-                strcmp(page, deck_model_context().page) != 0)
-                deck_model_clear_neighbours();
-            if (cfg_active && !cfg_step && parsed == DECK_LAYOUT_OK && page[0]) deck_model_page_acknowledged(page);
-            if (cfg_active && cfg_step && of[0] && strcmp(of, deck_model_context().page) != 0) {
-                link_printf("AD_CFG_END OK 0\n");  /* beside a page no longer shown (a swipe crossed it): dropped */
-            } else if (cfg_active && cfg_step && none) {
-                deck_model_set_neighbour(cfg_step, nullptr, -1, "");
-                link_printf("AD_CFG_END OK 0\n");
-            } else if (cfg_active && cfg_step && parsed == DECK_LAYOUT_OK) {
-                deck_model_set_neighbour(cfg_step, buttons, count, page);
-                link_printf("AD_CFG_END OK %d\n", count);
-            } else if (cfg_active && !cfg_step && parsed == DECK_LAYOUT_OK && page[0] && deck_model_page_left(page)) {
-                link_printf("AD_CFG_END OK %d\n", count);  /* the page a swipe has just left: the host is moving on */
-            } else if (parsed == DECK_LAYOUT_OTHER_GRID) {
-                link_printf("AD_CFG_END GRID %dx%d\n", grid.cols, grid.rows);  /* the host reads get_info again */
-            } else if (cfg_active && cfg_buf) {
-                if (parsed == DECK_LAYOUT_OK && deck_model_replace_buttons(buttons, count)) {
-                    ESP_LOGI(TAG, "deck reprogrammed over USB: %d buttons", count);
-                    layout_remember(cfg_buf);
-                    std::vector<std::string> icons;
-                    for (int n = 0; n < count; ++n) icons.emplace_back(buttons[n].icon);
-                    deck_image_keep(icons);  /* trims the image cache as the host trims its record of it */
-                    link_printf("AD_CFG_END OK %d\n", count);
-                } else {
-                    link_printf("AD_CFG_END INVALID\n");
-                }
-            } else if (cfg_too_big) {
-                link_printf("AD_CFG_END TOO_BIG %u\n", static_cast<unsigned>(LAYOUT_MAX));
-            } else {
-                link_printf("AD_CFG_END INVALID\n");
-            }
-            cfg_active = false;
-            cfg_too_big = false;
-            cfg_len = 0;
-            host_link_flush();
-        }
-        if (!overflow && strncmp(line,"AD_CONTEXT ",11)==0) {
-            cJSON *context = cJSON_Parse(line + 11);
-            const cJSON *profile = cJSON_GetObjectItemCaseSensitive(context, "profile");
-            const cJSON *page = cJSON_GetObjectItemCaseSensitive(context, "page");
-            const cJSON *back = cJSON_GetObjectItemCaseSensitive(context, "canBack");
-            if (cJSON_IsString(profile) && cJSON_IsString(page) && deck_model_page_left(page->valuestring)) {
-                link_printf("AD_CONTEXT OK\n");  /* the page a swipe has just left, sent before the host heard of it */
-            } else if (cJSON_IsString(profile) && cJSON_IsString(page)) {
-                deck_model_page_acknowledged(page->valuestring);
-                if (strcmp(profile->valuestring, deck_model_context().profile) != 0) deck_model_clear_neighbours();
-                const auto whole = [context](const char *name) {  /* the swipe positions; absent or odd means 0 */
-                    const cJSON *item = cJSON_GetObjectItemCaseSensitive(context, name);
-                    return cJSON_IsNumber(item) && item->valuedouble >= 0 && item->valuedouble <= 255 ? item->valueint : 0;
-                };
-                deck_model_set_context_at(profile->valuestring, page->valuestring, cJSON_IsTrue(back), whole("pageNo"),
-                                          whole("pages"), whole("profileNo"), whole("profiles"));
-                link_printf("AD_CONTEXT OK\n");
-            } else {
-                link_printf("AD_CONTEXT INVALID\n");
-            }
-            cJSON_Delete(context);
-            host_link_flush();
-        }
-        if (!overflow && strncmp(line, "AD_FEEDBACK ", 12) == 0) {
-            /* Host confirms a key action: "AD_FEEDBACK ok|alert <id>" */
-            char kind[8] = {};
-            int id = 0;
-            if (sscanf(line + 12, "%7s %d", kind, &id) == 2 && id > 0) {
-                deck_model_request_feedback(id, strcmp(kind, "alert") == 0
-                                                   ? DECK_FEEDBACK_ALERT
-                                                   : DECK_FEEDBACK_OK);
-                link_printf("AD_FEEDBACK OK\n");
-            } else {
-                link_printf("AD_FEEDBACK INVALID\n");
-            }
-            host_link_flush();
-        }
-        if (!overflow && strncmp(line, "AD_GRID ", 8) == 0) {
-            /* Switches to one of the board's grids and keeps it; the keys on show are rearranged and redrawn. */
-            deck_grid_t grid{};
-            if (deck_grid_parse(line + 8, &grid) && deck_model_set_grid(grid)) {
-                grid_save(grid);
-                link_printf("AD_GRID OK %dx%d\n", grid.cols, grid.rows);
-            } else {
-                link_printf("AD_GRID INVALID\n");
-            }
-            host_link_flush();
-        }
-        if (!overflow && strncmp(line, "AD_PRESS ", 9) == 0) {
-            /* Simulate a key press from the host (deck testing over USB). */
-            int id = atoi(line + 9);
-            uint32_t event = deck_model_record_press(id);
-            link_printf("AD_PRESS %s\n", event ? "OK" : "UNKNOWN");
-            host_link_flush();
-        }
-        if (!overflow && (!strcmp(line,"AD_SCREEN deck") || !strcmp(line,"AD_SCREEN ambient"))) {
-            deck_model_request_screen(line[10] == 'd' ? DECK_SCREEN_DECK : DECK_SCREEN_AMBIENT);
-            link_printf("{\"type\":\"screen\",\"queued\":true}\n");
-            host_link_flush();
-        }
-        if (!overflow && (!strncmp(line, "AD_OUTPUT ", 10) || !strncmp(line, "AD_INPUT ", 9))) {
-            const bool mic = line[3] == 'I';
-            deck_model_set_endpoint(mic, line + (mic ? 9 : 10));
-            host_link_flush();
-        }
-        if (!overflow && strncmp(line, "AD_NOTIFY ", 10) == 0) {
-            /* "AD_NOTIFY <level> <seconds> <text>": the UI shows it on its own timer. The text is never echoed. */
-            link_printf("AD_NOTIFY %s\n", deck_model_notice_from_line(line + 10) ? "OK" : "INVALID");
-            host_link_flush();
-        }
-        if (!overflow && strncmp(line, "AD_AMBIENT", 10) == 0 && (line[10] == '\0' || line[10] == ' ')) {
-            deck_model_set_ambient(line[10] == ' ' ? line + 11 : "");
-            link_printf("AD_AMBIENT OK\n");
-            host_link_flush();
-        }
-        if (!overflow && strncmp(line, "AD_BRIGHTNESS ", 14) == 0) {
-            int level = 0;
-            if (parse_percent(line + 14, 1, 100, &level)) {
-                s_brightness = level;
-                brightness_save_soon(level);
-                deck_model_set_brightness(level);
-                deck_model_set_dimmed(false);
-                esp_err_t result = bsp_display_brightness_fade(s_brightness, BSP_BRIGHTNESS_FADE_MS);
-                link_printf("AD_BRIGHTNESS %s %d\n", result == ESP_OK ? "OK" : "FAILED", s_brightness);
-            } else {
-                link_printf("AD_BRIGHTNESS INVALID\n");
-            }
-            host_link_flush();
-        }
-        if (!overflow && strncmp(line, "AD_ROTATION ", 12) == 0) {
-            int deg = 0;
-            if (!strcmp(line + 12, "90")) deg = 90;
-            else if (!strcmp(line + 12, "270")) deg = 270;
-            if (deg) {
-                esp_err_t result = ESP_OK;
-                if (deg != s_rotation) {
-                    if (bsp_display_lock(500)) {
-                        ui_rotation_changed();
-                        result = bsp_display_set_rotation(deg);
-                        bsp_display_unlock();
-                    } else {
-                        result = ESP_ERR_TIMEOUT;
-                    }
-                    if (result == ESP_OK) {
-                        s_rotation = deg;
-                        save_rotation(deg);
-                    }
-                }
-                link_printf("AD_ROTATION %s %d\n", result == ESP_OK ? "OK" : "FAILED", s_rotation);
-            } else {
-                link_printf("AD_ROTATION INVALID\n");
-            }
-            host_link_flush();
-        }
-        if (!overflow && (!strcmp(line, "AD_PANEL_LOCK 1") || !strcmp(line, "AD_PANEL_LOCK 0"))) {
-            deck_model_set_locked(line[14] == '1');
-            link_printf("AD_PANEL_LOCK OK %c\n", line[14]);
-            host_link_flush();
-        }
-        if (!overflow && strncmp(line, "AD_DISPLAY_DIM ", 15) == 0) {
-            int level = 0;
-            if (parse_percent(line + 15, 0, 100, &level)) {
-                esp_err_t result = bsp_display_brightness_set(level);
-                if (result == ESP_OK) deck_model_set_dimmed(true);
-                link_printf("AD_DISPLAY_DIM %s %d\n", result == ESP_OK ? "OK" : "FAILED", level);
-            } else {
-                link_printf("AD_DISPLAY_DIM INVALID\n");
-            }
-            host_link_flush();
-        }
-        if (!overflow && strcmp(line, "AD_DISPLAY_WAKE") == 0) {
-            /* The host sends this with every page and every key's feedback. Only a dimmed panel needs the full
-             * redraw: on an awake one it drew the whole screen twice more on each page change. */
-            const bool was_dimmed = deck_model_dimmed();
-            (void)bsp_display_set_panel_on(true);
-            esp_err_t result = bsp_display_brightness_fade(s_brightness, BSP_BRIGHTNESS_FADE_MS);
-            deck_model_set_dimmed(false);
-            bool queued = false;
-            if (result == ESP_OK && was_dimmed && bsp_display_lock(200)) {
-                queued = lv_async_call([](void *) {
-                    if (lv_screen_active()) lv_obj_invalidate(lv_screen_active());
-                }, nullptr) == LV_RESULT_OK;
-                bsp_display_unlock();
-            }
-            link_printf("AD_DISPLAY_WAKE %s %s\n", esp_err_to_name(result), queued ? "QUEUED" : "NO_REDRAW");
-            host_link_flush();
-        }
-        if (!overflow && strncmp(line, "AD_NIGHT ", 9) == 0) {
-            /* "AD_NIGHT 22:00 07:00 30": night hours the panel applies by itself while no computer is there; "off". */
-            int from_h = 0, from_m = 0, to_h = 0, to_m = 0, level = 0;
-            bool ok = false;
-            if (!strcmp(line + 9, "off")) {
-                time_service_set_night(0, 0, 30);
-                ok = true;
-            } else if (sscanf(line + 9, "%2d:%2d %2d:%2d %3d", &from_h, &from_m, &to_h, &to_m, &level) == 5 &&
-                       from_h >= 0 && from_h < 24 && to_h >= 0 && to_h < 24 && from_m >= 0 && from_m < 60 &&
-                       to_m >= 0 && to_m < 60 && level >= 1 && level <= 100) {
-                time_service_set_night(from_h * 60 + from_m, to_h * 60 + to_m, level);
-                ok = true;
-            }
-            link_printf("AD_NIGHT %s\n", ok ? "OK" : "INVALID");
-            host_link_flush();
-        }
-        if (!overflow && strncmp(line, "AD_TIME ", 8) == 0) {
-            /* Local PC time "YYYY-MM-DDTHH:MM:SS": the clock works without Wi-Fi. */
-            int year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
-            const bool parsed = sscanf(line + 8, "%4d-%2d-%2dT%2d:%2d:%2d", &year, &month, &day,
-                                       &hour, &minute, &second) == 6;
-            /* Then optionally " 12h" or " 24h", and the computer's offset from UTC in minutes (" +330"). */
-            char hours[4] = "";
-            int offset = TIME_OFFSET_UNKNOWN;
-            const char *rest = strchr(line + 8, ' ');
-            if (rest) {
-                char sign = 0;
-                int minutes = 0;
-                const int got = sscanf(rest, " %3s %c%d", hours, &sign, &minutes);
-                if (got == 3 && (sign == '+' || sign == '-')) offset = sign == '-' ? -minutes : minutes;
-            }
-            const bool set = parsed && time_service_set_from_host(year, month, day, hour, minute, second, offset);
-            if (set && (!strcmp(hours, "12h") || !strcmp(hours, "24h"))) time_service_set_12h(hours[0] == '1');
-            link_printf("AD_TIME %s\n", set ? "OK" : "INVALID");
-            host_link_flush();
-        }
-        memset(line, 0, sizeof(line));
+        if (used && !overflow) console_line(line);
+        memset(line, 0, sizeof(line));  /* it may have held a password or a key */
         used = 0;
         overflow = false;
     }
@@ -1447,7 +1378,7 @@ extern "C" void app_main(void)
     }
     if (nvs != ESP_OK) ESP_LOGW(TAG, "Settings storage is not available (%s)", esp_err_to_name(nvs));
     if (nvs == ESP_OK) {
-        load_brightness();
+        load_settings();
         nvs_handle_t handle;  /* older firmware kept the layout in NVS: free that space, the file replaces it */
         if (nvs_open(SETTINGS_NAMESPACE, NVS_READWRITE, &handle) == ESP_OK) {
             if (nvs_erase_key(handle, "layout") == ESP_OK) nvs_commit(handle);
@@ -1458,17 +1389,17 @@ extern "C" void app_main(void)
     (void)wifi_service_init();  /* off until a network is stored; never blocks the boot */
     store_mount();
 #ifdef SIM_SDKCONFIG
-    if(const char* root=getenv("SIM_DIR")){
-        const std::string path=std::string(root)+"/images";
-        mkdir(path.c_str(),0755);
+    if (const char *root = getenv("SIM_DIR")) {
+        const std::string path = std::string(root) + "/images";
+        mkdir(path.c_str(), 0755);
         deck_image_store(path);
     }
 #else
     esp_vfs_littlefs_conf_t images = {};
-    images.base_path="/images";
-    images.partition_label="images";
-    images.format_if_mount_failed=true;
-    if(esp_vfs_littlefs_register(&images)==ESP_OK)deck_image_store(images.base_path);
+    images.base_path = "/images";
+    images.partition_label = "images";
+    images.format_if_mount_failed = true;
+    if (esp_vfs_littlefs_register(&images) == ESP_OK) deck_image_store(images.base_path);
 #endif
     grid_setup();
     layout_restore();
@@ -1507,7 +1438,6 @@ extern "C" void app_main(void)
         vTaskDelay(pdMS_TO_TICKS(2000));
         esp_restart();
     }
-
 
     bool ui_loaded = false;
     for (int attempt = 0; attempt < 20; ++attempt) {
