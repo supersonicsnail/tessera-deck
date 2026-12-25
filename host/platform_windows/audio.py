@@ -132,10 +132,13 @@ def read_mixer(pinned: list | None = None, mic: bool = True) -> list[dict]:
 
     `pinned` names the programs to show (those that have a sound session right now); without it the programs that
     play sound are chosen."""
-    from cockpit import APP_COLORS, GREEN, MAX_APPS, MAX_ID, app_title
+    import mixer_faders
+    from cockpit import MAX_ID, app_title
+
+    def fader(endpoint):
+        return {'level': round(endpoint.GetMasterVolumeLevelScalar() * 100), 'muted': bool(endpoint.GetMute())}
 
     def work(ends):
-        speaker, mic_end = ends['speaker'], ends['mic']
         apps = {}
         for session in _all_sessions():
             process = session.Process
@@ -147,21 +150,8 @@ def read_mixer(pinned: list | None = None, mic: bool = True) -> list[dict]:
             volume = session.SimpleAudioVolume
             apps[name.lower()] = {'id': 'app:' + name, 'name': app_title(name), 'active': int(session.State) == 1,
                                   'level': round(volume.GetMasterVolume() * 100), 'muted': bool(volume.GetMute())}
-        # Programs that are playing right now come first; the ones shown keep alphabetical order so they do not jump.
-        if pinned:
-            wanted = [name.lower() for name in pinned][:MAX_APPS]
-            chosen = [apps[name] for name in wanted if name in apps]
-        else:
-            chosen = sorted(sorted(apps.values(), key=lambda app: (not app['active'], app['name'].lower()))[:MAX_APPS],
-                            key=lambda app: app['name'].lower())
-        faders = [{'id': 'speaker', 'name': 'Master', 'level': round(speaker.GetMasterVolumeLevelScalar() * 100),
-                   'muted': bool(speaker.GetMute()), 'color': GREEN}]
-        faders += [{'id': app['id'], 'name': app['name'], 'level': app['level'], 'muted': app['muted'],
-                    'color': APP_COLORS[index]} for index, app in enumerate(chosen)]
-        if mic and mic_end is not None:  # no microphone: the mixer shows the speaker and the programs only
-            faders.append({'id': 'mic', 'name': 'Mic', 'level': round(mic_end.GetMasterVolumeLevelScalar() * 100),
-                           'muted': bool(mic_end.GetMute()), 'mic': True, 'color': '#4DD0E1'})
-        return faders
+        return mixer_faders.build(fader(ends['speaker']), apps, [name.lower() for name in pinned or []],
+                                  fader(ends['mic']) if mic and ends['mic'] is not None else None)
 
     return _with_audio(work)
 

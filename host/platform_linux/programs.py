@@ -13,13 +13,12 @@ import shlex
 import shutil
 import subprocess
 
+from input_common import IGNORED_WORDS
 from platform_linux.desktop_entries import data_home
 
-IGNORED_WORDS = ('uninstall', 'readme', 'documentation', 'manual', 'release notes', 'support')
 FIELD_CODES = re.compile(r'%[a-zA-Z%]')
 WRAPPERS = ('env', 'nohup', 'setsid', 'exec', 'sudo', 'pkexec')
 ICON_SIZES = (512, 256, 192, 128, 96, 64, 48, 'scalable')
-LAUNCH_TIMEOUT = 10
 
 
 def data_dirs(environ=None) -> list[Path]:

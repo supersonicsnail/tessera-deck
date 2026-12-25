@@ -14,16 +14,12 @@ import time
 import psutil
 
 from platform_linux import backend
+from program_name import plain
 
 # Desktop shells and lock screens take the focus for a moment and say nothing about the program you work in.
 NEUTRAL_EXES = frozenset({'cinnamon', 'cinnamon-screensaver', 'cinnamon-launcher', 'cinnamon-session', 'gnome-shell',
                           'plasmashell', 'krunner', 'xfdesktop', 'xfce4-panel', 'nemo-desktop', 'budgie-panel',
                           'lxpanel', 'polybar', 'i3bar', 'xscreensaver', 'light-locker', 'i3lock', 'ulauncher'})
-
-
-def plain_name(name: str) -> str:
-    name = name.strip().lower()
-    return name[:-4] if name.endswith('.exe') else name
 
 
 def parse_names(combo: str) -> list[str]:
@@ -57,7 +53,7 @@ def process_name(pid: int) -> str:
             name = psutil.Process(pid).name()
         except (psutil.Error, OSError):
             return ''
-    return plain_name(name)
+    return plain(name)
 
 
 def window_context(window: dict) -> dict:
@@ -66,7 +62,7 @@ def window_context(window: dict) -> dict:
     processes = [exe] if exe else []
     if window.get('pid'):
         processes += [name for name in child_names(window['pid']) if name not in processes]
-    return {'exe': exe, 'title': window.get('title', '').lower(), 'processes': [plain_name(n) for n in processes]}
+    return {'exe': exe, 'title': window.get('title', '').lower(), 'processes': [plain(n) for n in processes]}
 
 
 def foreground_context():
@@ -88,18 +84,18 @@ def matches_foreground(pattern, context):
         return pattern.removeprefix('title:').strip() in context.get('title', '').lower()
     if pattern.startswith('process:'):
         pattern = pattern.removeprefix('process:').strip()
-    return plain_name(pattern) in {plain_name(name) for name in context.get('processes', [])}
+    return plain(pattern) in {plain(name) for name in context.get('processes', [])}
 
 
 def process_window(process_name_):
     """The first visible, titled window owned by the process, or None."""
-    wanted = plain_name(process_name_ or '')
+    wanted = plain(process_name_ or '')
     if not wanted:
         return None
     pids = set()
     try:
         for process in psutil.process_iter(['pid', 'name', 'exe']):
-            names = {plain_name(process.info.get('name') or ''), plain_name(os.path.basename(process.info.get('exe') or ''))}
+            names = {plain(process.info.get('name') or ''), plain(os.path.basename(process.info.get('exe') or ''))}
             if wanted in names:
                 pids.add(process.info['pid'])
     except (psutil.Error, OSError):

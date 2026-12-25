@@ -103,10 +103,11 @@ def _apply(run, kind: str, ident: str, operation: str, value, step: int, current
 
 
 def read_mixer(pinned: list | None = None, mic: bool = True, run=pactl) -> list[dict]:
-    """The default speaker, up to three programs and the microphone. Raises OSError without audio."""
+    """The default speaker, up to five programs and the microphone. Raises OSError without audio."""
     import cockpit
+    import mixer_faders
     from pc_state import APP_TARGET
-    speaker = _percent(run('get-sink-volume', SINK))
+    speaker = {'level': _percent(run('get-sink-volume', SINK)), 'muted': 'yes' in run('get-sink-mute', SINK)}
     apps = {}
     for item in sink_inputs(run):
         key = item['binary']
@@ -114,22 +115,13 @@ def read_mixer(pinned: list | None = None, mic: bool = True, run=pactl) -> list[
             continue
         apps[key] = {'id': 'app:' + key, 'name': cockpit.app_title(key), 'active': item['active'], 'level': item['level'],
                      'muted': item['muted']}
-    if pinned:
-        chosen = [apps[plain(name)] for name in pinned[:cockpit.MAX_APPS] if plain(name) in apps]
-    else:
-        chosen = sorted(sorted(apps.values(), key=lambda app: (not app['active'], app['name'].lower()))[:cockpit.MAX_APPS],
-                        key=lambda app: app['name'].lower())
-    faders = [{'id': 'speaker', 'name': 'Master', 'level': speaker, 'muted': 'yes' in run('get-sink-mute', SINK),
-               'color': cockpit.GREEN}]
-    faders += [{'id': app['id'], 'name': app['name'], 'level': app['level'], 'muted': app['muted'],
-                'color': cockpit.APP_COLORS[index]} for index, app in enumerate(chosen)]
+    microphone = None
     if mic:
         try:
-            faders.append({'id': 'mic', 'name': 'Mic', 'level': _percent(run('get-source-volume', SOURCE)),
-                           'muted': 'yes' in run('get-source-mute', SOURCE), 'mic': True, 'color': '#4DD0E1'})
-        except OSError:  # no microphone: the mixer shows the speaker and the programs only
-            pass
-    return faders
+            microphone = {'level': _percent(run('get-source-volume', SOURCE)), 'muted': 'yes' in run('get-source-mute', SOURCE)}
+        except OSError:
+            pass  # none is connected
+    return mixer_faders.build(speaker, apps, [plain(name) for name in pinned or []], microphone)
 
 
 def quick_device(mic: bool, advance: bool, run=pactl) -> str:

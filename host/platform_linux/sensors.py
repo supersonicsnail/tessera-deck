@@ -63,10 +63,17 @@ def cpu_temperature(chips: dict[str, Path]) -> float | None:
 
 
 def amd_gpu(root: Path = DRM, chips: dict[str, Path] | None = None) -> dict[str, float]:
-    """Temperature, load, power, clock, fan and VRAM of the first AMD graphics card."""
+    """Temperature, load, power, clock, fan and VRAM of one AMD graphics card: the one with the most memory of its own, so
+    a graphics card wins over the graphics in the processor."""
     result: dict[str, float] = {}
     chips = chips if chips is not None else hwmon_by_name()
-    folder = chips.get('amdgpu')
+    try:
+        cards = [device for device in sorted(root.glob('card[0-9]*/device')) if _number(device / 'gpu_busy_percent') is not None]
+        device = max(cards, key=lambda card: _number(card / 'mem_info_vram_total') or 0, default=None)
+        own = sorted(device.glob('hwmon/hwmon*')) if device else []
+    except OSError:
+        device, own = None, []
+    folder = own[0] if own else chips.get('amdgpu')
     if folder is not None:
         for key, name, scale in (('gpu_temp', 'temp1_input', 1000), ('gpu_power', 'power1_average', 1_000_000),
                                  ('gpu_clock', 'freq1_input', 1_000_000), ('gpu_fan', 'fan1_input', 1)):
@@ -75,20 +82,14 @@ def amd_gpu(root: Path = DRM, chips: dict[str, Path] | None = None) -> dict[str,
                 value = _number(folder / 'power1_input')
             if value is not None:
                 result[key] = value / scale
-    try:
-        cards = sorted(root.glob('card[0-9]*/device'))
-    except OSError:
-        cards = []
-    for device in cards:
+    if device:
         load = _number(device / 'gpu_busy_percent')
-        if load is None:
-            continue
-        result['gpu_load'] = load
+        if load is not None:
+            result['gpu_load'] = load
         used, total = _number(device / 'mem_info_vram_used'), _number(device / 'mem_info_vram_total')
         if used is not None and total:
             result['vram'] = min(100.0, used / total * 100)
             result['vram_used_gb'] = used / 1024 ** 3
-        break
     return result
 
 
@@ -114,9 +115,8 @@ class LinuxSensors:
         power = self._cpu_power()
         if power is not None:
             result['cpu_power'] = power
-        result.update(self._nvidia.sample())
-        for key, value in amd_gpu(self._drm, chips).items():
-            result.setdefault(key, value)
+        # All of one card: gaps in NVIDIA's readings are not filled with the numbers of another card.
+        result.update(self._nvidia.sample() or amd_gpu(self._drm, chips))
         return result
 
     def _cpu_power(self) -> float | None:

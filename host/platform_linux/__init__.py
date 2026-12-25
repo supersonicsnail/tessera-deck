@@ -26,6 +26,12 @@ def session_type(environ=None) -> str:
     return 'x11' if environ.get('DISPLAY') else ''
 
 
+def desktop_is(name: str, environ=None) -> bool:
+    """Whether the session is 'KDE', 'GNOME' ...: XDG_CURRENT_DESKTOP can hold several names ("ubuntu:GNOME")."""
+    environ = os.environ if environ is None else environ
+    return name in environ.get('XDG_CURRENT_DESKTOP', '').upper().split(':')
+
+
 _backend = None
 
 

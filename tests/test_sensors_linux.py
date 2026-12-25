@@ -56,6 +56,28 @@ class AmdTests(unittest.TestCase):
         self.assertEqual(got, {'gpu_temp': 55.0, 'gpu_power': 17.03, 'gpu_clock': 800.0, 'gpu_fan': 1200.0, 'gpu_load': 52.0,
                                'vram': 25.0, 'vram_used_gb': 2.0})
 
+    def test_with_two_cards_every_reading_is_of_the_one_with_the_most_memory(self):
+        with FakeSys() as fake:
+            put(fake.hwmon / 'hwmon0/name', 'amdgpu')  # the graphics in the processor, found first
+            put(fake.hwmon / 'hwmon0/temp1_input', 41000)
+            for card, load, total, temperature in (('card0', 3, 1, 41000), ('card1', 97, 16, 72000)):
+                device = fake.drm / card / 'device'
+                put(device / 'gpu_busy_percent', load)
+                put(device / 'mem_info_vram_used', total * 1024 ** 3 // 2)
+                put(device / 'mem_info_vram_total', total * 1024 ** 3)
+                put(device / 'hwmon/hwmon5/temp1_input', temperature)
+            got = sensors.amd_gpu(fake.drm, sensors.hwmon_by_name(fake.hwmon))
+        self.assertEqual(got, {'gpu_temp': 72.0, 'gpu_load': 97.0, 'vram': 50.0, 'vram_used_gb': 8.0})
+
+    def test_gaps_in_nvidias_readings_are_not_filled_from_another_card(self):
+        with FakeSys() as fake:
+            put(fake.drm / 'card0/device/gpu_busy_percent', 3)
+            put(fake.drm / 'card0/device/hwmon/hwmon1/temp1_input', 41000)
+            reader = sensors.LinuxSensors(gpu=type('G', (), {'sample': lambda self: {'gpu_load': 88.0}})(), hwmon=dict, drm=fake.drm)
+            got = reader.sample()
+        self.assertEqual(got['gpu_load'], 88.0)
+        self.assertNotIn('gpu_temp', got)
+
     def test_a_machine_without_a_card_gives_nothing(self):
         with FakeSys() as fake:
             self.assertEqual(sensors.amd_gpu(fake.drm, {}), {})

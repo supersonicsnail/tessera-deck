@@ -2,6 +2,8 @@
 import os
 from pathlib import Path
 
+from config_store import write_atomic
+
 
 def startup_script_path(appdata=None):
     """Return the per-user Windows Startup shortcut script."""
@@ -33,7 +35,5 @@ def enable(path, root):
         raise OSError('Run Tessera.cmd once before enabling automatic startup')
     contents = f'Set TesseraShell = CreateObject("WScript.Shell")\r\n{startup_line(root)}\r\n'
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix('.tmp')
-    temporary.write_text(contents, encoding='utf-16')  # Script Host reads a non-ASCII path only as UTF-16
-    os.replace(temporary, path)
+    write_atomic(path, contents.encode('utf-16'))  # Script Host reads a non-ASCII path only as UTF-16
     return path

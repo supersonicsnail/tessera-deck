@@ -25,6 +25,8 @@ KEY_NAMES = ('ctrl', 'control', 'shift', 'alt', 'win', 'meta', 'enter', 'return'
              'f15', 'f16', 'f17', 'f18', 'f19', 'f20', 'f21', 'f22',
              'f23', 'f24')
 MOUSE_OPERATIONS = ('left', 'right', 'middle', 'double', 'scroll', 'move', 'moveto')
+# In the name of a start-menu entry: not a program to put on a key
+IGNORED_WORDS = ('uninstall', 'readme', 'documentation', 'manual', 'release notes', 'support')
 WINDOW_OPERATIONS = ('minimize', 'maximize', 'restore', 'close', 'topmost', 'next_monitor', 'focus')
 
 

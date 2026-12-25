@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import subprocess
 
+from input_common import IGNORED_WORDS
+
 
 def _powershell(script, timeout, env=None):
     return subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', script], env=env,
@@ -39,7 +41,6 @@ def scan_start_menu():
         Path(os.environ.get('USERPROFILE', '')) / 'Desktop',
         Path(os.environ.get('PUBLIC', '')) / 'Desktop',
     ]
-    ignored = ('uninstall', 'readme', 'documentation', 'manual', 'release notes', 'support')
     programs = {}
     for root in roots:
         if not root.is_dir():
@@ -49,7 +50,7 @@ def scan_start_menu():
             for path in paths:
                 name = path.stem.strip()
                 key = name.casefold()
-                if not name or any(word in key for word in ignored) or key in programs:
+                if not name or any(word in key for word in IGNORED_WORDS) or key in programs:
                     continue
                 programs[key] = {'name': name, 'target': str(path)}
         except OSError:

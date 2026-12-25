@@ -4,6 +4,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from config_store import write_atomic
+
 NAME = 'tessera.desktop'
 
 
@@ -62,7 +64,5 @@ def entry(command: list[str], folder: Path, icon: Path | None = None, comment: s
 
 def write(path: Path, text: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix('.tmp')
-    temporary.write_text(text, encoding='utf-8')
-    os.replace(temporary, path)
+    write_atomic(path, text.encode('utf-8'))
     return path

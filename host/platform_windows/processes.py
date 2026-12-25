@@ -1,4 +1,5 @@
 """Processes and files on Windows: ending a command's whole tree, opening a script in its editor."""
+import contextlib
 import os
 import subprocess
 import sys
@@ -6,6 +7,7 @@ import sys
 # Popen.terminate() ends only the plugin itself and leaves its child processes running: kill the whole tree instead.
 # Only where taskkill exists: another system that loads this package (a development machine) keeps terminate-and-wait.
 STOP_BY_KILLING_TREE = sys.platform == 'win32'
+TASKKILL_SECONDS = 10
 
 
 def name_process(name: str) -> None:
@@ -27,9 +29,10 @@ def kill_tree(pid: int) -> None:
         except OSError:
             pass
         return
-    subprocess.run(['taskkill', '/F', '/T', '/PID', str(pid)], check=False,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                   creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    with contextlib.suppress(subprocess.TimeoutExpired):  # a taskkill that hangs must not hold up the caller too
+        subprocess.run(['taskkill', '/F', '/T', '/PID', str(pid)], check=False, timeout=TASKKILL_SECONDS,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
 
 def edit_script(path: str) -> None:
