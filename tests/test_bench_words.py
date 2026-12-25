@@ -246,6 +246,30 @@ class BenchTest(unittest.TestCase):
             self.assertLessEqual(len(text), 95)
             self.assertTrue(text.endswith('then puts this PC to sleep'), text)
 
+    def test_a_key_that_takes_a_while_to_find_goes_where_it_was_meant(self):
+        got = self.bench('''await start(make([key(1,'Chrome'),key(3,'Files')]));
+            const {fetch}=globalThis,seen=[];
+            globalThis.fetch=async(path,options)=>{if(!path.endsWith('pick-to-open'))return fetch(path,options);
+              await new Promise(done=>setTimeout(done,20));return {ok:true,json:async()=>({path:'C:/Doc.txt'})};};
+            const during=async(before,meanwhile)=>{A.putBack();before();const found=A.useFile();meanwhile();await found;await settle();
+              seen.push([labels(disk),said()]);H.undo();await settle();};
+            const nothing=()=>{},turn=place=>()=>A.turnKey(T.tileAt[place]),choose=place=>()=>A.choosePlace(place);
+            await during(nothing,turn(0));
+            await during(choose(8),nothing);
+            await during(turn(0),nothing);
+            const before=JSON.stringify(labels(disk));
+            for(const [first,then] of [[choose(8),turn(0)],[turn(0),turn(2)],[turn(0),A.putBack]]){A.putBack();first();const found=A.useFile();then();await found;await settle();
+              seen.push([JSON.stringify(labels(disk))===before,said()]);}
+            A.putBack();choose(8)();await Promise.all([A.useFile(),A.useFile()]);await settle();seen.push(labels(disk));return seen;''')
+        self.assertEqual([labels for labels, _ in got[:3]], [
+            {'1': 'Chrome', '2': 'Doc', '3': 'Files', '28': 'Home'},
+            {'1': 'Chrome', '3': 'Files', '9': 'Doc', '28': 'Home'},
+            {'1': 'Doc', '3': 'Files', '28': 'Home'}])
+        for unchanged, message in got[3:6]:
+            self.assertTrue(unchanged)
+            self.assertIn('was not added', message)
+        self.assertEqual(got[6], {'1': 'Chrome', '3': 'Files', '9': 'Doc', '28': 'Home'})
+
     def test_a_new_page_says_which_keys_it_shares(self):
         got = self.bench('''await start(make([key(1,'A')]));A.addPage();const shared=said();
             await settle();await start(make([key(1,'A'),key(22,'Own')]));A.addPage();return [shared,said()];''')

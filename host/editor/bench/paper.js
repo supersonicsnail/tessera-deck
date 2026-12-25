@@ -78,22 +78,24 @@ function keyTools(tile) {
   else buttons.push(button('When held…', () => askFor('hold', tile.place)));
   if (steps.length > 1)
     buttons.push(button('Remove last step', () => editKey(tile, { actions: steps.slice(0, -1) }, 'Step removed')));
-  if (hasHold) buttons.push(note('When held: ' + describe({ actions: key.hold_actions })));
+  if (hasHold)
+    buttons.push(
+      make('p', { className: 'steps', textContent: 'When held: ' + describe({ actions: key.hold_actions }) }),
+    );
   return [nameBox(tile, key), ...buttons];
 }
 
-/* On the panel this key has to be held, so one click must not run it here either. */
+/* On the panel this key has to be held, so one click must not run it here either. Nor may a double click:
+   Cancel lies where "Try it" was, and the second click of two does nothing. */
 function askToTry(tile, key) {
-  const cancel = button('Cancel', drawPaper);
-  tools.replaceChildren(
-    note(`Run ${key.label} on this PC now?`),
-    note(describe(key)),
-    button('Run it now', () => {
-      drawPaper();
-      tryKey(tile);
-    }),
-    cancel,
-  );
+  const answer = (text, job) => button(text, ({ detail }) => detail < 2 && job());
+  const cancel = answer('Cancel', drawPaper);
+  const run = answer('Run it now', () => {
+    drawPaper();
+    tryKey(tile);
+  });
+  const question = make('p', { className: 'question', textContent: `Run ${key.label} on this PC now?` });
+  tools.replaceChildren(question, cancel, run, make('p', { className: 'steps', textContent: describe(key) }));
   cancel.focus();
 }
 

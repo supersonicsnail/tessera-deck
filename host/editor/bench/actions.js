@@ -39,20 +39,41 @@ export function choosePlace(place) {
 }
 
 /* ---- using a part ---- */
+/* Where the next key goes: a place, the question that was asked, the turned key, or none of these. */
+function aimAt(place) {
+  const { page, asking, turned } = bench;
+  if (place !== null) return { page, place, tile: tileAt[place] };
+  return { page, asking, turned };
+}
+function hasMoved({ page, place, tile, asking, turned }) {
+  if (place !== undefined) return bench.page !== page || tileAt[place] !== tile;
+  return Boolean(asking || turned) && (bench.asking !== asking || bench.turned !== turned);
+}
+
 /* Every way of choosing something ends here: the tray, the writing line, a file, a shortcut.
-   Without a `place` the bench decides. `flight` is {part, from}: what flies there, and from where. */
-export function useKey(key, place = null, flight = null) {
-  const { asking, turned } = bench;
-  bench.asking = null;
-  if (place === null && asking && asking.use !== 'place') return addToKey(key, asking);
+   Without a `place` the bench decides. `flight` is {part, from}: what flies there, and from where.
+   `aim` is where the key was meant to go when it was chosen; finding it may have taken a while. */
+export function useKey(key, place = null, flight = null, aim = aimAt(place)) {
+  if (hasMoved(aim))
+    throw new Error(`${key.label} was not added, because you clicked something else. Choose it again.`);
+  const { asking, turned } = aim;
+  if (asking) bench.asking = null;
+  if (asking && asking.use !== 'place') return addToKey(key, asking);
   const chosen = place ?? asking?.place ?? turned?.place;
   if (chosen !== undefined) return putKey(key, chosen, flight);
+  putInNextPlace(key, flight);
+}
 
+function putInNextPlace(key, flight) {
   const existing = model.find(bench.config, key);
   if (existing) return pointOut(key, existing);
   const empty = model.firstEmpty(bench.config, bench.page, key.span);
-  if (empty) return putKey(key, empty - 1, flight);
+  if (empty) {
+    if (bench.asking?.place === empty - 1) bench.asking = null; // that place was chosen for another key, but is taken now
+    return putKey(key, empty - 1, flight);
+  }
   const added = model.addPage(bench.config);
+  Object.assign(bench, { asking: null, turned: null });
   commit(
     { config: model.put(added.config, added.page, 1, key), page: added.page },
     `That page was full. ${key.label} is on a new page`,
@@ -87,7 +108,7 @@ function addToKey(key, asking) {
 }
 
 function pointOut(key, { page, id }) {
-  bench.page = page;
+  if (bench.page !== page) Object.assign(bench, { page, asking: null, turned: null });
   showKeys();
   nudge(tileAt[id - 1]);
   say(`${key.label} is already on your panel`);
@@ -131,19 +152,29 @@ function flyTo(tile, { part, from }, isNew) {
   animate();
 }
 
+/* Uses a key that has to be found first, which takes a moment. It still goes where it was meant to go. */
+function useFound(find, place = null, flight = null) {
+  const aim = aimAt(place),
+    { asking } = aim;
+  if (asking?.isBusy) return; // a second click while the first answer is on its way
+  return attempt(async () => {
+    if (asking) asking.isBusy = true;
+    try {
+      const key = await find();
+      if (key) useKey(key, place, flight, aim);
+    } finally {
+      if (asking) asking.isBusy = false;
+    }
+  });
+}
+
 /* Uses a part from the tray. A program's key is only asked for now, because its real icon takes a moment. */
-export const usePart = (id, place = null, from = [...bench.tray.cells[id], PART_ON_TRAY_Z]) =>
-  attempt(async () => {
-    const part = parts[id];
-    part.key ??= await pc.programKey(part.program);
-    useKey(part.key, place, { part: id, from });
-  });
-export const useProgram = (target) => attempt(async () => useKey(await pc.programKey(target)));
-export const useFile = () =>
-  attempt(async () => {
-    const key = await pc.pickFile();
-    if (key) useKey(key);
-  });
+export function usePart(id, place = null, from = [...bench.tray.cells[id], PART_ON_TRAY_Z]) {
+  const part = parts[id];
+  return useFound(async () => (part.key ??= await pc.programKey(part.program)), place, { part: id, from });
+}
+export const useProgram = (target) => useFound(() => pc.programKey(target));
+export const useFile = () => useFound(() => pc.pickFile());
 
 /* ---- changing the keys ---- */
 export const keyOf = (tile) => parts[tile.part].key;
