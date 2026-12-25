@@ -1,5 +1,6 @@
 """The Workbench (host/editor/bench): its own process and window, and trying a key from it."""
 from pathlib import Path
+import math
 import threading
 import time
 import webbrowser
@@ -48,7 +49,10 @@ def seconds_of(step):
     if kind == 'delay':
         return number('ms', 100) / 1000
     if kind == 'text':
-        return number('delay_ms', 0) * len(str(step.get('text'))) / 1000
+        text, pause = str(step.get('text')), number('delay_ms', 0)
+        if pause and '$(' in text:  # filled in when it runs, for example with the clipboard: it may be any length
+            return math.inf
+        return pause * len(text) / 1000
     return number('timeout', 5) if kind in ('shell', 'script', 'http') else 0
 
 

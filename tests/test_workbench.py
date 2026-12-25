@@ -99,8 +99,10 @@ class ServerTests(unittest.TestCase):
                    'a timer that types': [{**timer, 'actions': [shortcut]}], 'a timer that presses a key': [{**timer, 'actions': [press]}],
                    'a timer in a timer': [{**timer, 'actions': [{**timer, 'actions': [shortcut]}]}],
                    'a long wait': [{'type': 'delay', 'ms': 60000}, shortcut], 'slow typing': [{'type': 'text', 'text': 'a' * 100, 'delay_ms': 500}],
+                   'slow typing of the clipboard': [{'type': 'text', 'text': '$(clipboard)', 'delay_ms': 1}],
                    'a slow program': [{'type': 'shell', 'command': 'x', 'timeout': 300}, shortcut]}
-        allowed = {'a plain timer': [timer], 'a timer that opens': [{**timer, 'actions': [{'type': 'open', 'target': 'a.exe'}]}],
+        allowed = {'a plain timer': [timer], 'fast typing of the clipboard': [{'type': 'text', 'text': '$(clipboard)'}],
+                   'a timer that opens': [{**timer, 'actions': [{'type': 'open', 'target': 'a.exe'}]}],
                    'a short wait': [{'type': 'delay', 'ms': 2000}, shortcut], 'a long wait that types nothing': [{'type': 'delay', 'ms': 60000}]}
         with patch.object(self.editor, 'host_call') as call:
             for name, actions in refused.items():
