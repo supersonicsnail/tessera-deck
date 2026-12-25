@@ -241,6 +241,14 @@ class SpotifyServiceTest(unittest.TestCase):
         self.do('next')
         self.assertEqual(self.spotify.commands[-1][1], '/me/player/next')
 
+    def test_a_pause_is_capped_and_a_strange_one_is_not_an_error(self):
+        for asked, wait in (('99999999', 900.0), ('9' * 400, 900.0), ('0', 1.0), ('\u00b2', 5.0), ('Fri, 01 Jan 2027 00:00:00 GMT', 5.0)):
+            for headers in ({'Retry-After': asked}, {'retry-after': asked}):
+                with self.subTest(headers), self.assertRaises(spotify_api.SpotifyError) as caught:
+                    spotify_api.Spotify(CLIENT, 'refresh', fetch=lambda *_, headers=headers: (429, b'{}', headers)).call('GET', '/me/player')
+                # the token request is the first one: it is slowed down like any other call
+                self.assertEqual((caught.exception.status, caught.exception.wait), (429, wait))
+
     def test_a_sign_in_that_is_over_says_so_and_stops_asking(self):
         self.sign_in()
         self.spotify.token_error = 'invalid_grant'

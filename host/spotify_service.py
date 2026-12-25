@@ -10,14 +10,13 @@ under the finger does nothing.
 """
 from __future__ import annotations
 
-import json
 import time
 import urllib.parse
 from pathlib import Path
 
 import secrets_store
 import spotify_api
-from account_service import RETRY_SECONDS, AccountService
+from account_service import MAX_LINE, RETRY_SECONDS, AccountService, fit_line, panel_line
 from spotify_api import SpotifyAuthError, SpotifyError
 
 TABS = ('playlists', 'albums', 'liked', 'recent', 'search', 'devices')
@@ -29,7 +28,6 @@ KEEP_SECONDS = 120       # a list read this recently is shown again without aski
 POLL_SECONDS = 3.0       # what plays, while the screen shows
 SETTLE_SECONDS = 0.7     # Spotify's answer lags behind its own commands
 TYPING_SECONDS = 0.5     # a search waits for a pause in the typing
-MAX_LINE = 1050
 MAX_QUERY = 60
 
 
@@ -38,10 +36,6 @@ def clip(text, size: int) -> str:
     text = ' '.join(str(text or '').split())
     raw = text.encode('utf-8')
     return text if len(raw) <= size else raw[:size - 3].decode('utf-8', 'ignore').rstrip() + '…'
-
-
-def line(payload: dict) -> str:
-    return json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
 
 
 def clock(ms) -> str:
@@ -76,8 +70,24 @@ def album_row(item) -> dict | None:
             'kind': 'album', 'uri': item.get('uri') or '', 'id': item['id']}
 
 
+# The tabs that are a plain list at Spotify: where it is, and how an item becomes a row
+LIBRARY = {
+    'playlists': ('/me/playlists', playlist_row),
+    'albums': ('/me/albums', lambda item: album_row((item or {}).get('album'))),
+    'liked': ('/me/tracks', lambda item: track_row((item or {}).get('track'))),
+}
+EMPTY = {'devices': 'No device is ready. Open Spotify on your PC or phone.', 'search': 'Nothing found'}
+REASONS = {  # Spotify's own words for a refusal
+    'PREMIUM_REQUIRED': 'Spotify needs Premium for this',
+    'NO_ACTIVE_DEVICE': 'Open Spotify on a device first',
+    'QUOTA_EXCEEDED': "Spotify's limit for your app is used up for now",
+}
+GONE = {'t': 'Not available', 's': '', 'r': '', 'kind': 'gone', 'uri': ''}
+
+
 class SpotifyService(AccountService):
     NAME, FILE_NAME, TICK_SECONDS = 'Spotify', 'spotify.local.json', 0.1
+    Error, AuthError = SpotifyError, SpotifyAuthError
 
     def __init__(self, folder: Path, log=print, fetch=spotify_api.http_fetch, clock=time.monotonic):
         super().__init__(folder, log, fetch, clock)
@@ -99,64 +109,21 @@ class SpotifyService(AccountService):
     # --- setup, from the editor's process ------------------------------------------------------------------------------
 
     def set_client(self, client_id: str) -> None:
-        client_id = spotify_api.clean_client(client_id)
-        with self.login_lock:
-            self.pending_login = None
-            data = self.settings()
-            if data.get('client_id') != client_id:  # a sign-in belongs to the app it was made with
-                self._forget(data.get('token'))
-                data = {}
-            self._save({**data, 'client_id': client_id})
+        self._save_client(spotify_api.clean_client(client_id))
 
     def begin_login(self, redirect_uri: str) -> str:
         client_id = self.client_id()
         if not client_id:
             raise ValueError('Add your Spotify Client ID first')
-        address, pending = spotify_api.begin_login(client_id, redirect_uri)
-        with self.login_lock:
-            self.pending_login = dict(pending, started=time.time())
-        return address
+        return self._open_login(*spotify_api.begin_login(client_id, redirect_uri))
 
     def finish_login(self, query: str) -> None:
-        if not self.login_waiting():
-            raise SpotifyAuthError('The sign-in took too long or was cancelled: start it again')
-        with self.login_lock:
-            pending = self.pending_login
-        token = spotify_api.finish_login(pending, self.client_id(), query, self.fetch)  # no lock over the network
-        self._keep_token(token, lambda: self.pending_login is pending)
-        self.log('Spotify: signed in')
-
-    def _keep_token(self, token: str, allowed=lambda: True) -> None:
-        try:
-            sealed = secrets_store.protect(token)
-        except OSError as error:
-            raise SpotifyError(f'The sign-in could not be stored safely: {error}') from None
-        with self.login_lock:
-            if not allowed():
-                self._forget(sealed)
-                raise SpotifyAuthError('The sign-in was cancelled: start it again')
-            self.pending_login = None
-            data = self.settings()
-            self._forget(data.get('token'))
-            self._save({**data, 'token': sealed})
-
-    def sign_out(self) -> None:
-        with self.login_lock:
-            self.pending_login = None
-            data = self.settings()
-            self._forget(data.pop('token', None))
-            self._save(data)
-
-    def status(self) -> dict:
-        return {'client_id': self.client_id(), 'signed_in': self.signed_in(), **self.state}
+        self._finish_login(lambda pending: (spotify_api.finish_login(pending, self.client_id(), query, self.fetch), {}))
 
     # --- the panel, on the reader's thread --------------------------------------------------------------------------
 
     def act(self, message: dict) -> None:
-        try:
-            self.jobs.put_nowait(dict(message))
-        except Exception:  # noqa: BLE001 - queue.Full: a hundred taps wait already
-            pass
+        self._queue(dict(message))
 
     def view(self, number) -> None:
         """The panel opened a screen."""
@@ -225,12 +192,8 @@ class SpotifyService(AccountService):
 
     @staticmethod
     def _words(error: SpotifyError) -> str:
-        if error.reason == 'PREMIUM_REQUIRED':
-            return 'Spotify needs Premium for this'
-        if error.reason == 'NO_ACTIVE_DEVICE':
-            return 'Open Spotify on a device first'
-        if error.reason == 'QUOTA_EXCEEDED':
-            return "Spotify's limit for your app is used up for now"
+        if error.reason in REASONS:
+            return REASONS[error.reason]
         if error.status == 403:
             return 'Spotify does not allow that here'
         return str(error)
@@ -411,46 +374,15 @@ class SpotifyService(AccountService):
         if kept is None or self.clock() - kept['at'] >= KEEP_SECONDS or name == 'devices':
             kept = {'rows': [], 'total': 0, 'at': self.clock(), 'blocks': set(), 'note': ''}
         query = {'limit': BLOCK, 'offset': block * BLOCK}
-        opened = self.opened
-        if opened and opened['kind'] == 'playlist':
-            try:
-                data = self.api.call('GET', f'/playlists/{urllib.parse.quote(opened["id"])}/items', {**query, 'additional_types': 'track,episode'})
-            except SpotifyError as error:
-                if error.status not in (403, 404):
-                    raise
-                data, kept['note'] = {}, 'Spotify does not show the songs of this list, but Play works'
-            rows = [track_row(item.get('item') or item.get('track')) for item in data.get('items') or [] if isinstance(item, dict)]
-        elif opened:
-            data = self.api.call('GET', f'/albums/{urllib.parse.quote(opened["id"])}/tracks', query)
-            rows = [track_row(item) for item in data.get('items') or []]
-        elif self.tab == 'playlists':
-            data = self.api.call('GET', '/me/playlists', query)
-            rows = [playlist_row(item) for item in data.get('items') or []]
-        elif self.tab == 'albums':
-            data = self.api.call('GET', '/me/albums', query)
-            rows = [album_row((item or {}).get('album')) for item in data.get('items') or []]
-        elif self.tab == 'liked':
-            data = self.api.call('GET', '/me/tracks', query)
-            rows = [track_row((item or {}).get('track')) for item in data.get('items') or []]
-        elif self.tab == 'recent':
-            data = self.api.call('GET', '/me/player/recently-played', {'limit': 50})
-            rows, seen = [], set()
-            for item in data.get('items') or []:
-                row = track_row((item or {}).get('track'))
-                if row and row['uri'] not in seen:  # the same song on repeat is one row
-                    seen.add(row['uri'])
-                    rows.append(row)
-            data = {'total': len(rows)}
-        elif self.tab == 'devices':
-            data = self.api.call('GET', '/me/player/devices')
-            rows = [{'t': item.get('name') or 'A device', 's': item.get('type') or '', 'r': 'Playing here' if item.get('is_active') else '',
-                     'kind': 'device', 'uri': '', 'id': '' if item.get('is_restricted') else item.get('id') or '', 'on': bool(item.get('is_active'))}
-                    for item in data.get('devices') or [] if isinstance(item, dict)]
-            data = {'total': len(rows)}
+        if self.opened:
+            rows, total = self._read_opened(query, kept)
+        elif self.tab in LIBRARY:
+            path, make = LIBRARY[self.tab]
+            data = self.api.call('GET', path, query)
+            rows, total = [make(item) for item in data.get('items') or []], data.get('total')
         else:
-            rows = self._search()
-            data = {'total': len(rows)}
-        total = data.get('total')
+            rows = {'recent': self._read_recent, 'devices': self._read_devices, 'search': self._search}[self.tab]()
+            total = len(rows)
         start = block * BLOCK
         kept['total'] = max(total if type(total) is int else 0, start + len(rows)) if rows or total else 0
         kept['rows'] += [None] * (start + len(rows) - len(kept['rows']))
@@ -459,6 +391,33 @@ class SpotifyService(AccountService):
         self.lists[name] = kept
         while len(self.lists) > 12:  # the oldest lists go
             self.lists.pop(min((key for key in self.lists if key != name), key=lambda key: self.lists[key]['at']))
+
+    def _read_opened(self, query: dict, kept: dict) -> tuple[list, int | None]:
+        opened = urllib.parse.quote(self.opened['id'])
+        if self.opened['kind'] == 'album':
+            data = self.api.call('GET', f'/albums/{opened}/tracks', query)
+            return [track_row(item) for item in data.get('items') or []], data.get('total')
+        try:
+            data = self.api.call('GET', f'/playlists/{opened}/items', {**query, 'additional_types': 'track,episode'})
+        except SpotifyError as error:
+            if error.status not in (403, 404):
+                raise
+            data, kept['note'] = {}, 'Spotify does not show the songs of this list, but Play works'
+        return [track_row(item.get('item') or item.get('track')) for item in data.get('items') or [] if isinstance(item, dict)], data.get('total')
+
+    def _read_recent(self) -> list:
+        data = self.api.call('GET', '/me/player/recently-played', {'limit': 50})
+        rows: dict = {}  # by address: the same song on repeat is one row
+        for item in data.get('items') or []:
+            row = track_row((item or {}).get('track'))
+            if row:
+                rows.setdefault(row['uri'], row)
+        return list(rows.values())
+
+    def _read_devices(self) -> list:
+        return [{'t': item.get('name') or 'A device', 's': item.get('type') or '', 'r': 'Playing here' if item.get('is_active') else '',
+                 'kind': 'device', 'uri': '', 'id': '' if item.get('is_restricted') else item.get('id') or '', 'on': bool(item.get('is_active'))}
+                for item in self.api.call('GET', '/me/player/devices').get('devices') or [] if isinstance(item, dict)]
 
     def _search(self) -> list:
         data = self.api.call('GET', '/search', {'q': self.query.strip(), 'type': 'track,playlist,album', 'limit': SEARCH_LIMIT})
@@ -484,35 +443,32 @@ class SpotifyService(AccountService):
                    'pos': now.get('pos', 0), 'len': now.get('len', 0), 'ok': int(self.api is not None)}
         if note:
             payload['e'] = clip(note, 90)
-        return line(payload)
+        return panel_line(payload)
 
     def list_line(self, busy: bool = False) -> str:
         kept = self._list()
         self.page = min(self.page, self._pages() - 1)
-        rows = [row for row in kept['rows'][self.page * ROWS:(self.page + 1) * ROWS]]
-        head = self.opened['t'] if self.opened else ''
+        rows = [row or GONE for row in kept['rows'][self.page * ROWS:(self.page + 1) * ROWS]]
         note = kept.get('note') or ''
         if not rows and not note and not busy and kept['at']:
-            note = {'devices': 'No device is ready. Open Spotify on your PC or phone.', 'search': 'Nothing found'}.get(self.tab if not self.opened else '', 'Nothing here')
-        for title, second in ((80, 60), (60, 40), (40, 24), (24, 12)):
-            shown, cells = [], []
-            for row in rows:
-                if row is None:
-                    row = {'t': 'Not available', 's': '', 'r': '', 'kind': 'gone', 'uri': ''}
-                cell = {'t': clip(row['t'], title), 's': clip(row['s'], second), 'r': clip(row['r'], 16)}
-                if row['kind'] in ('playlist', 'album'):
-                    cell['p'] = 1
-                if row.get('on') or (row['uri'] and row['uri'] == self.track):
-                    cell['on'] = 1
-                shown.append(row)
-                cells.append(cell)
-            payload = {'tab': TABS.index(self.tab), 'head': clip(head, title), 'open': int(self.opened is not None), 'page': self.page + 1,
-                       'pages': self._pages(), 'busy': int(busy), 'q': self.query, 'note': clip(note, 90), 'rows': cells}
-            text = line(payload)
-            if len(text.encode('utf-8')) <= MAX_LINE - 12:  # room for the number
-                break
-        self._shown_next = [row for row in shown]
-        return text
+            note = 'Nothing here' if self.opened else EMPTY.get(self.tab, 'Nothing here')
+
+        def build(sizes) -> str:
+            title, second = sizes
+            return panel_line({'tab': TABS.index(self.tab), 'head': clip(self.opened['t'] if self.opened else '', title),
+                               'open': int(self.opened is not None), 'page': self.page + 1, 'pages': self._pages(), 'busy': int(busy),
+                               'q': self.query, 'note': clip(note, 90), 'rows': [self._cell(row, title, second) for row in rows]})
+
+        self._shown_next = rows
+        return fit_line(((80, 60), (60, 40), (40, 24), (24, 12)), build, MAX_LINE - 12)  # room for the number
+
+    def _cell(self, row: dict, title: int, second: int) -> dict:
+        cell = {'t': clip(row['t'], title), 's': clip(row['s'], second), 'r': clip(row['r'], 16)}
+        if row['kind'] in ('playlist', 'album'):
+            cell['p'] = 1
+        if row.get('on') or (row['uri'] and row['uri'] == self.track):
+            cell['on'] = 1
+        return cell
 
     def _send(self, busy: bool = False) -> None:
         send = self.send_line

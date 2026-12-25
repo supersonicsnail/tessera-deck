@@ -22,6 +22,7 @@ import threading
 import time
 from pathlib import Path
 
+from config_store import write_atomic
 from platform_linux import BackendUnavailable
 
 log = logging.getLogger(__name__)
@@ -100,7 +101,7 @@ class RemoteDesktop:
     def _token(self) -> str:
         return f'tessera{os.getpid()}x{next(self._counter)}'
 
-    def _address(self, member: str, signature: str, body: tuple):
+    def _call_to(self, member: str, signature: str, body: tuple):
         from jeepney import DBusAddress, new_method_call
         return new_method_call(DBusAddress(PATH, bus_name=BUS, interface=INTERFACE), member, signature, body)
 
@@ -117,7 +118,7 @@ class RemoteDesktop:
         rule = MatchRule(type='signal', interface=REQUEST, member='Response', path=request_path)
         connection.send_and_get_reply(message_bus.AddMatch(rule), timeout=RESPONSE_WAIT)
         with connection.filter(rule) as responses:
-            checked(connection.send_and_get_reply(self._address(member, signature, (*body_before, options)),
+            checked(connection.send_and_get_reply(self._call_to(member, signature, (*body_before, options)),
                                                   timeout=RESPONSE_WAIT))
             try:
                 reply = connection.recv_until_filtered(responses, timeout=wait)
@@ -139,12 +140,7 @@ class RemoteDesktop:
 
     def _save_token(self, token: str) -> None:
         try:
-            temporary = self._record.with_suffix('.tmp')
-            descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # private before the token is in it
-            with os.fdopen(descriptor, 'w', encoding='utf-8') as file:
-                file.write(json.dumps({'restore_token': token}))
-            os.chmod(temporary, 0o600)  # a file left over by that name keeps its old mode through O_CREAT
-            os.replace(temporary, self._record)
+            write_atomic(self._record, json.dumps({'restore_token': token}).encode('utf-8'))  # readable by this user only
         except OSError:
             log.debug('could not remember the remote desktop permission', exc_info=True)
 
@@ -233,10 +229,8 @@ class RemoteDesktop:
             for attempt in (1, 2):
                 self._need_session()
                 try:
-                    from jeepney import DBusAddress, new_method_call
-                    address = DBusAddress(PATH, bus_name=BUS, interface=INTERFACE)
                     checked(self._connection.send_and_get_reply(
-                        new_method_call(address, member, f'o{signature}', (self._session, *arguments)), timeout=EVENT_WAIT))
+                        self._call_to(member, f'o{signature}', (self._session, *arguments)), timeout=EVENT_WAIT))
                     return
                 except BackendUnavailable:
                     raise

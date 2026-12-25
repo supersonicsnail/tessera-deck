@@ -30,6 +30,7 @@ when you export your keys.
 """
 import re
 import base64
+import contextlib
 import hashlib
 import json
 import os
@@ -61,13 +62,22 @@ WARN_CHARS = 100  # the longest banner Tessera takes
 REFUSALS = {501: 'Replay buffer is not running', 502: 'Recording is already paused', 503: 'Recording is not paused',
             506: 'Studio mode is off in OBS'}
 refused_since = None  # the last event refuse_keys answered; None once OBS answers keys itself
-scene_now = ''  # the current program scene, for source keys that name no scene
-recording_now = None  # whether OBS records; None until it says. OBS 33 answers a pause without a recording with success
-volume_wait = {}  # input name -> (dB change gathered while its GetInputVolume is in flight, deadline)
-toggle_wait = {}  # (scene, source) -> deadline while a toggle of that source is in flight
 # OBS messages are a few kB. Whatever answers on the port (OBS closed, another program on it) cannot make
 # this process buffer without end.
 MAX_MESSAGE = 1024 * 1024
+
+
+class State:
+    """What this session knows of OBS, and the keys that wait for it."""
+
+    def __init__(self):
+        self.scene = ''  # the current program scene, for source keys that name no scene
+        self.recording = None  # whether OBS records; None until it says. OBS 33 answers a pause without a recording with success
+        self.volumes = {}  # input name -> (dB change gathered while its GetInputVolume is in flight, deadline)
+        self.toggles = {}  # (scene, source) -> deadline while a toggle of that source is in flight
+
+
+state = State()
 
 
 def tessera(method, path, data=None, timeout=35):
@@ -95,9 +105,25 @@ class Obs:
     """Just enough WebSocket (RFC 6455) for OBS on localhost: text frames, ping and close."""
 
     def __init__(self, port):
-        self.sock = socket.create_connection(('127.0.0.1', port), timeout=5)
+        self.sock = socket.create_connection(('127.0.0.1', port), timeout=ANSWER_SECONDS)
         self.lock = threading.Lock()
         self.buffer = b''
+        self.requests = 0
+        self.ids = threading.Lock()
+        self.pending = {}
+        try:
+            self._upgrade(port)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        """End the connection. The shutdown wakes a thread that waits in recv(); on Linux close() alone does not."""
+        with contextlib.suppress(OSError):
+            self.sock.shutdown(socket.SHUT_RDWR)
+        self.sock.close()
+
+    def _upgrade(self, port):
         key = base64.b64encode(os.urandom(16)).decode()
         self.sock.sendall((f'GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
                            f'Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n'
@@ -109,10 +135,6 @@ class Obs:
         head, self.buffer = self.buffer.split(b'\r\n\r\n', 1)
         if b' 101 ' not in head.split(b'\r\n', 1)[0]:
             raise ConnectionError('OBS refused the connection')
-        self.sock.settimeout(None)
-        self.requests = 0
-        self.ids = threading.Lock()
-        self.pending = {}
 
     def _receive(self):
         data = self.sock.recv(65536)
@@ -186,6 +208,7 @@ class Obs:
         self.send({'op': 1, 'd': identify})
         if self.read().get('op') != 2:
             raise ConnectionError('OBS did not accept the password')
+        self.sock.settimeout(None)  # signed in: from here OBS may stay silent for hours
 
 
 def on_off(active):
@@ -197,6 +220,8 @@ def follow_keys(obs, stop):
     since = newest_event()
     while not stop.is_set():
         reply = tessera('GET', f'/v1/events?since={since}&wait=20')
+        if stop.is_set():  # the session ended during the wait: these keys belong to the next one, or get the warning
+            return
         for event in reply['events']:
             if event['type'] != 'command':
                 continue
@@ -232,31 +257,38 @@ def expire(obs):
         show(error='OBS did not answer')
 
 
+def refuse(reason, key):
+    show(error=reason)
+    warn(reason, [key])
+
+
+SIMPLE = {'record': 'ToggleRecord', 'stream': 'ToggleStream', 'replay': 'SaveReplayBuffer',
+          'virtualcam': 'ToggleVirtualCam', 'transition': 'TriggerStudioModeTransition'}
+PAUSE = {'toggle': 'ToggleRecordPause', 'on': 'PauseRecord', 'off': 'ResumeRecord'}
+
+
 def run(obs, command, args, key=None):
     """One key command becomes one or more OBS requests. Bad args are ignored, like unknown commands."""
     expire(obs)
     args = args if isinstance(args, dict) else {}
-    simple = {'record': 'ToggleRecord', 'stream': 'ToggleStream', 'replay': 'SaveReplayBuffer',
-              'virtualcam': 'ToggleVirtualCam', 'transition': 'TriggerStudioModeTransition'}
-    if command in simple:
-        obs.request(simple[command], then=done, key=key)
+    mode = args.get('mode', 'toggle')
+    if command in SIMPLE:
+        obs.request(SIMPLE[command], then=done, key=key)
     elif command == 'scene' and name_of(args, 'name'):
         obs.request('SetCurrentProgramScene', {'sceneName': args['name']}, done, key=key)
     elif command == 'mute' and name_of(args, 'input'):
         obs.request('ToggleInputMute', {'inputName': args['input']}, done, key=key)
-    elif command == 'pause' and args.get('mode', 'toggle') in ('toggle', 'on') and recording_now is False:
-        show(error='Recording is not running')
-        warn('Recording is not running', [key])
-    elif command == 'pause' and args.get('mode', 'toggle') in ('toggle', 'on', 'off'):
-        obs.request({'toggle': 'ToggleRecordPause', 'on': 'PauseRecord', 'off': 'ResumeRecord'}[args.get('mode', 'toggle')],
-                    then=done, key=key)
-    elif command == 'source' and name_of(args, 'source') and args.get('mode', 'toggle') in ('toggle', 'show', 'hide'):
-        scene = name_of(args, 'scene') or scene_now
-        if scene:
-            set_source(obs, scene, args['source'], args.get('mode', 'toggle'), key)
+    elif command == 'pause' and mode in tuple(PAUSE):  # a tuple: a list as mode is no error there
+        if mode != 'off' and state.recording is False:
+            refuse('Recording is not running', key)
         else:
-            show(error='The current scene is not known yet')
-            warn('The current scene is not known yet', [key])
+            obs.request(PAUSE[mode], then=done, key=key)
+    elif command == 'source' and name_of(args, 'source') and mode in ('toggle', 'show', 'hide'):
+        scene = name_of(args, 'scene') or state.scene
+        if scene:
+            set_source(obs, scene, args['source'], mode, key)
+        else:
+            refuse('The current scene is not known yet', key)
     elif command in ('volume-up', 'volume-down') and name_of(args, 'input') and step_of(args):
         change_volume(obs, args['input'], step_of(args) * (1 if command == 'volume-up' else -1), key)
 
@@ -266,13 +298,13 @@ def set_source(obs, scene, source, mode, key=None):
     busy = (scene, source)
     release = None
     if mode == 'toggle':  # a second toggle while one is in flight would read the old state and undo nothing
-        if toggle_wait.get(busy, 0) > time.monotonic():
+        if state.toggles.get(busy, 0) > time.monotonic():
             return
-        deadline = toggle_wait[busy] = time.monotonic() + ANSWER_SECONDS
+        deadline = state.toggles[busy] = time.monotonic() + ANSWER_SECONDS
 
         def release():  # its own wait only: a late answer must not end the wait of a newer press
-            if toggle_wait.get(busy) == deadline:
-                del toggle_wait[busy]
+            if state.toggles.get(busy) == deadline:
+                del state.toggles[busy]
 
     def set_enabled(item, enabled):
         def finished(answer):
@@ -290,7 +322,7 @@ def set_source(obs, scene, source, mode, key=None):
             return
         if mode == 'toggle':
             obs.request('GetSceneItemEnabled', {'sceneName': scene, 'sceneItemId': item},
-                        lambda state: set_enabled(item, not state.get('sceneItemEnabled')), key=key, refused=release)
+                        lambda answer: set_enabled(item, not answer.get('sceneItemEnabled')), key=key, refused=release)
         else:
             set_enabled(item, mode == 'show')
     obs.request('GetSceneItemId', {'sceneName': scene, 'sourceName': source}, found, key=key, refused=release)
@@ -298,15 +330,15 @@ def set_source(obs, scene, source, mode, key=None):
 
 def change_volume(obs, name, change, key=None):
     """GetInputVolume, then SetInputVolume with the new dB value kept inside OBS's range."""
-    waiting = volume_wait.get(name)
+    waiting = state.volumes.get(name)
     if waiting and waiting[1] > time.monotonic():  # a read is in flight: this press adds to its step
-        volume_wait[name] = (waiting[0] + change, waiting[1])
+        state.volumes[name] = (waiting[0] + change, waiting[1])
         return
     deadline = time.monotonic() + ANSWER_SECONDS
-    volume_wait[name] = (change, deadline)
+    state.volumes[name] = (change, deadline)
 
     def gathered():  # the step for this read; a late answer leaves the wait of a newer press alone
-        return volume_wait.pop(name)[0] if volume_wait.get(name, (0, 0))[1] == deadline else change
+        return state.volumes.pop(name)[0] if state.volumes.get(name, (0, 0))[1] == deadline else change
 
     def got(answer):
         total = gathered()
@@ -362,8 +394,7 @@ def handle(obs, message):
                 entry[4]()
             if then and not entry[2]:  # a key's request, or a step of one: say what OBS refused
                 reason = status.get('comment') or REFUSALS.get(status.get('code')) or f"{data.get('requestType')} failed"
-                show(error=reason)
-                warn(reason, [entry[3]])
+                refuse(reason, entry[3])
             return
         answer, kind = data.get('responseData') or {}, data.get('requestType')
         if then:
@@ -388,25 +419,31 @@ def handle(obs, message):
 
 
 def show_record(active, paused):
-    global recording_now
-    recording_now = bool(active)
+    state.recording = bool(active)
     show(recording=on_off(active), paused=on_off(paused))
 
 
 def show_scene(name):
-    global scene_now
-    scene_now = name if isinstance(name, str) else ''
-    show(scene=scene_now)
+    state.scene = name if isinstance(name, str) else ''
+    show(scene=state.scene)
 
 
 def session():
-    global refused_since, recording_now
     obs = Obs(PORT)
+    try:
+        follow(obs)
+    finally:
+        obs.close()
+
+
+def follow(obs):
+    """Sign in, then show what OBS says and pass keys on, until the connection ends."""
+    global refused_since
     obs.identify()
     refused_since = None  # keys from now on go to OBS; after this session, only newer ones get the warning
-    volume_wait.clear()
-    toggle_wait.clear()
-    recording_now = None
+    state.volumes.clear()
+    state.toggles.clear()
+    state.recording = None
     show(connected='yes')
     for kind in ('GetCurrentProgramScene', 'GetRecordStatus', 'GetStreamStatus'):
         obs.request(kind)
@@ -416,7 +453,7 @@ def session():
     def keys_or_reconnect():
         _guarded(follow_keys, obs, stop)
         if not stop.is_set():  # keys no longer reach OBS: close, so the session starts again
-            obs.sock.close()
+            obs.close()
     keys = threading.Thread(target=keys_or_reconnect, daemon=True)
     keys.start()
     try:

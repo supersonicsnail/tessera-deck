@@ -2,11 +2,15 @@
 import json
 from pathlib import Path
 import sys
+import threading
 import unittest
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'host'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tessera_app
 import tesserad as deck
+from test_plugin_examples import load as load_plugin
 
 CATALOG = json.loads((Path(__file__).resolve().parents[1] / 'host/action_packs.json').read_text(encoding='utf-8'))
 
@@ -18,21 +22,28 @@ class PageTemplateTests(unittest.TestCase):
         self.assertEqual(names, ['Meetings', 'Coding', 'Media', 'Browser', 'OBS', 'Farming Simulator'])
 
     def test_the_obs_page_uses_commands_and_names_the_obs_plugin_has(self):
-        source = (Path(__file__).resolve().parents[1] / 'plugins/obs/main.py').read_text(encoding='utf-8')
+        plugin = load_plugin('obs', {})
         template = next(item for item in CATALOG['page_templates'] if item['name'] == 'OBS')
         steps = [step for key in template['page'] for step in key['actions'] if step['type'] == 'plugin']
         self.assertEqual([step['command'] for step in steps], ['record', 'stream', 'pause', 'replay', 'virtualcam', 'transition'])
         for step in steps:
             self.assertEqual(step['plugin'], 'obs')
-            self.assertIn(f"'{step['command']}'", source.split('def run(', 1)[1], 'a command run() handles')
+            obs = object.__new__(plugin.Obs)
+            obs.pending, obs.ids, obs.request = {}, threading.Lock(), Mock()
+            plugin.run(obs, step['command'], step.get('args'))
+            obs.request.assert_called_once()  # an unknown command, or args the plugin does not take, sends OBS nothing
         status = {key['label']: key['status'] for key in template['page'] if 'status' in key}
         self.assertEqual({label: item['var'] for label, item in status.items()},
                          {'Record': 'obs.recording', 'Stream': 'obs.streaming', 'Pause': 'obs.paused'})
         self.assertEqual(status['Record']['colors'], {'ON': '#FF7070'})
         self.assertEqual(status['Stream']['colors'], {'ON': '#FF7070'})
         labels = [key['label'] for key in template['page']]
-        for name in [item['var'] for item in status.values()] + ['obs.scene']:
-            self.assertIn(f'$(var:{name})', source, 'a name the plugin sets')
+        shown = set()
+        with patch.object(plugin, 'show', side_effect=lambda **values: shown.update(f'obs.{name}' for name in values)):
+            for kind in ('GetCurrentProgramScene', 'GetRecordStatus', 'GetStreamStatus'):
+                obs = Mock(pending={}, ids=threading.Lock())
+                plugin.handle(obs, {'op': 7, 'd': {'requestType': kind, 'requestStatus': {'result': True}}})
+        self.assertLessEqual({item['var'] for item in status.values()} | {'obs.scene'}, shown, 'names the plugin sets')
         self.assertIn('$(var:obs.scene)', labels)
         self.assertIn('More → Plugins', template['description'])
 

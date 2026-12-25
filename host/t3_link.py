@@ -22,9 +22,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import secrets
 import subprocess
-from pathlib import Path
 import threading
 import time
 import urllib.error
@@ -32,18 +30,22 @@ import urllib.parse
 import urllib.request
 import zlib
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import secrets_store
+from account_service import MAX_LINE, fit_line, oauth_answer, panel_line, start_oauth
 
 MAX_LANES = 6               # DECK_T3_MAX in esp/main/deck_model.h
 RECENT_SECONDS = 3 * 3600   # a finished thread stays on the screen this long
 MAX_REPLY = 64 * 1024       # register and token answers are a few hundred bytes
+MAX_ANSWER = 8 * 1024 * 1024  # one answer of the MCP endpoint; a thread's latest messages are far smaller
 MAX_REDIRECT = 4096         # the address the browser lands on after approving, pasted by the user
-MAX_LINE = 1050             # the panel keeps a line in an 1100-byte buffer
 MAX_QUESTIONS = 3           # DECK_T3_QUESTIONS_MAX
 MAX_OPTIONS = 4             # DECK_T3_OPTIONS_MAX
 TEXT_CHUNK = 700            # characters of message text per AD_T3_TEXT line (escaping can grow it)
 TEXT_MAX = 6000             # the longest message the panel scrolls through; longer ones end with a note
+TEXT_PIECES = 64            # the most AD_T3_TEXT lines the panel takes for one message
+TEXT_REST = '\n\n… the rest is in T3 Code'
 SNOOZES = {'1h': 3600, '3h': 3 * 3600}  # and 'morning': the next 9:00 on the host's clock
 MORNING_HOUR = 9
 LIST_EVERY = 2.0            # seconds between thread-list polls
@@ -74,7 +76,7 @@ def _clip(text, size: int) -> str:
 
 
 def _line(payload: dict) -> str:
-    return json.dumps(payload, ensure_ascii=True, separators=(',', ':'))
+    return panel_line(payload, ascii_only=True)
 
 
 def _when(stamp: str) -> float:
@@ -110,7 +112,10 @@ class McpClient:
             with self._open(request, timeout=self.timeout) as reply:
                 self.session = reply.headers.get('Mcp-Session-Id') or self.session
                 kind = reply.headers.get('Content-Type', '')
-                body = reply.read().decode('utf-8', 'replace')
+                raw = reply.read(MAX_ANSWER + 1)
+                if len(raw) > MAX_ANSWER:
+                    raise T3Error(f'T3 Code sent more than {MAX_ANSWER >> 20} MB')
+                body = raw.decode('utf-8', 'replace')
         except urllib.error.HTTPError as error:
             if error.code in (401, 403):
                 raise T3AuthError('T3 Code needs Tessera approved again') from None
@@ -214,14 +219,8 @@ def begin_login(base_url: str, redirect_uri: str, opener=None) -> tuple[str, dic
         raise T3Error(f'T3 Code could not be reached at {base}: {getattr(error, "reason", error)}') from None
     except (ValueError, KeyError, TypeError):
         raise T3Error(f'{base} did not answer like T3 Code. Check the address.') from None
-    verifier = secrets.token_urlsafe(48)
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b'=').decode()
-    state = secrets.token_urlsafe(16)
-    query = urllib.parse.urlencode({'response_type': 'code', 'client_id': client_id, 'redirect_uri': redirect_uri,
-                                    'code_challenge': challenge, 'code_challenge_method': 'S256',
-                                    'scope': 'orchestration:read orchestration:operate', 'state': state})
-    return f'{base}/oauth/mcp/authorize?{query}', {'base': base, 'client_id': client_id, 'verifier': verifier,
-                                                   'state': state, 'redirect_uri': redirect_uri}
+    address, pending = start_oauth(f'{base}/oauth/mcp/authorize', client_id, redirect_uri, 'orchestration:read orchestration:operate')
+    return address, {**pending, 'base': base, 'client_id': client_id}
 
 
 def finish_login(pending: dict, redirected_to: str, opener=None) -> dict:
@@ -232,12 +231,12 @@ def finish_login(pending: dict, redirected_to: str, opener=None) -> dict:
     landed, expected = urllib.parse.urlsplit(redirected_to), urllib.parse.urlsplit(pending['redirect_uri'])
     if (landed.scheme, landed.netloc, landed.path) != (expected.scheme, expected.netloc, expected.path):
         raise T3AuthError('That is not the address T3 Code sent the browser to; paste the one shown after approving')
-    query = urllib.parse.parse_qs(landed.query)
-    if not secrets.compare_digest(query.get('state', [''])[0].encode(), str(pending['state']).encode()):
+    answer = oauth_answer(pending, landed.query)
+    if answer is None:
         raise T3AuthError('That approval belongs to a different sign-in; start again')
-    if 'code' not in query:
-        raise T3AuthError(query.get('error_description', query.get('error', ['T3 Code did not approve']))[0])
-    body = urllib.parse.urlencode({'grant_type': 'authorization_code', 'code': query['code'][0],
+    if 'code' not in answer:
+        raise T3AuthError(answer.get('error_description', answer.get('error', 'T3 Code did not approve')))
+    body = urllib.parse.urlencode({'grant_type': 'authorization_code', 'code': answer['code'],
                                    'redirect_uri': pending['redirect_uri'], 'client_id': pending['client_id'],
                                    'code_verifier': pending['verifier']}).encode()
     request = urllib.request.Request(f"{pending['base']}/oauth/mcp/token", body,
@@ -287,26 +286,21 @@ def pick_threads(threads: list[dict], waiting: set[str], now: float) -> list[dic
     return [dict(thread, _state=state) for state, thread in shown[:MAX_LANES]]
 
 
-def lanes_payload(threads: list[dict], projects: dict, activity: dict) -> str:
-    """AD_T3: one lane per shown thread. `activity` maps a thread id to its latest line of work."""
-    lanes = []
-    for thread in threads:
-        state = thread['_state']
-        stamp = _when(thread.get('updatedAt', ''))
-        lane = {'id': handle(thread['threadId']), 'n': _clip(thread.get('title') or 'Untitled', 48),
-                'p': _clip(projects.get(thread.get('projectId'), ''), 24), 's': STATES[state],
-                'x': _clip(activity.get(thread['threadId'], ''), 72)}
-        if stamp:
-            lane['at'] = _clock(stamp)
-        lanes.append(lane)
-    line = _line({'t3': lanes})
-    for size in (36, 16, 0):  # long non-ASCII text escapes to six bytes a character: shorten rather than be refused
-        if len(line) <= MAX_LINE:
-            break
-        for lane in lanes:
-            lane['x'], lane['n'] = _clip(lane['x'], size), _clip(lane['n'], max(size, 12))
-        line = _line({'t3': lanes})
-    return line
+def lanes_payload(threads: list[dict], projects: dict, activity: dict, **extra) -> str:
+    """AD_T3: one lane per shown thread. `activity` maps a thread id to its latest line of work; `extra` are fields
+    beside the lanes, which must fit the line too."""
+    def build(sizes) -> str:
+        work, title, project = sizes
+        lanes = []
+        for thread in threads:
+            stamp = _when(thread.get('updatedAt', ''))
+            lanes.append({'id': handle(thread['threadId']), 'n': _clip(thread.get('title') or 'Untitled', title),
+                          'p': _clip(projects.get(thread.get('projectId'), ''), project), 's': STATES[thread['_state']],
+                          'x': _clip(activity.get(thread['threadId'], ''), work), **({'at': _clock(stamp)} if stamp else {})})
+        return _line({'t3': lanes, **extra})
+
+    # The last sizes hold six lanes of emoji (twelve bytes each when escaped) and the fields of a history page.
+    return fit_line(((72, 48, 24), (36, 36, 24), (16, 16, 24), (0, 12, 24), (0, 12, 12), (0, 8, 6), (0, 4, 4)), build)
 
 
 def snooze_until(choice: str, now: float) -> str | None:
@@ -334,39 +328,35 @@ def request_key(request: dict) -> str:
 
 def detail_payload(thread: dict, projects: dict, request: dict | None, suggestion: str = '') -> str:
     """AD_T3_DETAIL: the opened thread, its waiting question(s) and T3's suggested next message, if it has one."""
-    payload = {'id': handle(thread['threadId']), 'n': _clip(thread.get('title') or 'Untitled', 60),
-               'p': _clip(projects.get(thread.get('projectId'), ''), 24), 's': STATES[thread['_state']],
-               'r': [_clip(suggestion, 150)] if suggestion.strip() else []}
-    questions = []
-    for question in (request or {}).get('questions', [])[:MAX_QUESTIONS]:
-        questions.append({'h': _clip(question.get('header', ''), 16), 't': _clip(question.get('question', ''), 140),
-                          'o': [_clip(option.get('label', ''), 28) for option in question.get('options', [])[:MAX_OPTIONS]],
-                          **({'m': 1} if question.get('multiSelect') else {})})
-    if questions:
-        payload['q'] = questions
-        payload['k'] = request_key(request)
-    elif payload['r']:
-        payload['k'] = tap_key(suggestion)
-    line = _line(payload)
-    # Non-ASCII text escapes to six bytes a character (twelve for an emoji): shorten step by step rather than send
-    # a line the panel refuses, which would leave the opened thread on "Loading" for good.
-    for text, label, title in ((80, 16, 60), (40, 16, 40), (16, 10, 24), (8, 6, 12), (4, 3, 8)):
-        if len(line) <= MAX_LINE:
-            break
-        payload['n'], payload['p'] = _clip(payload['n'], title), _clip(payload['p'], min(title, 24))
-        payload['r'] = [_clip(reply, title) for reply in payload['r']]
-        for question in questions:
-            question['t'], question['h'] = _clip(question['t'], text), _clip(question['h'], min(text, 16))
-            question['o'] = [_clip(option, label) for option in question['o']]
-        line = _line(payload)
-    return line
+    questions = (request or {}).get('questions', [])[:MAX_QUESTIONS]
+    # The panel refuses the whole line for a question without options, and could not answer it anyway.
+    if not all(question.get('options') for question in questions):
+        questions = []
+
+    def build(sizes) -> str:
+        title, project, reply, text, header, label = sizes
+        payload = {'id': handle(thread['threadId']), 'n': _clip(thread.get('title') or 'Untitled', title),
+                   'p': _clip(projects.get(thread.get('projectId'), ''), project), 's': STATES[thread['_state']],
+                   'r': [_clip(suggestion, reply)] if suggestion.strip() else []}
+        if questions:
+            payload['q'] = [{'h': _clip(question.get('header', ''), header), 't': _clip(question.get('question', ''), text),
+                             'o': [_clip(option.get('label', ''), label) for option in question.get('options', [])[:MAX_OPTIONS]],
+                             **({'m': 1} if question.get('multiSelect') else {})} for question in questions]
+            payload['k'] = request_key(request)
+        elif payload['r']:
+            payload['k'] = tap_key(suggestion)
+        return _line(payload)
+
+    # A line the panel refuses would leave the opened thread on "Loading" for good.
+    return fit_line(((60, 24, 150, 140, 16, 28), (60, 24, 60, 80, 16, 16), (40, 24, 40, 40, 16, 16),
+                     (24, 24, 24, 16, 16, 10), (12, 12, 12, 8, 8, 6), (8, 8, 8, 4, 4, 3)), build)
 
 
 def text_payloads(thread_id: str, text: str) -> list[str]:
     """AD_T3_TEXT lines carrying the latest message, cut where a panel line still holds the escaped piece."""
     text = (text or '').strip()
     if len(text) > TEXT_MAX:
-        text = text[:TEXT_MAX].rstrip() + '\n\n… the rest is in T3 Code'
+        text = text[:TEXT_MAX].rstrip() + TEXT_REST
     pieces, rest = [], text
     while rest:
         size = TEXT_CHUNK
@@ -374,6 +364,8 @@ def text_payloads(thread_id: str, text: str) -> list[str]:
             size -= 40
         pieces.append(rest[:size])
         rest = rest[size:]
+    if len(pieces) > TEXT_PIECES:  # mostly emoji: each takes twelve bytes
+        pieces = [*pieces[:TEXT_PIECES - 1], TEXT_REST]
     pieces = pieces or ['']
     tag = handle(thread_id)
     return [_line({'id': tag, 'i': index, 'n': len(pieces), 't': piece}) for index, piece in enumerate(pieces)]
@@ -629,87 +621,106 @@ class T3Link:
             return self._history_page(cursors[:-1]) if len(cursors) == 2 else self._history_page([0])
         self.cursors, self.next_cursor = cursors, page.get('nextCursor')
         self.history = {handle(t['threadId']): t['threadId'] for t in rows}
-        payload = json.loads(lanes_payload(rows, self.projects, {}))
-        payload.update(history=True, prev=len(cursors) > 1, more=self.next_cursor is not None)
-        self.send('AD_T3', _line(payload))
+        self.send('AD_T3', lanes_payload(rows, self.projects, {}, history=True, prev=len(cursors) > 1,
+                                         more=self.next_cursor is not None))
 
     def act(self, message: dict) -> str:
         """Carry out one tap from the panel. Returns '' or a short reason it could not be done, for a notice."""
-        what, tag = message.get('do'), str(message.get('id', ''))
+        what, tag = str(message.get('do')), str(message.get('id', ''))
         try:
-            if what == 'settled':
-                self._history_page([0])
-                return ''
-            if what == 'older' and self.next_cursor is not None:
-                self._history_page([*self.cursors, self.next_cursor])
-                return ''
-            if what == 'newer' and len(self.cursors) > 1:
-                self._history_page(self.cursors[:-1])
-                return ''
-            if what == 'restore':
-                if tag not in self.history:
-                    return 'Refresh settled threads'
-                self.client.call('t3_thread_organize', {'threadId': self.history.pop(tag), 'action': 'unsettle'})
-                self.listed_at = 0
-                self._history_page(self.cursors)
-                return ''
             if what == 'close':
                 self.close()
                 return ''
-            thread = self._thread(tag)
-            if not thread and tag:
-                # A host that has just started has not listed the threads yet (a panel re-sends the thread it has
-                # open at once), or the thread is newer than the last list: look again before saying it is gone.
-                self.listed_at = self.clock()
-                self._poll(self.listed_at)
-                thread = self._thread(tag)
-            if not thread:
+            if self._act_on_history(what):
+                return ''
+            if what == 'restore':
+                return self._restore(tag)
+            tid = self._find(tag)
+            if not tid:
                 return 'That thread is gone'
-            tid = thread['threadId']
-            if what == 'open':
-                self.width = message.get('w') if type(message.get('w')) is int else 0
-                self.opened, self.opened_key = tid, None
-                self._send_detail(force=True)
-            elif what == 'answer':
-                request = self._request(tid)
-                if not request:
-                    return 'The question was already answered'
-                if tid != self.opened or message.get('k') != request_key(request):
-                    self.opened_key = None  # refresh even if the thread timestamp hasn't changed
-                    return 'The question changed. Please check it again'
-                picks = message.get('a') if isinstance(message.get('a'), list) else []
-                self.client.call('t3_pending_request', {'action': 'respond', 'threadId': tid,
-                                                        'requestId': request['requestId'],
-                                                        'answers': answers_for(request, picks)})
-                self.waiting.discard(tid)
-                self.checked[tid] = 0
-            elif what == 'reply':
-                # 'r': 0 is the suggestion the panel was shown (the full text, not the panel's shortened button)
-                text = str(message.get('t', '')).strip()
-                if message.get('r') == 0 and tid == self.opened and self.offered:
-                    if message.get('k') != tap_key(self.offered) or self.feed.watch(tid) != self.offered:
-                        return 'The suggestion changed. Please check it again'
-                    text = self.offered.strip()
-                if not text:
-                    return 'Nothing to send'
-                self.client.call('t3_thread_send', {'threadId': tid, 'message': text[:4000], 'mode': 'auto'})
-                self.offered = ''
-            elif what == 'settle':
-                self.client.call('t3_thread_organize', {'threadId': tid, 'action': 'settle'})
-            elif what == 'snooze':
-                until = snooze_until(str(message.get('for', '')), self.clock())
-                if not until:
-                    return 'Unknown snooze time'
-                self.client.call('t3_thread_organize', {'threadId': tid, 'action': 'snooze', 'snoozedUntil': until})
-            elif what == 'stop':
-                self.client.call('t3_thread_interrupt', {'threadId': tid, 'reason': 'Stopped from the Tessera panel'})
-            else:
+            if what not in ('open', 'answer', 'reply', 'settle', 'snooze', 'stop'):
                 return 'Unknown T3 action'
-        except ValueError as error:
+            reason = getattr(self, f'_tap_{what}')(tid, message)
+        except (ValueError, T3Error) as error:
             return _clip(error, 60)
-        except T3Error as error:
-            return _clip(error, 60)
-        self.listed_at = 0  # show the result on the next tick
+        if not reason:
+            self.listed_at = 0  # show the result on the next tick
+        return reason
+
+    def _act_on_history(self, what: str) -> bool:
+        """The pages of settled threads."""
+        if what == 'settled':
+            self._history_page([0])
+        elif what == 'older' and self.next_cursor is not None:
+            self._history_page([*self.cursors, self.next_cursor])
+        elif what == 'newer' and len(self.cursors) > 1:
+            self._history_page(self.cursors[:-1])
+        else:
+            return False
+        return True
+
+    def _restore(self, tag: str) -> str:
+        if tag not in self.history:
+            return 'Refresh settled threads'
+        self.client.call('t3_thread_organize', {'threadId': self.history.pop(tag), 'action': 'unsettle'})
+        self.listed_at = 0
+        self._history_page(self.cursors)
+        return ''
+
+    def _find(self, tag: str) -> str | None:
+        if tag and tag not in self.by_handle:
+            # A host that has just started has not listed the threads yet (a panel re-sends the thread it has
+            # open at once), or the thread is newer than the last list: look again before saying it is gone.
+            self.listed_at = self.clock()
+            self._poll(self.listed_at)
+        return self.by_handle.get(tag)
+
+    def _tap_open(self, tid: str, message: dict) -> str:
+        self.width = message.get('w') if type(message.get('w')) is int else 0
+        self.opened, self.opened_key = tid, None
+        self._send_detail(force=True)
+        return ''
+
+    def _tap_answer(self, tid: str, message: dict) -> str:
+        request = self._request(tid)
+        if not request:
+            return 'The question was already answered'
+        if tid != self.opened or message.get('k') != request_key(request):
+            self.opened_key = None  # refresh even if the thread timestamp hasn't changed
+            return 'The question changed. Please check it again'
+        picks = message.get('a') if isinstance(message.get('a'), list) else []
+        self.client.call('t3_pending_request', {'action': 'respond', 'threadId': tid, 'requestId': request['requestId'],
+                                                'answers': answers_for(request, picks)})
+        self.waiting.discard(tid)
+        self.checked[tid] = 0
+        return ''
+
+    def _tap_reply(self, tid: str, message: dict) -> str:
+        # 'r': 0 is the suggestion the panel was shown (the full text, not the panel's shortened button)
+        text = str(message.get('t', '')).strip()
+        if message.get('r') == 0 and tid == self.opened and self.offered:
+            if message.get('k') != tap_key(self.offered) or self.feed.watch(tid) != self.offered:
+                return 'The suggestion changed. Please check it again'
+            text = self.offered.strip()
+        if not text:
+            return 'Nothing to send'
+        self.client.call('t3_thread_send', {'threadId': tid, 'message': text[:4000], 'mode': 'auto'})
+        self.offered = ''
+        return ''
+
+    def _tap_settle(self, tid: str, _message: dict) -> str:
+        self.client.call('t3_thread_organize', {'threadId': tid, 'action': 'settle'})
+        return ''
+
+    def _tap_snooze(self, tid: str, message: dict) -> str:
+        until = snooze_until(str(message.get('for', '')), self.clock())
+        if not until:
+            return 'Unknown snooze time'
+        self.client.call('t3_thread_organize', {'threadId': tid, 'action': 'snooze', 'snoozedUntil': until})
+        return ''
+
+    def _tap_stop(self, tid: str, _message: dict) -> str:
+        self.client.call('t3_thread_interrupt', {'threadId': tid, 'reason': 'Stopped from the Tessera panel'})
         return ''
 
     def start(self, project_id: str, text: str) -> str:

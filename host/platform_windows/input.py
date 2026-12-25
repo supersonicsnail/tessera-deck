@@ -27,7 +27,6 @@ EXTENDED_VK = frozenset({33, 34, 35, 36, 37, 38, 39, 40, 44, 45, 46, 0x5b, 0x5d}
 KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP = 1, 2
 
 
-
 def parse_hotkey(combo):
     return [VK[name] for name in split_hotkey(combo)]
 
@@ -86,13 +85,17 @@ if IS_WINDOWS:
     kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
 
 
+def _send(value, refusal):
+    if user32.SendInput(1, ctypes.byref(value), ctypes.sizeof(value)) != 1:
+        raise OSError(f'Windows refused the {refusal} (check the permissions of Tessera)')
+
+
 def _key(vk=0, scan=0, flags=0):
     if not IS_WINDOWS:
         raise OSError('Hotkeys and typing need Windows')
     value = INPUT(type=1)
     value.ki = KEYBDINPUT(vk, scan, flags, 0, 0)
-    if user32.SendInput(1, ctypes.byref(value), ctypes.sizeof(value)) != 1:
-        raise OSError('Windows refused the key press (check the permissions of Tessera)')
+    _send(value, 'key press')
 
 
 MOUSE_FLAGS = {'left': (0x2, 0x4), 'right': (0x8, 0x10), 'middle': (0x20, 0x40)}
@@ -103,8 +106,7 @@ def _mouse(flags, dx=0, dy=0, data=0):
         raise OSError('Mouse actions need Windows')
     value = INPUT(type=0)
     value.mi = MOUSEINPUT(dx, dy, data & 0xFFFFFFFF, flags, 0, 0)
-    if user32.SendInput(1, ctypes.byref(value), ctypes.sizeof(value)) != 1:
-        raise OSError('Windows refused the mouse input (check the permissions of Tessera)')
+    _send(value, 'mouse input')
 
 
 def send_mouse(op, x=0, y=0, amount=0, press=None):
@@ -142,14 +144,20 @@ def _extended_flag(vk):
 
 
 def send_hotkey(combo):
-    pressed = []
+    pressed, error = [], None
     try:
         for vk in parse_hotkey(combo):
             _key(vk=vk, flags=_extended_flag(vk))
             pressed.append(vk)
-    finally:
-        for vk in reversed(pressed):
+    except OSError as exc:
+        error = exc
+    for vk in reversed(pressed):  # every one, also after a release that failed: Ctrl must not stay down
+        try:
             _key(vk=vk, flags=KEYEVENTF_KEYUP | _extended_flag(vk))
+        except OSError as exc:
+            error = error or exc
+    if error:
+        raise error
 
 
 TEXT_KEYS = {'\n': 0x0D, '\t': 0x09}  # a unicode U+000A is no Enter for browsers and chat boxes: press the real key
@@ -204,10 +212,8 @@ def child_process_names(hwnd):
 
     @callback_type
     def visit(child, _):
-        owner = wintypes.DWORD()
-        user32.GetWindowThreadProcessId(child, ctypes.byref(owner))
         try:
-            names.append(psutil.Process(owner.value).name().lower())
+            names.append(psutil.Process(window_owner(child)).name().lower())
         except (psutil.Error, OSError):
             pass
         return True
@@ -223,14 +229,37 @@ def foreground_context():
     return window_context(hwnd) if hwnd else {'exe': '', 'title': '', 'processes': []}
 
 
-def window_context(hwnd):
+def window_owner(hwnd):
+    """The id of the process a window belongs to."""
     pid = wintypes.DWORD()
     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return pid.value
+
+
+def window_title(hwnd):
     length = min(max(user32.GetWindowTextLengthW(hwnd), 0), 4096)
-    title_buffer = ctypes.create_unicode_buffer(length + 1)
-    user32.GetWindowTextW(hwnd, title_buffer, len(title_buffer))
-    title = title_buffer.value.lower()
-    handle = kernel32.OpenProcess(0x1000, False, pid.value)
+    title = ctypes.create_unicode_buffer(length + 1)
+    user32.GetWindowTextW(hwnd, title, len(title))
+    return title.value
+
+
+def first_window(wanted):
+    """The first top-level window, in front to back order, that `wanted(hwnd)` accepts, or None."""
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def visit(hwnd, _):
+        if wanted(hwnd):
+            found.append(hwnd)
+        return not found
+
+    user32.EnumWindows(visit, 0)
+    return found[0] if found else None
+
+
+def window_context(hwnd):
+    pid, title = window_owner(hwnd), window_title(hwnd).lower()
+    handle = kernel32.OpenProcess(0x1000, False, pid)
     if not handle:
         return {'exe': '', 'title': title, 'processes': []}
     exe = ''
@@ -244,9 +273,8 @@ def window_context(hwnd):
     if exe == FRAME_HOST:
         exe = real_app_exe(exe, child_process_names(hwnd))
     processes = [exe] if exe else []
-    processes += [name for name in child_names(pid.value) if name not in processes]
+    processes += [name for name in child_names(pid) if name not in processes]
     return {'exe': exe, 'title': title, 'processes': processes}
-
 
 
 
@@ -297,22 +325,7 @@ def process_window(process_name):
         return None
     if not pids:
         return None
-    found = []
-    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-
-    @callback_type
-    def visit(hwnd, _):
-        owner = wintypes.DWORD()
-        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
-        if owner.value in pids and user32.IsWindowVisible(hwnd) and user32.GetWindowTextLengthW(hwnd):
-            found.append(hwnd)
-            return False
-        return True
-
-    user32.EnumWindows(visit, 0)
-    return found[0] if found else None
-
-
+    return first_window(lambda hwnd: window_owner(hwnd) in pids and user32.IsWindowVisible(hwnd) and user32.GetWindowTextLengthW(hwnd))
 
 
 SHOW_COMMANDS = {'minimize': 6, 'maximize': 3, 'restore': 9}  # SW_MINIMIZE, SW_MAXIMIZE, SW_RESTORE

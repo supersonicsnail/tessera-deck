@@ -25,23 +25,18 @@ from pathlib import Path
 
 import google_tasks
 import secrets_store
-from account_service import RETRY_SECONDS, AccountService
+from account_service import MAX_LINE, RETRY_SECONDS, AccountService, panel_line
 
 FILE_NAME = 'todo.local.json'
 POLL_SECONDS = 30          # Google is read this often while nothing happens on the panel
 MAX_ITEMS = 40             # DECK_TODO_MAX in esp/main/deck_model.h
 MAX_TITLE = 120            # UTF-8 bytes; the panel keeps 127
-MAX_LINE = 1050            # the panel keeps a line in an 1100-byte buffer
 MAX_PIECES = 16
 
 
 def handle(task_id: str) -> str:
     """The panel's short name for a Google task: eight hex digits, the same every time."""
     return hashlib.sha1(task_id.encode('utf-8')).hexdigest()[:8]
-
-
-def _line(payload: dict) -> str:
-    return json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
 
 
 def panel_items(tasks: list[dict]) -> tuple[list[dict], dict]:
@@ -73,20 +68,21 @@ def list_lines(items: list[dict] | None, ack: int, synced: str, problem: str = '
     """The AD_TODO lines for a list (None: keep the panel's own), cut where a panel line is full."""
     extra = {'ack': ack, **({'at': synced} if synced else {}), **({'e': problem[:90]} if problem else {}), **({'auth': 1} if auth else {})}
     if items is None:
-        return [_line({'i': 0, 'n': 1, 'keep': 1, **extra})]
+        return [panel_line({'i': 0, 'n': 1, 'keep': 1, **extra})]
     pieces, current = [], []
     for item in items:
-        if current and len(_line({'i': 15, 'n': 16, **extra, 'items': current + [item]}).encode('utf-8')) > MAX_LINE:
+        if current and len(panel_line({'i': 15, 'n': 16, **extra, 'items': current + [item]}).encode('utf-8')) > MAX_LINE:
             pieces.append(current)
             current = []
         current.append(item)
     pieces.append(current)
     pieces = pieces[:MAX_PIECES]
-    return [_line({'i': index, 'n': len(pieces), **extra, 'items': piece}) for index, piece in enumerate(pieces)]
+    return [panel_line({'i': index, 'n': len(pieces), **extra, 'items': piece}) for index, piece in enumerate(pieces)]
 
 
 class TodoService(AccountService):
     NAME, FILE_NAME = 'Google Tasks', FILE_NAME
+    Error, AuthError = google_tasks.GoogleError, google_tasks.GoogleAuthError
 
     def __init__(self, folder: Path, log=print, fetch=google_tasks.http_fetch, clock=time.monotonic):
         super().__init__(folder, log, fetch, clock)
@@ -99,23 +95,17 @@ class TodoService(AccountService):
         self.items: list[dict] | None = None  # the last list read from Google
         self.synced = ''                      # HH:MM of that read
         self.sent: tuple | None = None        # what the panel was sent last, to send only changes
+        self.wait_until = 0.0                 # Google is not asked before this: it is away, or asked for a pause
         self.state = {'problem': '', 'auth': False, 'items': [], 'synced': ''}
 
     def set_client(self, client_id: str, client_secret: str) -> None:
-        """The user's own OAuth client from Google Cloud. A different one ends the sign-in made with the old one."""
+        """The user's own OAuth client from Google Cloud."""
         client_id, client_secret = google_tasks.clean_client(client_id, client_secret)
         try:
             sealed = secrets_store.protect(client_secret)
         except OSError as error:
             raise ValueError(f'The client secret could not be stored safely: {error}') from None
-        with self.login_lock:
-            self.pending_login = None
-            data = self.settings()
-            if data.get('client_id') != client_id:
-                self._forget(data.get('token'))
-                data = {}
-            self._forget(data.get('client_secret'))
-            self._save({**data, 'client_id': client_id, 'client_secret': sealed})
+        self._save_client(client_id, client_secret=sealed)
 
     def _client(self, data: dict) -> tuple[str, str]:
         secret = secrets_store.unprotect(data.get('client_secret', '')) if data.get('client_secret') else ''
@@ -125,41 +115,19 @@ class TodoService(AccountService):
 
     def begin_login(self, redirect_uri: str) -> str:
         client_id, _ = self._client(self.settings())
-        address, pending = google_tasks.begin_login(client_id, redirect_uri)
-        with self.login_lock:
-            self.pending_login = dict(pending, started=time.time())
-        return address
+        return self._open_login(*google_tasks.begin_login(client_id, redirect_uri))
 
     def finish_login(self, query: str) -> None:
         """The browser came back to the editor's local address with Google's answer."""
-        if not self.login_waiting():
-            raise google_tasks.GoogleAuthError('The sign-in took too long or was cancelled: start it again')
-        with self.login_lock:
-            pending = self.pending_login
-        data = self.settings()
-        client_id, client_secret = self._client(data)
-        token = google_tasks.finish_login(pending, client_id, client_secret, query, self.fetch)  # no lock over the network
-        try:
-            sealed = secrets_store.protect(token)
-        except OSError as error:
-            raise google_tasks.GoogleError(f'The sign-in could not be stored safely: {error}') from None
-        with self.login_lock:
-            if self.pending_login is not pending:
-                self._forget(sealed)
-                raise google_tasks.GoogleAuthError('The sign-in was cancelled: start it again')
-            self.pending_login = None
-            data = self.settings()
-            self._forget(data.get('token'))
-            self._save({**data, 'token': sealed})
-        self.log('Google Tasks: signed in')
+        self._finish_login(lambda pending: (
+            google_tasks.finish_login(pending, *self._client(self.settings()), query, self.fetch), {}))
 
     def sign_out(self) -> None:
         with self.login_lock:
-            self.pending_login = None
             data = self.settings()
-            token = secrets_store.unprotect(data['token']) if data.get('token') else ''
-            self._forget(data.pop('token', None))
-            self._save(data)
+            sealed = data.get('token')
+            token = secrets_store.unprotect(sealed) if sealed else ''
+            self._clear_login_locked(data)
         if token:
             google_tasks.revoke(token, self.fetch)
 
@@ -171,14 +139,7 @@ class TodoService(AccountService):
             return
         if message['do'] != 'clear' and not (isinstance(message.get('id'), str) and len(message['id']) == 8):
             return
-        try:
-            self.jobs.put_nowait({key: message[key] for key in ('do', 'id', 'n') if key in message})
-        except queue.Full:
-            pass  # the panel sends it again with the next list
-
-    def status(self) -> dict:
-        """For the editor's To-do page."""
-        return {'client_id': self.client_id(), 'signed_in': self.signed_in(), **self.state}
+        self._queue({key: message[key] for key in ('do', 'id', 'n') if key in message})  # lost: the panel sends it again
 
     # --- the thread -----------------------------------------------------------------------------------------------
 
@@ -200,15 +161,15 @@ class TodoService(AccountService):
         stamp = self._stamp()
         if stamp != self.seen_file:  # signed in or out, or another client, from the editor
             self.seen_file = stamp
-            self.tasks, self.items, self.poll_at = None, None, 0.0
+            self.tasks, self.items, self.poll_at, self.wait_until = None, None, 0.0, 0.0
         if self.tasks is None:
             self.tasks = self._make_tasks()
         if self.tasks is not None and self.items is None and self.clock() >= self.poll_at:
-            self._read()  # the ticks name tasks by handle: Google's ids come from a read
-        if self.tasks is not None and self.items is not None:
+            self._read_list()  # the ticks name tasks by handle: Google's ids come from a read
+        if self.tasks is not None and self.items is not None and self.clock() >= self.wait_until:
             changed = self._apply_ops()
-            if self.tasks is not None and (changed or self.clock() >= self.poll_at):
-                self._read()
+            if self.tasks is not None and self.clock() >= self.wait_until and (changed or self.clock() >= self.poll_at):
+                self._read_list()
         self._send()
 
     def _make_tasks(self) -> google_tasks.GoogleTasks | None:
@@ -243,8 +204,10 @@ class TodoService(AccountService):
                 return went
             except google_tasks.GoogleError as error:
                 self._problem(str(error))
-                self.poll_at = self.clock() + RETRY_SECONDS
+                self._pause(error)
                 return went
+            except LookupError:
+                pass  # the list is gone: nothing left to clear, and the next read says so
             self.ops.pop(0)
             self.acked = max(self.acked, op['n'])
             went = True
@@ -254,9 +217,13 @@ class TodoService(AccountService):
         self.log(f'Google Tasks: {error}')
         self.tasks = None
         self._problem(str(error), auth=True)
-        self.poll_at = self.clock() + RETRY_SECONDS
+        self._pause(error)
 
-    def _read(self) -> None:
+    def _pause(self, error: Exception) -> None:
+        """Ask Google nothing for a while, neither the list nor the ticks that wait."""
+        self.poll_at = self.wait_until = self.clock() + max(RETRY_SECONDS, getattr(error, 'wait', 0.0))
+
+    def _read_list(self) -> None:
         self.poll_at = self.clock() + POLL_SECONDS
         try:
             acked = self.acked
@@ -266,7 +233,7 @@ class TodoService(AccountService):
             return
         except (google_tasks.GoogleError, LookupError) as error:
             self._problem(str(error) if isinstance(error, google_tasks.GoogleError) else 'The task list is gone')
-            self.poll_at = self.clock() + RETRY_SECONDS
+            self._pause(error)
             return
         self.items, self.ids = panel_items(tasks)
         self.read_ack = acked  # until now the panel keeps showing its ticks itself: an older list must not undo them

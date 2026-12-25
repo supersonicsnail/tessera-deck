@@ -2,13 +2,10 @@
 (host/dbus_client.py); here is only how the session bus is reached."""
 from __future__ import annotations
 
-from dbus_client import TIMEOUT, Bus
+from dbus_client import Bus
 
 
 class SessionBus(Bus):
-    def __init__(self, timeout: float = TIMEOUT):
-        super().__init__(timeout)
-
     def _open(self):
         from jeepney.io.blocking import open_dbus_connection
         try:

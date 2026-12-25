@@ -7,14 +7,11 @@ docs/USING.md (The Spotify screen) walks through the setup.
 """
 from __future__ import annotations
 
-import base64
-import hashlib
 import json
 import re
-import secrets
-import urllib.error
 import urllib.parse
-import urllib.request
+
+from account_service import http_request, json_answer, oauth_answer, retry_after, start_oauth
 
 AUTH_URL = 'https://accounts.spotify.com/authorize'
 TOKEN_URL = 'https://accounts.spotify.com/api/token'
@@ -23,6 +20,7 @@ SCOPES = ('user-read-playback-state user-modify-playback-state user-read-recentl
           'playlist-read-collaborative user-library-read user-library-modify')
 TIMEOUT = 12
 CLIENT_ID = re.compile(r'[0-9a-f]{32}')
+RATE_SECONDS = 5  # the pause after a 429 that names none
 
 
 class SpotifyError(Exception):
@@ -39,27 +37,7 @@ class SpotifyAuthError(SpotifyError):
 
 def http_fetch(method: str, url: str, body: bytes | None = None, headers: dict | None = None) -> tuple[int, bytes, dict]:
     """One HTTPS request: (status, body, headers). Network trouble raises SpotifyError."""
-    request = urllib.request.Request(url, data=body, method=method, headers=headers or {})
-    try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:  # noqa: S310 - fixed https Spotify addresses
-            return response.status, response.read(), dict(response.headers)
-    except urllib.error.HTTPError as error:
-        return error.code, error.read(), dict(error.headers or {})
-    except (urllib.error.URLError, OSError, ValueError) as error:
-        raise SpotifyError(f'Spotify could not be reached: {getattr(error, "reason", error)}') from None
-
-
-def _json(raw: bytes) -> dict | list:
-    try:
-        data = json.loads(raw.decode('utf-8') or '{}')
-    except (UnicodeDecodeError, ValueError):
-        return {}
-    return data if isinstance(data, (dict, list)) else {}
-
-
-def _fields(raw: bytes) -> dict:
-    data = _json(raw)
-    return data if isinstance(data, dict) else {}
+    return http_request('Spotify', SpotifyError, TIMEOUT, method, url, body, headers)
 
 
 def clean_client(client_id: str) -> str:
@@ -71,20 +49,21 @@ def clean_client(client_id: str) -> str:
 
 def begin_login(client_id: str, redirect_uri: str) -> tuple[str, dict]:
     """The address to open in the browser, and what finish_login needs to check and complete the answer."""
-    verifier = secrets.token_urlsafe(64)
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode('ascii')).digest()).rstrip(b'=').decode('ascii')
-    state = secrets.token_urlsafe(24)
-    query = {'client_id': client_id, 'response_type': 'code', 'redirect_uri': redirect_uri, 'scope': SCOPES, 'state': state,
-             'code_challenge': challenge, 'code_challenge_method': 'S256'}
-    return f'{AUTH_URL}?{urllib.parse.urlencode(query)}', {'verifier': verifier, 'state': state, 'redirect_uri': redirect_uri}
+    return start_oauth(AUTH_URL, client_id, redirect_uri, SCOPES)
+
+
+def _slow_down(headers: dict, reason: str = '') -> SpotifyError:
+    return SpotifyError('Spotify asks Tessera to slow down', 429, reason or 'RATE', retry_after(headers, RATE_SECONDS))
 
 
 def _token(fetch, fields: dict) -> dict:
-    status, raw, _ = fetch('POST', TOKEN_URL, urllib.parse.urlencode(fields).encode('ascii'),
+    status, raw, got = fetch('POST', TOKEN_URL, urllib.parse.urlencode(fields).encode('ascii'),
                            {'Content-Type': 'application/x-www-form-urlencoded'})
-    data = _fields(raw)
+    data = json_answer(raw)
     if status == 200 and data.get('access_token'):
         return data
+    if status == 429:
+        raise _slow_down(got)
     if status in (400, 401) and data.get('error') in ('invalid_grant', 'invalid_client', 'unauthorized_client'):
         raise SpotifyAuthError('The Spotify sign-in is over: sign in again', status)
     raise SpotifyError(f'Spotify did not accept the sign-in ({data.get("error_description") or data.get("error") or status})', status)
@@ -92,13 +71,12 @@ def _token(fetch, fields: dict) -> dict:
 
 def finish_login(pending: dict, client_id: str, query: str, fetch=http_fetch) -> str:
     """The refresh token for the browser's answer (the callback's query string)."""
-    fields = urllib.parse.parse_qs(query.lstrip('?'))
-    state, code = (fields.get('state') or [''])[0], (fields.get('code') or [''])[0]
-    if not pending or not secrets.compare_digest(state.encode('utf-8'), pending.get('state', '').encode('utf-8')):
+    fields = oauth_answer(pending, query)
+    if fields is None:
         raise SpotifyAuthError('This answer is not for the sign-in Tessera started: start it again')
-    if not code:
+    if not fields.get('code'):
         raise SpotifyAuthError('Spotify did not give Tessera access')
-    data = _token(fetch, {'grant_type': 'authorization_code', 'code': code, 'redirect_uri': pending['redirect_uri'],
+    data = _token(fetch, {'grant_type': 'authorization_code', 'code': fields['code'], 'redirect_uri': pending['redirect_uri'],
                           'client_id': client_id, 'code_verifier': pending['verifier']})
     if not data.get('refresh_token'):
         raise SpotifyAuthError('Spotify did not finish the sign-in: start it again')
@@ -138,15 +116,13 @@ class Spotify:
                 self.access_token = ''
                 continue
             if status < 300:
-                return _json(raw)
-            error = _fields(raw).get('error')
+                return json_answer(raw, (dict, list))
+            error = json_answer(raw).get('error')
             error = error if isinstance(error, dict) else {}
             message, reason = str(error.get('message') or ''), str(error.get('reason') or '')
             if status == 401:
                 raise SpotifyAuthError('The Spotify sign-in is over: sign in again', status)
             if status == 429:
-                after = next((value for key, value in got.items() if key.lower() == 'retry-after'), '')
-                wait = float(after) if str(after).isdigit() else 5.0
-                raise SpotifyError('Spotify asks Tessera to slow down', status, reason or 'RATE', max(1.0, wait))
+                raise _slow_down(got, reason)
             raise SpotifyError(message or f'Spotify answered {status}', status, reason)
         raise SpotifyError('Spotify refused the renewed sign-in', 401)

@@ -40,7 +40,7 @@ jobs:
             '^tests/test_(virtual_panel|wifi_link|t3_bridge)\.py$'
             '^tests/(__init__|repo|fakes|host_support|test_t3_link)\.py$'  # what those tests share with the host tests
             # the host's half of the link to the panel
-            '^host/(panel_serial|host_runtime|panel_link|noise_link|t3_service|t3_link)\.py$'
+            '^host/(panel_serial|host_runtime|panel_link|noise_link|account_service|t3_service|t3_link)\.py$'
           )
           if [ "${{ github.event_name }}" = pull_request ]; then
             files=$(git diff --name-only HEAD^1 HEAD)

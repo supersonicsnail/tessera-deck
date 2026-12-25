@@ -27,7 +27,7 @@ import os
 import shutil
 import time
 
-from platform_linux import BackendUnavailable
+from platform_linux import BackendUnavailable, desktop_is
 from platform_linux.base import DesktopBackend
 from platform_linux.keysyms import CONTROL, char_keysym, keysym_number
 from platform_linux.portal import BUTTONS, RemoteDesktop
@@ -90,15 +90,13 @@ def caps_lock_on(leds: str = CAPS_LOCK_LEDS) -> bool | None:
 
 
 def is_plasma(environ=None) -> bool:
-    environ = os.environ if environ is None else environ
-    return 'KDE' in environ.get('XDG_CURRENT_DESKTOP', '').upper().split(':') and shutil.which('kdotool') is not None
+    return desktop_is('KDE', environ) and shutil.which('kdotool') is not None
 
 
 def desktop_windows(environ=None):
     """The window part of a desktop kdotool does not cover: GNOME has the Tessera extension; no other desktop has one
     yet (None)."""
-    environ = os.environ if environ is None else environ
-    if 'GNOME' in environ.get('XDG_CURRENT_DESKTOP', '').upper().split(':'):
+    if desktop_is('GNOME', environ):
         from platform_linux.gnome_windows import GnomeWindows
         return GnomeWindows()
     return None

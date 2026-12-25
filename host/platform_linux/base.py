@@ -5,9 +5,8 @@ A backend turns these calls into the tools of one display server. The key names 
 """
 from __future__ import annotations
 
+from input_common import MOUSE_OPERATIONS  # noqa: F401 - what send_mouse takes
 from platform_linux import BackendUnavailable
-
-MOUSE_OPERATIONS = ('left', 'right', 'middle', 'double', 'scroll', 'move', 'moveto')
 
 
 class DesktopBackend:
