@@ -11,7 +11,7 @@ __pycache__/
 # Left behind when an atomic write of the profile or the runtime state is cut short
 *.tmp
 host/.venv/
-host/.webview-data/
+host/.webview-*/
 host/profiles.json
 host/assets/
 build_first.log

@@ -155,7 +155,7 @@ class ControlServer:
                        'notify': self.notify, 'wifi': self.wifi, 'wifi-pair': self.wifi_pair,
                        'wifi-forget': self.wifi_forget, 'wifi-clear': self.wifi_clear, 'wifi-address': self.wifi_address,
                        'wifi-server': self.wifi_server, 'wifi-scan': self.wifi_scan,
-                       'discord-browse': self.discord_browse}
+                       'discord-browse': self.discord_browse, 'run-actions': self.run_actions}
 
     # --- scoped tokens for plugins -----------------------------------------------------
     def add_grant(self, name, routes, prefix=None, events=False, read=False) -> str:
@@ -337,6 +337,19 @@ class ControlServer:
         if server is not None and not (isinstance(server, str) and server.isascii() and server.isdigit() and len(server) <= 20):
             raise ApiError('server must be a Discord server id')
         return self.daemon.discord.browse(server)
+
+    def run_actions(self, data):
+        """Try a key that is not saved yet: its actions run once, now. Owner only."""
+        from config_check import _check_actions
+        actions = data.get('actions')
+        if not isinstance(actions, list) or not actions:
+            raise ApiError('actions must be a list with at least one step')
+        with self.daemon.state_lock:
+            profiles = self.daemon.config['profiles']
+            pages = profiles[self.daemon.profile]['pages']
+        _check_actions(actions, pages, profiles)
+        self.daemon.try_actions(actions)
+        return {'ok': True}
 
     def snapshot(self):
         daemon = self.daemon

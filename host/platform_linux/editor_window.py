@@ -74,3 +74,12 @@ def open_native_window(url, geometry_of, save_geometry, min_window, root):
     except (ValueError, IndexError):
         pass
     return True
+
+
+def open_page_window(url, opened, size, root):
+    """Show a page in a window of this size until it is closed: True. False when that fails. `opened` is not called:
+    the window belongs to the helper process."""
+    def centred(screen):
+        width, height = min(size[0], screen.width), min(size[1], screen.height)
+        return width, height, screen.x + (screen.width - width) // 2, screen.y + (screen.height - height) // 2
+    return open_native_window(url, centred, lambda geometry: None, (800, 500), root)

@@ -161,3 +161,23 @@ def open_native_window(url, geometry_of, save_geometry, min_window, root):
     except Exception:
         logging.getLogger(__name__).warning('WebView2 window failed; using the browser', exc_info=True)
     return False
+
+
+def open_page_window(url, opened, size, root):
+    """Show a page in a window of this size until it is closed: True. False when that fails.
+    `opened(window)` gets the window, whose hide and show the server uses."""
+    if os.name != 'nt':
+        return False
+    brand_taskbar_identity()
+    try:
+        import webview
+        screen = webview.screens[0]
+        window = webview.create_window('Tessera', url, width=min(size[0], screen.width), height=min(size[1], screen.height),
+                                       background_color='#0A0E10', text_select=True)
+        opened(window)
+        window.events.shown += lambda: activate_window(os.getpid())
+        webview.start(private_mode=True, storage_path=str(root / 'host/.webview-bench'), icon=str(root / 'host/tessera.ico'))
+        return True
+    except Exception:
+        logging.getLogger(__name__).warning('The page window failed; using the browser', exc_info=True)
+    return False

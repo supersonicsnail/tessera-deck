@@ -51,6 +51,7 @@ from todo_service import TodoService
 import discord_rpc
 import google_tasks
 import spotify_api
+import workbench
 from import_review import adapt_to_this_system, export_left_out, redact_secrets, review, strip_executable
 
 WEB = Path(__file__).with_name('editor')
@@ -556,6 +557,7 @@ class Editor(PanelFirmware):
         # The Google Tasks sign-in for the to-do screen, the same way: the host's TodoService reads todo.local.json.
         self.todo = TodoService(self.path.parent, log=lambda text: None)
         self.spotify = SpotifyService(self.path.parent, log=lambda text: None)  # and Spotify's
+        self.key_tester = workbench.KeyTester()
 
     def _raw(self):
         # The file as it is on disk; empty when it is missing or locked, so a restore can still replace it.
@@ -1032,6 +1034,8 @@ COMMANDS = {
     'pick': lambda editor, name, data: editor.pick_file(data),
     'edit-script': lambda editor, name, data: editor.edit_script(data),
     'program': lambda editor, name, data: editor.program_details(data.get('target', '')),
+    'try-key': lambda editor, name, data: editor.key_tester.run(editor, data),
+    'pick-to-open': lambda editor, name, data: workbench.pick_to_open(editor, data),
 }
 UNREACHABLE = {
     **dict.fromkeys(('iconify-search', 'iconify-svg'), 'The icon service could not be reached. Check your internet connection.'),
@@ -1120,7 +1124,8 @@ API_READS = {
     '/api/processes': process_names,
     '/api/programs': lambda editor: editor.programs(),
 }
-CONTENT_TYPES = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml'}
+CONTENT_TYPES = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml',
+                 '.woff2': 'font/woff2'}
 # The accounts whose sign-in ends in the browser: the name on the page, what the panel then shows, the account's own error
 ACCOUNTS = {'todo': ('Google Tasks', 'tasks', google_tasks.GoogleError),
             'spotify': ('Spotify', 'music', spotify_api.SpotifyError)}
@@ -1201,13 +1206,23 @@ class Handler(BaseHTTPRequestHandler):
             return self.image()
         if self.path in API_READS:
             return self.api_read()
+        if path.startswith('/bench/'):
+            return self.bench_file(path.removeprefix('/bench/') or 'index.html')
         files = {'/': 'index.html', '/core.js': 'core.js', '/app.js': 'app.js', '/dialogs.js': 'dialogs.js',
                  '/style.css': 'style.css',
                  '/streamdeck.css': 'streamdeck.css', '/cockpit.css': 'cockpit.css', '/logo-mark.svg': 'logo-mark.svg'}
         if self.path not in files:
             return self.json({'error': 'Not found'}, 404)
-        file = WEB / files[self.path]
-        self.reply(file.read_bytes(), CONTENT_TYPES[file.suffix] + '; charset=utf-8')
+        self.send_file(WEB / files[self.path])
+
+    def send_file(self, file):
+        self.reply(file.read_bytes(), CONTENT_TYPES[file.suffix] + ('' if file.suffix == '.woff2' else '; charset=utf-8'))
+
+    def bench_file(self, name):
+        file = workbench.page_file(WEB / 'bench', name)
+        if not file:
+            return self.json({'error': 'Not found'}, 404)
+        self.send_file(file)
 
     def image(self):
         if not self.may_preview():
@@ -1423,6 +1438,7 @@ def main():
     parser.add_argument('--terminal', action='store_true')
     parser.add_argument('--editor', action='store_true', help='Open the graphical drag-and-drop editor')
     parser.add_argument('--check', action='store_true')
+    parser.add_argument('--bench', action='store_true', help='Open the Workbench')
     parser.add_argument('--no-browser', action='store_true')
     parser.add_argument('--port', type=int, default=0)
     parser.add_argument('--profiles', type=Path)
@@ -1430,6 +1446,8 @@ def main():
     if args.terminal or args.check:
         return subprocess.call([sys.executable, str(ROOT / 'host/tessera_terminal.py')]
                                + (['--check'] if args.check else []), cwd=ROOT)
+    if args.bench:
+        return workbench.run(Editor(args.profiles, Controller()), make_server, ROOT)
     controller = Controller()
     record = ROOT / 'host/editor.local.json'
     build = editor_build_id()

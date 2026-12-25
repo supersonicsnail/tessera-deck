@@ -211,6 +211,7 @@ class TrayApp:
     def __init__(self, controller: Controller | None = None):
         self.controller = controller or Controller()
         self.status: dict = {}
+        self.app_asked: dict[str, float] = {}  # what was started -> when
         self.state: str | None = None
         self.stop = threading.Event()
         self.started = time.monotonic()
@@ -242,14 +243,20 @@ class TrayApp:
             self.warn(exc)
 
     def open_editor(self, *_):
+        self.launch_app('--editor')
+
+    def open_bench(self, *_):
+        self.launch_app('--bench')
+
+    def launch_app(self, what):
         now = time.monotonic()
-        if now - getattr(self, 'editor_asked', -10.0) < 2.0:  # a double click is one request
+        if now - self.app_asked.get(what, -10.0) < 2.0:  # a double click is one request
             return
-        self.editor_asked = now
+        self.app_asked[what] = now
         pythonw = venv_python(ROOT, True)
         executable = str(pythonw if pythonw.is_file() else sys.executable)
         flags = NO_WINDOW | DETACHED
-        subprocess.Popen([executable, str(ROOT / 'host/tessera_app.py'), '--editor'], cwd=ROOT, creationflags=flags)
+        subprocess.Popen([executable, str(ROOT / 'host/tessera_app.py'), what], cwd=ROOT, creationflags=flags)
 
     def host(self, *steps):
         """Run host steps one at a time. A second click while one runs is dropped: two starts made two hosts,
@@ -454,6 +461,7 @@ class TrayApp:
         yield pystray.MenuItem(version_text(self.status), None, enabled=False)
         yield pystray.Menu.SEPARATOR
         yield pystray.MenuItem('Open editor', self.open_editor, default=True)
+        yield pystray.MenuItem('Open the workbench', self.open_bench)
         yield pystray.MenuItem('Profiles', pystray.Menu(self.profile_items), enabled=running)
         yield pystray.MenuItem('Brightness', pystray.Menu(self.brightness_items))
         yield pystray.Menu.SEPARATOR
