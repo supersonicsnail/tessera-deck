@@ -31,19 +31,6 @@ from vp_shots import ROOT, icon_page, layout, send, vp
 SCOREBOARD = ROOT / '.local' / 'scoreboard'
 
 
-class _FixedTime:
-    """vp_shots stamps the panel's clock with the PC's time; a fixed one keeps the pictures the same from run to run."""
-    def __getattr__(self, name):
-        return getattr(time, name)
-
-    @staticmethod
-    def strftime(fmt, *_):
-        return time.strftime(fmt, time.struct_time((2026, 12, 11, 21, 37, 0, 4, 345, -1)))
-
-
-vp_shots.time = _FixedTime()
-
-
 def _settled_advance(self, ms):
     """VirtualPanel.advance, then wait until the panel has done everything due by then (the "settle" command): what is
     drawn no longer depends on how fast this PC is, so a speed change cannot change a picture by timing alone."""

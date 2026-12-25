@@ -24,7 +24,7 @@ CI runs these on every pull request and every push to main. The tool versions ar
 host\.venv\Scripts\python.exe -m pip install ruff==0.17.2 coverage==7.17.0
 host\.venv\Scripts\python.exe -m ruff check host tests tools plugins --select E9,F,B --exclude host/.venv
 host\.venv\Scripts\python.exe -m coverage run --source=host --omit="host/.venv/*,host/tessera_terminal.py" -m unittest discover -s tests -v
-host\.venv\Scripts\python.exe -m coverage report --fail-under=73
+host\.venv\Scripts\python.exe -m coverage report --fail-under=85
 host\.venv\Scripts\python.exe host\tessera_terminal.py --check
 ```
 

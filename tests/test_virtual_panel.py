@@ -1172,6 +1172,33 @@ class SpotifyScreen(PanelCase):
 
 
 @needs_panel
+class LeftOver(PanelCase):
+    panel_options = {'frozen': True}
+
+    @unittest.expectedFailure  # a known fault: remove this line once it is fixed
+    def test_a_mixer_that_changed_just_before_it_opens_leaves_nothing_of_the_screen_before(self):
+        """The bottom of the thread list's "Settled threads" button stays under the faders. On a running clock only when
+        the faders change less than about 20 ms before the mixer opens; with a stepped clock every time."""
+        def faders(count):
+            return 'AD_MIXER ' + json.dumps({'faders': [{'id': f'f{i}', 'name': f'App {i}', 'level': 50, 'color': '#58E09B'}
+                                                        for i in range(count)]}, separators=(',', ':'))
+
+        def view(name, ms):
+            self.link.heartbeat()
+            self.assertAnswer('AD_VIEW ' + name, 'OK')
+            self.panel.sleep(ms)
+        with self.panel.frame_steps():
+            self.link.heartbeat()
+            self.assertAnswer('AD_T3 ' + T3_LANES, 'OK')
+            self.assertAnswer(faders(5), 'OK')
+            view('keys', 2500)
+            view('t3', 600)
+            self.link.send(faders(4))
+            view('mixer', 1500)
+            self.assertEqual(len(self.panel.screenshot().crop((104, 782, 1280, 800)).getcolors(9999)), 1)
+
+
+@needs_panel
 class ScreensAhead(PanelCase):
     """Screens open from pictures drawn ahead in idle scans (view_pictures.cpp). What shows at once, and what stays after
     the widgets were drawn over it, must be what LVGL draws on its own."""

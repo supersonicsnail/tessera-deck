@@ -79,7 +79,7 @@ Use the virtual environment that `Tessera.cmd --setup` creates in `host\.venv`.
 | One test file | `host\.venv\Scripts\python.exe -m unittest discover -s tests -p test_host_actions.py` |
 | Terminal UI self-check | `host\.venv\Scripts\python.exe host\tessera_terminal.py --check` |
 | Lint | `host\.venv\Scripts\python.exe -m ruff check host tests tools plugins --select E9,F,B --exclude host/.venv` |
-| Coverage | `host\.venv\Scripts\python.exe -m coverage run --source=host --omit="host/.venv/*,host/tessera_terminal.py" -m unittest discover -s tests`, then `-m coverage report --fail-under=73` |
+| Coverage | `host\.venv\Scripts\python.exe -m coverage run --source=host --omit="host/.venv/*,host/tessera_terminal.py" -m unittest discover -s tests`, then `-m coverage report --fail-under=85` |
 | JavaScript syntax | `foreach ($f in 'core','app','dialogs') { node --check host/editor/$f.js }` in PowerShell (`node --check` reads only its first file) |
 
 Ruff and coverage are not in `requirements.txt`. Install them with `pip install ruff==0.17.2 coverage==7.17.0`. [CONTRIBUTING.md](../CONTRIBUTING.md) has the exact CI commands.
@@ -210,15 +210,20 @@ GitHub Actions runs these on every pull request and every push to main:
 
 | Workflow, job | What it checks |
 |---|---|
-| `ci.yml`, host | Lint, tests with the 73 % coverage floor, terminal check and dependency audit, on Windows with Python 3.11, 3.12 and 3.14 |
+| `ci.yml`, host | Lint, tests with the 85 % coverage floor, terminal check and dependency audit, on Windows with Python 3.11, 3.12 and 3.14 |
 | `ci.yml`, host-lock | The tests in a clean venv installed from `host/requirements.lock`, on Windows with Python 3.11 and 3.14 |
 | `ci.yml`, firmware-analysis | `cppcheck` on the firmware sources |
-| `ci.yml`, firmware | Firmware build in the ESP-IDF 6.1.1 container, its checks (`tools/fw_check.py`), packaging, native LVGL tests at 1280 x 800 (as drawn, and turned 90° and 270° as on the panel), and the image cache benchmark with `--check` on 7 x 4, 6 x 3 and 8 x 4 keys |
-| `ci.yml`, virtual-panel | The whole firmware on Linux under AddressSanitizer and UndefinedBehaviorSanitizer: the virtual panel, Wi-Fi link and T3 bridge tests ([TESTING.md](TESTING.md)) |
+| `ci.yml`, host-posix | The few host tests that Windows skips |
+| `ci.yml`, firmware | Firmware build in the ESP-IDF 6.1.1 container, its checks (`tools/fw_check.py`) and packaging |
+| `ci.yml`, native | Native LVGL tests at 1280 x 800 (as drawn, and turned 90° and 270° as on the panel), and the image cache benchmark with `--check` on 7 x 4, 6 x 3 and 8 x 4 keys |
+| `ci.yml`, panel-build | Builds the virtual panel, the whole firmware on Linux with AddressSanitizer and UndefinedBehaviorSanitizer, for the next three |
+| `ci.yml`, virtual-panel | The virtual panel, Wi-Fi link and T3 bridge tests ([TESTING.md](TESTING.md)), in three parts at once |
+| `ci.yml`, panel-updates | The tests that install the real firmware image on the virtual panel, over USB and Wi-Fi |
+| `ci.yml`, screenshots | Every panel screen against its picture in `tests/goldens/panel`, to the pixel |
 | `t3-bridge.yml` | The T3 bridge image for amd64 and arm64, when the bridge or the host files in it change; main publishes it |
 | `editor-smoke.yml` | The editor smoke test, when `host/**` or the smoke test changes |
 | `audit.yml` | `pip-audit` on the versions in `host/requirements.lock`, on Windows. It runs when `host/requirements*` changes and every Monday |
 
-A pull request runs the steps of the three firmware jobs (firmware-analysis, firmware and virtual-panel) only when it changes something they build or test: `esp/`, `vendor/`, `VERSION`, a workflow, the T3 bridge, the host's side of the link, or the native and virtual panel tests. The `changes` job at the top of `ci.yml` has the list. A pull request for the host or the docs skips them. The jobs still report, and the host jobs always run in full. Pushes to main and releases build everything.
+A pull request runs the firmware jobs (all of `ci.yml` but host, host-lock and host-posix) only when it changes something they build or test: `esp/`, `vendor/`, `VERSION`, a workflow, the T3 bridge, the host's side of the link, or the native and virtual panel tests and pictures. The `changes` job at the top of `ci.yml` has the list. A pull request for the host or the docs skips them; the host jobs always run in full. Pushes to main and releases build everything.
 
 [VERIFICATION.md](../VERIFICATION.md) says what the checks cover and what nobody has tried on the panel. [RELEASING.md](RELEASING.md) describes the release process. For design background, see [SMARTDECK_COMPARISON.md](SMARTDECK_COMPARISON.md) and [ELGATO_RESEARCH.md](ELGATO_RESEARCH.md).
