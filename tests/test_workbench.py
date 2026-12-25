@@ -77,6 +77,21 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.command('try-key', {'key': {}})[0], 400)
         self.assertEqual(self.get('/api/command/try-key', {'key': {'actions': COPY}})[0], 403)
 
+    def test_a_key_never_types_into_the_page_itself(self):
+        self.editor.key_tester.window = None  # a browser tab, or Linux
+        steps = {'hotkey': {'keys': 'ctrl+z'}, 'text': {'text': 'hi'}, 'window': {'op': 'close'}, 'mouse': {'op': 'left'},
+                 'press': {'id': 1}, 'clipboard': {'text': 'hi', 'paste': True}}
+        with patch.object(self.editor, 'host_call') as call:
+            for kind, more in steps.items():
+                with self.subTest(kind):
+                    code, answer = self.command('try-key', {'key': {'actions': [{'type': 'open', 'target': 'a.exe'}, {'type': kind, **more}]}})
+                    self.assertEqual(code, 400)
+                    self.assertIn('Try it on the panel', answer['error'])
+            call.assert_not_called()
+            for step in ({'type': 'hotkey', 'keys': 'playpause'}, {'type': 'open', 'target': 'a.exe'}, {'type': 'clipboard', 'text': 'hi'}):
+                self.assertEqual(self.command('try-key', {'key': {'actions': [step]}})[0], 200)
+            self.assertEqual(call.call_count, 3)
+
     def test_picking_a_file_or_a_program(self):
         with patch.object(self.editor, 'pick_file', return_value={'path': 'C:\\a.txt'}) as pick, \
                 patch.object(self.editor, 'program_details', return_value={'target': 'C:\\b.exe'}):

@@ -111,6 +111,9 @@ function named(text, context) {
     .filter((answer) => !seen.has(answer.title) && seen.add(answer.title));
 }
 
+/* Without the end of a sentence. */
+const withoutEnd = (text) => text.replace(/[.!?]+$/, '');
+
 const UNITS = { s: 1, m: 60, h: 3600 };
 /* Each rule gets the match and the context, and returns its suggestions (none when it does not fit after all). */
 const RULES = [
@@ -160,15 +163,28 @@ const RULES = [
     },
   ],
   [
+    /^(?:(?:add|set|start)\s+)?(?:an?\s+)?(?:timer\s+(?:for\s+|of\s+)?)?(\d+(?:\.\d+)?)[\s-]*(s|m|h)(?:ec(?:ond)?s?|in(?:ute)?s?|(?:ou)?rs?)?(?:\s+timer)?$/i,
+    ([, amount, unit]) => {
+      const seconds = Math.round(amount * UNITS[unit.toLowerCase()]);
+      return seconds >= 1 && seconds <= 604800
+        ? [add(timerKey(seconds), `Add a ${timerKey(seconds).label.replace(/ timer$/, '')} timer`)]
+        : [];
+    },
+  ],
+];
+/* Rules for words that are used as they are, so these get the text with the . ! or ? at its end. */
+const LITERAL_RULES = [
+  [
     /^(?:rename|call|name)\s+(.+?)\s+(?:to|as|into)\s+(.+)$/i,
-    ([, name, label], context) => {
-      const place = placed(context, trim(name));
+    ([, name, wanted], context) => {
+      const place = placed(context, trim(name)),
+        label = wanted.replace(/\.$/, '').trim();
       return place
         ? [
             {
-              title: `Rename ${place.key.label} to ${label.trim()}`,
+              title: `Rename ${place.key.label} to ${label}`,
               detail: '',
-              do: { kind: 'rename', page: context.page, id: place.id, label: label.trim() },
+              do: { kind: 'rename', page: context.page, id: place.id, label },
             },
           ]
         : [];
@@ -183,6 +199,7 @@ const RULES = [
       const key =
         typed ||
         direct(goal) ||
+        direct(withoutEnd(goal)) ||
         named(trim(goal), context).find((answer) => answer.do.kind === 'add')?.do.key ||
         programKey(goal, context);
       return place && key
@@ -193,15 +210,6 @@ const RULES = [
               do: { kind: 'replace', page: context.page, id: place.id, key },
             },
           ]
-        : [];
-    },
-  ],
-  [
-    /^(?:(?:add|set|start)\s+)?(?:an?\s+)?(?:timer\s+(?:for\s+|of\s+)?)?(\d+(?:\.\d+)?)[\s-]*(s|m|h)(?:ec(?:ond)?s?|in(?:ute)?s?|(?:ou)?rs?)?(?:\s+timer)?$/i,
-    ([, amount, unit]) => {
-      const seconds = Math.round(amount * UNITS[unit.toLowerCase()]);
-      return seconds >= 1 && seconds <= 604800
-        ? [add(timerKey(seconds), `Add a ${timerKey(seconds).label.replace(/ timer$/, '')} timer`)]
         : [];
     },
   ],
@@ -227,16 +235,18 @@ function programKey(text, context) {
 
 /* `context` holds the config, the page and the installed programs. Each answer has a title, a detail and what to `do`. */
 export function read(text, context = {}) {
-  const said = String(text ?? '')
-    .trim()
-    .replace(/[.!?]+$/, '');
+  const typed = String(text ?? '').trim(),
+    said = withoutEnd(typed);
   if (!said) return structuredClone(FALLBACK);
-  const answers = RULES.flatMap(([pattern, answer]) => {
-    const match = pattern.exec(said);
-    return match ? answer(match, context) : [];
-  });
-  const name = trim(said.replace(/^(?:please\s+)?(?:add|open|launch|start|put|press|i want)\s+/i, ''));
-  const exact = direct(name);
+  const follow = (rules, words) =>
+    rules.flatMap(([pattern, answer]) => {
+      const match = pattern.exec(words);
+      return match ? answer(match, context) : [];
+    });
+  const answers = [...follow(RULES, said), ...follow(LITERAL_RULES, typed)];
+  const nameIn = (words) => trim(words.replace(/^(?:please\s+)?(?:add|open|launch|start|put|press|i want)\s+/i, '')),
+    name = nameIn(said),
+    exact = direct(nameIn(typed)) || direct(name); // "ctrl+." needs its dot
   if (exact) answers.push(add(exact));
   if (!answers.length || /^add\s/i.test(said)) answers.push(...named(name, context));
   return structuredClone([...answers.slice(0, MOST - FALLBACK.length), ...FALLBACK]);

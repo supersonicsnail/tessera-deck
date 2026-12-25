@@ -105,6 +105,14 @@ class BenchTest(unittest.TestCase):
         got = self.node('return ' + json.dumps(list(cases)) + '''.map(t=>W.read(t,{programs:[{name:'Office',target:'C:/o/office.exe'}]})[0].do.key?.label??null);''')
         self.assertEqual(dict(zip(cases, got, strict=True)), cases)
 
+    def test_punctuation_that_is_meant(self):
+        got = self.node('''const c=make([key(1,'Chrome')]),read=text=>W.read(text,{config:c,page:'main'})[0].do;
+            const does=text=>{const a=read(text).key.actions[0];return a.text??a.keys??a.target;};
+            return [...['type Hello!','type Really?','write a. b.','make Chrome type Yes!','ctrl+.','press ctrl+.','make Chrome press ctrl+.','make Chrome open youtube.com.',
+              'youtube.com.','ctrl+c.'].map(does),read('rename Chrome to Go!').label,read('rename Chrome to Web.').label,W.read('take a screenshot.')[0].do.key.label];''')
+        self.assertEqual(got, ['Hello!', 'Really?', 'a. b.', 'Yes!', 'ctrl+period', 'ctrl+period', 'ctrl+period', 'https://youtube.com',
+                               'https://youtube.com', 'ctrl+c', 'Go!', 'Web', 'Screenshot'])
+
     def test_mute_one_program(self):
         got = self.node('''const programs=[{name:'Spotify',target:'C:\\\\s\\\\Spotify.exe'},{name:'Discord',target:'C:/d/Update.exe'},{name:'Steam',target:'C:/Steam.lnk'}];
             return ['mute my spotify please','mute discord','mute steam','mute my pc']

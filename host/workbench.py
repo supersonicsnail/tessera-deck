@@ -9,6 +9,7 @@ from platform_support import load
 
 SIZE = (1366, 768)
 PAGE_FILES = ('.html', '.css', '.js', '.woff2')
+MEDIA_KEYS = ('volumemute', 'volumedown', 'volumeup', 'playpause', 'medianext', 'mediaprev', 'mediastop')  # work everywhere
 HIDE_SECONDS = .4  # Windows fades a window out, and gives the focus back only then
 SETTLE_SECONDS = 1  # a program needs a moment to take what the key typed
 
@@ -20,11 +21,22 @@ def page_file(folder, name):
     return file if known and file.is_file() else None
 
 
+def needs_focus(actions):
+    """Whether one of these steps works on the program in front. Pressing another key counts: it may do so too."""
+    def works_on_it(step):
+        kind = step.get('type')
+        if kind == 'hotkey':
+            return str(step.get('keys')).lower() not in MEDIA_KEYS
+        return kind in ('text', 'window', 'mouse', 'press') or (kind == 'clipboard' and bool(step.get('paste')))
+    return any(isinstance(step, dict) and works_on_it(step) for step in actions)
+
+
 class KeyTester:
-    """Runs a key that may not be saved yet. Our window hides meanwhile, or it would catch what the key types."""
+    """Runs a key that may not be saved yet. Our window hides meanwhile, or it would catch what the key types.
+    Where it can't hide, such a key doesn't run: Ctrl+Z would undo the last change on the page itself."""
 
     def __init__(self):
-        self.window = None  # stays None in a browser tab
+        self.window = None  # stays None where we can't hide it: in a browser tab and on Linux
         self.lock = threading.Lock()
 
     def run(self, editor, data):
@@ -32,6 +44,8 @@ class KeyTester:
         actions = key.get('actions') if isinstance(key, dict) else None
         if not isinstance(actions, list) or not actions:
             raise ValueError('This key does nothing yet.')
+        if not self.window and needs_focus(actions):
+            raise ValueError('This key works on the program in front, and that is the Workbench now. Try it on the panel.')
         with self.lock:
             if self.window:
                 self.window.hide()

@@ -195,7 +195,21 @@ canvas {
   right: 360px;
   top: 81px;
   display: flex;
+  align-items: center;
   gap: 4px;
+  max-width: 530px;
+  font-size: 14px;
+  white-space: nowrap;
+  color: #26222e;
+}
+#pages .strip {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+#pages .strip button {
+  flex: none;
 }
 #paper #pages button {
   padding: 6px 11px;

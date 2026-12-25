@@ -9,6 +9,7 @@ import { bench } from './state.js';
 
 const pageRow = document.getElementById('pages'),
   tools = document.getElementById('tools');
+const MOST_NAMED_PAGES = 5; // more would lie over the connection
 
 export function make(tag, props = {}, ...children) {
   const element = Object.assign(document.createElement(tag), props);
@@ -18,30 +19,22 @@ export function make(tag, props = {}, ...children) {
 export const button = (text, onclick) => make('button', { type: 'button', textContent: text, onclick });
 const note = (text) => make('p', { textContent: text });
 
-/* What the buttons were made for. */
 const situation = () => [bench.config, bench.page, bench.turned, bench.asking];
 const isStill = (before) => situation().every((value, i) => value === before[i]);
+let shownFor = [], // the situation that the buttons were drawn for
+  usableIn = []; // the one they may be used in: the same, or the same key with its new name
 
 /* The buttons stay as they are while one is pressed. Leaving the name box saves the name, for example, and the button
-   that was pressed then still has to be there. If anything else changed meanwhile, the click no longer counts. */
+   that was pressed then still has to be there. After any other change a click on an old button does not count. */
 let isPressed = false,
-  isOutdated = false,
-  pressedIn = [];
+  isOutdated = false;
 const paper = document.getElementById('paper');
-paper.addEventListener(
-  'pointerdown',
-  () => {
-    isPressed = true;
-    pressedIn = situation();
-  },
-  true,
-);
+paper.addEventListener('pointerdown', () => (isPressed = true), true);
 paper.addEventListener(
   'click',
   (event) => {
-    const isStale = isPressed && !isStill(pressedIn), // also for the keyboard, while the mouse holds a button down
-      isByMouse = event.detail > 0;
-    if (isStale || (isByMouse && isSecondClick())) event.stopPropagation();
+    const isByMouse = event.detail > 0;
+    if (!isStill(usableIn) || (isByMouse && isSecondClick())) event.stopPropagation();
   },
   true,
 );
@@ -54,10 +47,9 @@ for (const end of ['pointerup', 'pointercancel'])
     }),
   );
 
-let shownFor = []; // the situation that the tools are for
 /* Shows something else in place of the tools, such as a question, until it is answered or the situation changes. */
 function showInstead(...elements) {
-  shownFor = situation();
+  shownFor = usableIn = situation();
   tools.replaceChildren(...elements);
 }
 function backToTools() {
@@ -76,20 +68,29 @@ export function drawPaper() {
   if (isStill(shownFor)) return;
   isOutdated = isPressed || isNaming();
   if (isOutdated) return;
-  shownFor = situation();
-  pageRow.replaceChildren(
-    ...pages(bench.config).map((page, i) =>
-      make('button', {
-        type: 'button',
-        textContent: `Page ${i + 1}`,
-        ariaCurrent: page === bench.page ? 'page' : null,
-        onclick: () => showPage(page),
-      }),
-    ),
-    button('Add a page', addPage),
-  );
+  shownFor = usableIn = situation();
+  drawPages();
   const { turned, asking } = bench;
   tools.replaceChildren(...(!turned ? waysToAdd() : asking ? question(turned, asking) : keyTools(turned)));
+}
+
+/* With many pages the buttons only have room for the number. Even more pages scroll. */
+function drawPages() {
+  const names = pages(bench.config),
+    areMany = names.length > MOST_NAMED_PAGES;
+  const tabs = names.map((page, i) => {
+    const tab = button(areMany ? `${i + 1}` : `Page ${i + 1}`, () => showPage(page));
+    tab.ariaLabel = `Page ${i + 1}`;
+    if (page === bench.page) tab.ariaCurrent = 'page';
+    return tab;
+  });
+  const strip = make('div', { className: 'strip' }, ...tabs);
+  pageRow.replaceChildren(
+    ...(areMany ? [make('span', { textContent: 'Page' })] : []),
+    strip,
+    button('Add a page', addPage),
+  );
+  tabs[names.indexOf(bench.page)]?.scrollIntoView({ block: 'nearest', inline: 'center' });
 }
 
 const waysToAdd = () => [button('Choose a program or file', useFile), button('Use a shortcut', recordShortcut)];
@@ -152,10 +153,11 @@ function nameBox(tile, key) {
   });
   box.onkeydown = ({ key: pressed }) => pressed === 'Enter' && box.blur();
   box.onchange = () => {
-    const label = box.value.trim();
+    const label = box.value.trim(),
+      isUsable = isStill(usableIn);
     if (label) editKey(tile, { label }, 'Renamed');
     else box.value = key.label || '';
-    pressedIn = situation();
+    if (isUsable) usableIn = situation();
   };
   return box;
 }
