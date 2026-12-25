@@ -268,6 +268,13 @@ class TrayApp:
         self.editor_asked = now
         self.launch_app('--editor')
 
+    def open_bench(self, *_):
+        now = time.monotonic()
+        if now - getattr(self, 'bench_asked', -10.0) < 2.0:
+            return
+        self.bench_asked = now
+        self.launch_app('--bench')
+
     @staticmethod
     def launch_app(what):
         pythonw = venv_python(ROOT, True)
@@ -478,6 +485,7 @@ class TrayApp:
         yield pystray.MenuItem(version_text(self.status), None, enabled=False)
         yield pystray.Menu.SEPARATOR
         yield pystray.MenuItem('Open editor', self.open_editor, default=True)
+        yield pystray.MenuItem('Open the workbench', self.open_bench)
         yield pystray.MenuItem('Make keys from Windows', self.make_keys)
         yield pystray.MenuItem('Profiles', pystray.Menu(self.profile_items), enabled=running)
         yield pystray.MenuItem('Brightness', pystray.Menu(self.brightness_items))

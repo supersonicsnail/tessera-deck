@@ -214,10 +214,13 @@
   const nameKeys = keys => keys.split('+').map(key => KEY_WORDS[key] || key[0].toUpperCase() + key.slice(1)).join(' + ');
   const short = value => { const text = String(value ?? '').replace(/\s+/g, ' '); return text.length > 40 ? text.slice(0, 39) + '…' : text; };
 
+  const PROGRAM_NAMES = {'explorer.exe': 'Files', 'wt.exe': 'Terminal', 'code.exe': 'VS Code', 'calc.exe': 'Calculator', 'taskmgr.exe': 'Task Manager', 'msedge.exe': 'Edge'};
   function targetName(target, label) {
     if (/^https?:/i.test(target)) return target.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '');
     if (label) return label;
     if (/^ms-settings:/i.test(target)) return 'Windows Settings';
+    const known = PROGRAM_NAMES[target.toLowerCase()];
+    if (known) return known;
     const file = target.split(/[\\/]/).filter(Boolean).pop() || target, name = file.replace(/\.(exe|lnk)$/i, '');
     return name.charAt(0).toUpperCase() + name.slice(1);
   }

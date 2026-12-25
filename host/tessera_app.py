@@ -1131,6 +1131,11 @@ API_READS = {
 }
 CONTENT_TYPES = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml'}
 GRAB_FILES = ('index.html', 'grab.css', 'model.js', 'words.js', 'desktop-api.js', 'grab.js', 'bricolage.woff2', 'commissioner.woff2')
+SHARED_FILES = ('model.js', 'words.js', 'desktop-api.js')  # the Workbench uses these from the grab folder
+# The pages with a folder of their own: the address -> {file name: its folder in WEB}
+PAGES = {'grab': dict.fromkeys(GRAB_FILES, 'grab'),
+         'bench': {**dict.fromkeys(('index.html', 'bench.css', 'data.js', 'gl.js', 'bench.js', 'rubik.woff2'), 'bench'),
+                   **dict.fromkeys(SHARED_FILES, 'grab')}}
 # The accounts whose sign-in ends in the browser: the name on the page, what the panel then shows, the account's own error
 ACCOUNTS = {'todo': ('Google Tasks', 'tasks', google_tasks.GoogleError),
             'spotify': ('Spotify', 'music', spotify_api.SpotifyError)}
@@ -1211,8 +1216,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.image()
         if self.path in API_READS:
             return self.api_read()
-        if path.startswith('/grab/'):
-            return self.grab_file(path.removeprefix('/grab/') or 'index.html')
+        page, slash, name = path[1:].partition('/')
+        if slash and page in PAGES:
+            return self.page_file(page, name or 'index.html')
         files = {'/': 'index.html', '/core.js': 'core.js', '/app.js': 'app.js', '/dialogs.js': 'dialogs.js',
                  '/style.css': 'style.css',
                  '/streamdeck.css': 'streamdeck.css', '/cockpit.css': 'cockpit.css', '/logo-mark.svg': 'logo-mark.svg'}
@@ -1221,9 +1227,10 @@ class Handler(BaseHTTPRequestHandler):
         file = WEB / files[self.path]
         self.reply(file.read_bytes(), CONTENT_TYPES[file.suffix] + '; charset=utf-8')
 
-    def grab_file(self, name):
-        file = WEB / 'grab' / name
-        if name not in GRAB_FILES or not file.is_file():
+    def page_file(self, page, name):
+        folder = PAGES[page].get(name)
+        file = WEB / (folder or page) / name
+        if not folder or not file.is_file():
             return self.json({'error': 'Not found'}, 404)
         self.reply(file.read_bytes(), 'font/woff2' if file.suffix == '.woff2' else CONTENT_TYPES[file.suffix] + '; charset=utf-8')
 
@@ -1439,16 +1446,31 @@ def serve_with_window(server, opened_in_browser):
 
 
 def run_grab(profiles):
-    """"Make keys from Windows": its own process, server and full-screen window. It leaves the editor's lock and record
-    alone, so both can be open; two that save at once are settled by the revision check in Editor.save."""
-    lock = InstanceLock(ROOT / 'host/grab.local.lock')
-    if not lock.acquire():
-        return  # the shortcut was pressed twice
-    editor = Editor(profiles, Controller())
+    """"Make keys from Windows": a window over the whole screen, with a picture of the desktop."""
+    run_page('grab', profiles, prepare=scan_desktop)
+
+
+def run_bench(profiles):
+    """The Workbench: a normal window."""
+    run_page('bench', profiles, size=(1366, 768))
+
+
+def scan_desktop(editor):
     try:
         editor.grab.scan()  # before our window covers the desktop
     except (ValueError, OSError, RuntimeError) as exc:
         print(f'The desktop could not be read: {exc}', flush=True)
+
+
+def run_page(page, profiles, prepare=None, size=None):
+    """One of PAGES in its own process, server and window. It leaves the editor's lock and record alone, so both can be
+    open; two that save at once are settled by the revision check in Editor.save."""
+    lock = InstanceLock(ROOT / f'host/{page}.local.lock')
+    if not lock.acquire():
+        return  # it is already open, or was asked for twice
+    editor = Editor(profiles, Controller())
+    if prepare:
+        prepare(editor)
     server = make_server(editor)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -1457,10 +1479,10 @@ def run_grab(profiles):
         editor.grab.window, editor.grab.finish = window, window.destroy
 
     def address():
-        return server.launch_url().replace('/#', '/grab/#')
+        return server.launch_url().replace('/#', f'/{page}/#')
 
     try:
-        if not load('editor_window').open_grab_window(address(), opened, ROOT):
+        if not load('editor_window').open_page_window(address(), opened, ROOT, size):
             editor.grab.window, editor.grab.finish = None, server.shutdown
             print('This opens in a browser tab here. Choose Close on the page, or press Ctrl+C, to end it.', flush=True)
             lock.release()  # nobody sees a tab close: the next start must not wait for this one
@@ -1483,6 +1505,7 @@ def main():
     parser.add_argument('--editor', action='store_true', help='Open the graphical drag-and-drop editor')
     parser.add_argument('--check', action='store_true')
     parser.add_argument('--grab', action='store_true', help='Make keys by clicking things on the desktop')
+    parser.add_argument('--bench', action='store_true', help='Open the Workbench')
     parser.add_argument('--no-browser', action='store_true')
     parser.add_argument('--port', type=int, default=0)
     parser.add_argument('--profiles', type=Path)
@@ -1492,6 +1515,8 @@ def main():
                                + (['--check'] if args.check else []), cwd=ROOT)
     if args.grab:
         return run_grab(args.profiles)
+    if args.bench:
+        return run_bench(args.profiles)
     controller = Controller()
     record = ROOT / 'host/editor.local.json'
     build = editor_build_id()

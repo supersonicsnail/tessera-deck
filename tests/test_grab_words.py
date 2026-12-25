@@ -74,8 +74,8 @@ class GrabTest(unittest.TestCase):
             'lock': 'add:Lock PC', 'blender': 'program:Blender', 'open Blender': 'program:Blender', 'screenshot': 'add:Screenshot',
             'swap Steam and Discord': 'swap:1,2', 'switch steam with discord': 'swap:1,2', 'remove Steam': 'remove:1',
             'delete the Discord key': 'remove:2', 'hide the mixer': 'screen:mixer,false', 'show to-do': 'screen:todo,true',
-            'show the Spotify screen': 'screen:spotify,true', '25 minute timer': 'add:25 min', 'timer for 10 min': 'add:10 min',
-            '90 seconds': 'add:90 sec', '1 hour timer': 'add:1 hour', 'make Chrome open youtube.com': 'replace:3,Youtube',
+            'show the Spotify screen': 'screen:spotify,true', '25 minute timer': 'add:25 min timer', 'timer for 10 min': 'add:10 min timer',
+            '90 seconds': 'add:90 sec timer', '1 hour timer': 'add:1 hour timer', 'make Chrome open youtube.com': 'replace:3,Youtube',
             'make Chrome open Blender': 'replace:3,Blender', 'rename Chrome to Web': 'rename:3,Web', 'youtube.com': 'add:Youtube',
             'https://www.bbc.co.uk/news': 'add:Bbc', 'ctrl+shift+m': 'add:Ctrl+Shift+M', 'control + c': 'add:Ctrl+C', 'F13': 'add:F13',
             'type hello': 'add:hello', 'mute mic': 'add:Mute mic', 'volume up': 'add:Volume up', 'next track': 'add:Next track',
@@ -89,6 +89,29 @@ class GrabTest(unittest.TestCase):
         for text, first, short, ending in got:
             with self.subTest(text):
                 self.assertEqual((first, short, ending), (cases[text], True, 'file,shortcut'))
+
+    def test_plain_requests(self):
+        cases = {
+            'lock my pc': 'Lock PC', 'lock my PC': 'Lock PC', 'lock the computer please': 'Lock PC', 'please lock my computer': 'Lock PC',
+            'mute my mic': 'Mute mic', 'turn the volume up': 'Volume up', 'turn down the volume': 'Volume down',
+            'take a screenshot': 'Screenshot', 'zzqx': None, 'zzqx my pc': None, 'turn it off': None, 'take the': None}
+        got = self.node('return ' + json.dumps(list(cases)) + '''.map(t=>W.read(t,{programs:[{name:'Office',target:'C:/o/office.exe'}]})[0].do.key?.label??null);''')
+        self.assertEqual(dict(zip(cases, got, strict=True)), cases)
+
+    def test_mute_one_program(self):
+        got = self.node('''const programs=[{name:'Spotify',target:'C:\\\\s\\\\Spotify.exe'},{name:'Discord',target:'C:/d/Update.exe'},{name:'Steam',target:'C:/Steam.lnk'}];
+            const things=[{name:'Deafen',app:'Discord',key:key(0,'Deafen',{actions:[{type:'button',process:'Discord.exe',name:'Deafen'}]})}];
+            return [['mute spotify',[]],['mute my discord please',things],['mute discord',[]],['mute steam',[]],['mute my pc',things]]
+              .map(([text,things])=>W.read(text,{programs,things}).map(x=>x.do.key).filter(k=>k?.actions[0].target?.startsWith('app:')));''')
+        self.assertEqual([[(key['label'], key['actions'][0]['target']) for key in keys] for keys in got],
+                         [[('Mute Spotify', 'app:Spotify.exe')], [('Mute Discord', 'app:Discord.exe')], [], [], []])
+        for key in got[0] + got[1]:
+            config_check._check_button({**key, 'id': 1}, {'main': []}, {})
+
+    def test_timer_labels_fit(self):
+        got = self.node("return ['25 min timer','168 hours','100001 seconds'].map(t=>{const a=W.read(t)[0];return [a.title,a.do.key.label];});")
+        self.assertEqual(got, [['Add a 25 min timer', '25 min timer'], ['Add a 168 hour timer', '168 hour timer'],
+                               ['Add a 100001 sec timer', '100001 sec']])
 
     def test_nothing_fits(self):
         got = self.node("return ['','qqzzxx','swap a and','remove nothing here'].map(t=>W.read(t,{config:make([]),page:'main'}).map(x=>x.do.kind));")

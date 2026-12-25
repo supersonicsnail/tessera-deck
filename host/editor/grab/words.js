@@ -14,9 +14,9 @@
 
   function timer(seconds) {
     const label = seconds % 60 ? `${seconds} sec` : seconds % 3600 ? `${seconds / 60} min` : `${seconds / 3600} hour`;
-    const name = `timer-${seconds}`;
-    return {label, icon: 'lc:e1e0', color: ORANGE, span: 2, live: `timer:${name}`,
-      actions: [{type: 'timer', name, op: 'toggle', seconds, notify: `${label} timer finished`, sound: true}],
+    const name = `timer-${seconds}`, full = `${label} timer`;
+    return {label: full.length <= 14 ? full : label, icon: 'lc:e1e0', color: ORANGE, span: 2, live: `timer:${name}`,
+      actions: [{type: 'timer', name, op: 'toggle', seconds, notify: `${full} finished`, sound: true}],
       hold_actions: [{type: 'timer', name, op: 'stop'}]};
   }
 
@@ -103,6 +103,14 @@
   const tight = text => plain(text).replace(/ /g, '');
   const trim = text => text.trim().replace(/^(?:the|my|a|an)\s+/i, '').replace(/\s+(?:key|button|please)$/i, '').trim();
 
+  const FILLER = new Set(['my', 'the', 'a', 'an', 'please', 'turn', 'take', 'pc', 'computer']);
+  const VAGUE = new Set(['on', 'off', 'up', 'down', 'away', 'it']); // these say nothing without another word
+  /* The words that matter: "turn the volume up" is "volume up". Empty when nothing useful is left. */
+  function core(text) {
+    const words = plain(text).split(' ').filter(word => !FILLER.has(word));
+    return words.every(word => VAGUE.has(word)) ? '' : words.join(' ');
+  }
+
   /* 0 = no match; higher is better. */
   function score(query, name, extra = '') {
     const wanted = plain(query), own = plain(name), all = `${own} ${plain(extra)}`;
@@ -134,12 +142,23 @@
 
   const add = (key, title = `Add ${key.label}`) => ({title, detail: GrabModel.describe(key), do: {kind: 'add', key}});
 
+  /* "mute discord": a key for that program's own sound. Only an .exe name says which program it is. */
+  function muteProgram(text, context) {
+    const wanted = core(/^(?:un)?mute (.+)$/.exec(core(text))?.[1]);
+    const running = (context.things || []).map(thing => ({name: thing.app, file: thing.key.actions?.[0]?.process}));
+    const listed = (context.programs || []).map(({name, target}) => ({name, file: String(target).split(/[\\/]/).pop()}));
+    const usable = [...running, ...listed].filter(({file}) => /^[\w.-]{1,64}\.exe$/i.test(file) && !/^update\.exe$/i.test(file)); // Update.exe only starts another program
+    const program = best(usable, item => score(wanted, item.name))[0];
+    return program ? [{points: 50, answer: add(audio(`Mute ${program.name}`, 'lc:e1ac', RED, `app:${program.file}`, 'toggle'))}] : [];
+  }
+
   function named(text, context) {
-    const found = [];
-    for (const {key, words} of catalogue()) found.push({points: score(text, key.label, words), answer: add(key)});
-    for (const thing of context.things || []) found.push({points: score(text, thing.name, thing.app) * 1.02, answer: add(thing.key, `Add ${thing.name}`)});
+    const found = muteProgram(text, context), short = core(text);
+    const rate = (name, extra) => Math.max(score(text, name, extra), score(short, name, extra) * .9);
+    for (const {key, words} of catalogue()) found.push({points: rate(key.label, words), answer: add(key)});
+    for (const thing of context.things || []) found.push({points: rate(thing.name, thing.app) * 1.02, answer: add(thing.key, `Add ${thing.name}`)});
     for (const {name, target} of context.programs || []) {
-      found.push({points: score(text, name) * 1.01, answer: {title: `Add ${name}`, detail: `Opens ${name}`, do: {kind: 'program', target, name}}});
+      found.push({points: rate(name) * 1.01, answer: {title: `Add ${name}`, detail: `Opens ${name}`, do: {kind: 'program', target, name}}});
     }
     const seen = new Set();
     return found.filter(entry => entry.points).sort((a, b) => b.points - a.points).map(entry => entry.answer)
@@ -176,7 +195,7 @@
     }],
     [/^(?:(?:add|set|start)\s+)?(?:an?\s+)?(?:timer\s+(?:for\s+|of\s+)?)?(\d+(?:\.\d+)?)[\s-]*(s|m|h)(?:ec(?:ond)?s?|in(?:ute)?s?|(?:ou)?rs?)?(?:\s+timer)?$/i, ([, amount, unit]) => {
       const seconds = Math.round(amount * UNITS[unit.toLowerCase()]);
-      return seconds >= 1 && seconds <= 604800 ? [add(timer(seconds), `Add a ${timer(seconds).label} timer`)] : [];
+      return seconds >= 1 && seconds <= 604800 ? [add(timer(seconds), `Add a ${timer(seconds).label.replace(/ timer$/, '')} timer`)] : [];
     }],
     [/^(?:type|write)\s+(.+)$/is, ([, text]) => [add(textKey(text), `Type “${text}”`)]]
   ];

@@ -24,6 +24,8 @@ Key settings have three tabs, with **Test**, **Copy**, **Paste**, **Clear** and 
 | **Actions** | *Key type* (Normal key or Toggle key), the steps for **Pressed**, **Held** and **Double-press**, **＋ Step …** and *Hold to confirm* |
 | **Live** | *Live gauge* and *Follow PC state* |
 
+To change keys on the workbench, choose **Open the workbench** in the tray menu. Click a part in the tray and it goes straight on the panel. Click a key to turn it over and change it. The editor and the workbench change the same keys.
+
 To make keys by clicking what is on your screen, choose **Make keys from Windows** in the tray menu or press **Ctrl+Alt+K** (Windows only).
 
 Nothing runs in the editor: keys run only when you press them on the panel, or when you choose **Test** on a key and then *Run now on this PC*.
