@@ -24,13 +24,20 @@ export async function checkBench(page, address, profiles, check) {
   await page.locator('#said', {hasText: 'Renamed'}).waitFor({state: 'attached', timeout: 5000});
   await reaches(() => JSON.stringify(saved()).includes('Smoke test mic'), 'Workbench: a new name reaches the file');
 
-  // a part from the tray on an empty place of the first page
+  // A key is taken off, and a part from the tray goes in its place. The page is full after the checks before this one.
   const [first] = Object.keys(saved());
   const key = id => saved()[first].find(item => item.id === id);
-  const empty = page.locator('#hands [data-id^="place-"]', {hasText: /^Empty place/}).first();
-  const place = await empty.getAttribute('data-id'), id = Number(place.slice('place-'.length)) + 1;
-  check(!key(id), 'Workbench: an empty place is empty in the file');
-  await choose(empty);
+  const place = await page.locator('#hands button', {hasText: /^Calculator, row/}).getAttribute('data-id');
+  const id = Number(place.slice('place-'.length)) + 1;
+  const takeOff = async message => {
+    await choose(thing(place));
+    await page.locator('#tools').getByRole('button', {name: 'Take off'}).click();
+    await reaches(() => !key(id), message);
+  };
+  check(key(id)?.label === 'Calculator', 'Workbench: a key is where the file says');
+  await takeOff('Workbench: a key that is taken off leaves the file');
+  await page.locator(`#hands [data-id="${place}"]`, {hasText: /^Empty place/}).waitFor({state: 'attached', timeout: 5000});
+  await choose(thing(place));
   await choose(thing('part-tray sound Mute'));
   await reaches(() => key(id)?.label === 'Mute sound', 'Workbench: a part becomes a key in the file');
   check(key(id)?.actions?.[0]?.type === 'audio', 'Workbench: the new key does what the part says');
@@ -38,7 +45,5 @@ export async function checkBench(page, address, profiles, check) {
   await open();
   check(/^Mute/.test(await thing(place).innerText()), 'Workbench: the new key is there after opening it again');
   check(await page.locator('#hands button', {hasText: /^Smoke test mic/}).count() > 0, 'Workbench: so is the new name');
-  await choose(thing(place));
-  await page.locator('#tools').getByRole('button', {name: 'Take off'}).click();
-  await reaches(() => !key(id), 'Workbench: a key that is taken off leaves the file');
+  await takeOff('Workbench: the new key can be taken off too');
 }

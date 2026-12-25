@@ -898,8 +898,11 @@ std::string verify_image(const std::vector<uint8_t> &image, esp_app_desc_t *desc
 }  // namespace
 
 void sim_ota_boot() {
-    // Partition table: esp/partitions.csv, as the firmware is built with.
-    std::ifstream table(SIM_PARTITIONS);
+    // Partition table: esp/partitions.csv, as the firmware is built with. SIM_PARTITIONS in the environment says where it is
+    // when the panel runs in another checkout than the one it was built in, as in CI.
+    const char *moved = getenv("SIM_PARTITIONS");
+    const char *partitions = moved ? moved : SIM_PARTITIONS;
+    std::ifstream table(partitions);
     std::string line;
     uint32_t next = 0xb000;
     int found = 0;
@@ -930,7 +933,7 @@ void sim_ota_boot() {
             ++found;
         }
     }
-    if (found != 2) { fprintf(stderr, "virtual panel: %s has no ota_0/ota_1\n", SIM_PARTITIONS); exit(2); }
+    if (found != 2) { fprintf(stderr, "virtual panel: %s has no ota_0/ota_1\n", partitions); exit(2); }
 
     // The bootloader's rollback rules (CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE).
     OtaData data = ota_read();
