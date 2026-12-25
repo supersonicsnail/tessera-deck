@@ -142,6 +142,32 @@ export function put(config, page, id, key) {
   return next;
 }
 
+/* A step of a pinned key names another key by its place, and each page may have its own key there. Call this before a
+   move, and the function it gives afterwards: that makes the steps follow, or throws when they can't on every page. */
+function followFromPinned(profile) {
+  const { pinned } = profile,
+    names = Object.keys(profile.pages);
+  const keysAt = (id) => names.map((name) => [...pinned, ...profile.pages[name]].find((key) => key.id === id));
+  const meant = new Map();
+  const remember = (id) => {
+    meant.set(id, keysAt(id));
+    return id;
+  };
+  pinned.forEach((key) => renumber(key, remember));
+  return () => {
+    for (const key of pinned) {
+      renumber(key, (id) => {
+        const before = meant.get(id),
+          now = before.find(Boolean)?.id ?? id;
+        if (keysAt(now).every((found, i) => found === before[i])) return now;
+        throw new Error(
+          `${key.label || 'A key'} works on the key in this place on every page. Change that in the full editor first.`,
+        );
+      });
+    }
+  };
+}
+
 /* Swaps two places. A pinned key moves on every page, so each page's own key makes way for it. */
 export function move(config, page, from, to) {
   checkPlace(from);
@@ -157,7 +183,8 @@ export function move(config, page, from, to) {
   const start = first.id,
     end = inRow(second ? second.id : to, spanOf(first.key)),
     joinsSharedRow = !first.pinned && !second && isBottomRow(end) && isBottomRowShared(next);
-  const newIds = new Map([[start, end]]),
+  const followPinned = followFromPinned(profile),
+    newIds = new Map([[start, end]]),
     swapped = new Set([first.key]);
   first.key.id = end;
   if (second) {
@@ -175,8 +202,8 @@ export function move(config, page, from, to) {
     makeWay(list, pinned, { swapped, covered, vacated: start, numbers });
     list.forEach((key) => renumber(key, (id) => numbers.get(id) ?? id));
   }
-  pinned.forEach((key) => renumber(key, (id) => newIds.get(id) ?? id));
   if (first.key.id === start) throw new Error('This key is too wide for that place.');
+  followPinned();
   if (joinsSharedRow) pinned.push(...own.splice(own.indexOf(first.key), 1));
   return next;
 }

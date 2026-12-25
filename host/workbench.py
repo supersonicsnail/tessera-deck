@@ -53,7 +53,9 @@ def seconds_of(step):
         if pause and '$(' in text:  # filled in when it runs, for example with the clipboard: it may be any length
             return math.inf
         return pause * len(text) / 1000
-    return number('timeout', 5) if kind in ('shell', 'script', 'http') else 0
+    if kind in ('shell', 'script'):
+        return number('timeout', 30)  # the usual times are those of act_shell, act_script and act_http
+    return number('timeout', 5) if kind == 'http' else 0
 
 
 def reason_not_to_try(actions, can_hide):

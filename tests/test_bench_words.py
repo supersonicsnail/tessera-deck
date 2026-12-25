@@ -158,6 +158,16 @@ class BenchTest(unittest.TestCase):
             return [labels(put,'other'),labels(moved),labels(moved,'other'),M.isBottomRowShared(put),M.isBottomRowShared(old),labels(M.put(old,'main',22,key(0,'B')),'other')];''')
         self.assertEqual(got, [{'22': 'B'}, {'23': 'A'}, {'23': 'A'}, True, False, {'25': 'Own'}])
 
+    def test_a_pinned_key_keeps_working_on_the_same_keys(self):
+        got = self.node('''const pin=key(28,'Pin',{actions:[{type:'press',id:1}]}),at=c=>c.profiles.main.pinned.find(k=>k.label==='Pin').actions[0].id;
+            const two=make([key(1,'Files'),key(2,'Browser')],[pin],[key(1,'Copy'),key(2,'Delete')]),before=JSON.stringify(two);
+            const one=make([key(1,'Files'),key(2,'Browser')],[pin]),shared=make([key(2,'Browser')],[key(1,'Shared'),pin],[key(3,'Copy')]);
+            return [fails(()=>M.move(two,'main',1,2)),JSON.stringify(two)===before,at(M.move(two,'main',2,9)),at(M.move(one,'main',1,2)),at(M.move(one,'main',1,9)),
+              at(M.move(shared,'main',1,2)),at(M.move(shared,'main',1,3)),fails(()=>M.move(make([key(2,'A')],[pin]),'main',2,1))];''')
+        self.assertIn('Pin works on the key in this place on every page', got[0])
+        self.assertEqual(got[1:7], [True, 1, 2, 9, 2, 3])
+        self.assertIn('on every page', got[7])  # it pressed nothing there, and would press A now
+
     def test_the_host_takes_every_move_and_every_new_key(self):
         got = self.node('''const c=make([key(1,'Clock',{span:2,live:'clock',actions:[]}),key(5,'B'),key(6,'C',{span:2}),key(9,'D',{span:3}),key(14,'E')],[key(28,'Home'),key(22,'Wide',{span:2})],[key(1,'X'),key(7,'Y'),key(21,'Z')]);
             const moved=[],keys=[key(0,'N'),key(0,'N',{span:2}),key(0,'N',{span:2,live:'date',actions:[]})];
