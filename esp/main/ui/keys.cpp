@@ -218,7 +218,8 @@ static bool is_image(const char *icon) { return !strncmp(icon, "im:", 3); }
 /* The host may believe the panel still has it (the cache dropped it): ask for it again, once per layout and minute.
  * Each rebuild while images stream in would ask again and crowd out touches. */
 static void ask_image(const char *icon) {
-    EXT_RAM_BSS_ATTR static char asked[DECK_MAX_BUTTONS][64];
+    constexpr size_t NameSize = 64;
+    EXT_RAM_BSS_ATTR static char asked[DECK_MAX_BUTTONS][NameSize];
     static uint32_t layout = 0, since = 0;
     if (layout != deck_model_buttons_version() || millis() - since > AskAgainMs) {
         memset(asked, 0, sizeof(asked));
@@ -226,9 +227,9 @@ static void ask_image(const char *icon) {
         since = millis();
     }
     for (auto &entry : asked) {
-        if (!strncmp(entry, icon, sizeof(entry) - 1)) return;
+        if (!strncmp(entry, icon, NameSize - 1)) return;
         if (entry[0]) continue;
-        snprintf(entry, sizeof(entry), "%s", icon);
+        snprintf(entry, NameSize, "%s", icon);
         send("{\"type\":\"image\",\"id\":\"%.60s\"}", icon);
         return;
     }
