@@ -63,6 +63,8 @@ static const char *TAG = "frame";
 /* A turned stripe should take well under a millisecond: one that takes longer than this is counted (ppaTimeouts in
  * FQ_TRACE) and waited for all the same, see transfer_wait. */
 #define PPA_TIMEOUT_MS   100
+/* After this long it never ends. Below the task watchdog's 5 s, so the log names the cause. */
+#define STALL_MS         3000
 /* A scan takes 16.7 ms. This only stops a stuck panel from freezing the UI for good. */
 #define SCAN_TIMEOUT_MS  100
 /* The pacer looks for a new end of scan on every pass of the LVGL task's loop (which the end of scan wakes, see
@@ -228,17 +230,35 @@ static IRAM_ATTR bool on_scan_done(esp_lcd_panel_handle_t panel, esp_lcd_dpi_pan
 
 /* --------------------------------------------------------------------------------------------------- helpers */
 
-/* A late callback still owns the buffer and its semaphore. Never return it to the next frame.
- * Fail closed even during startup, before the UI task is covered by the watchdog. */
+/* Set before the restart when not one transfer of this boot ever ended. RTC RAM keeps it over a restart, not over a
+ * power cut. */
+#define STALLED_AT_START 0x5354414CU
+static RTC_NOINIT_ATTR uint32_t s_stall_mark;
+static bool s_transfer_done; /* this boot */
+
+bool frame_pipe_stalled_at_start(void)
+{
+    const bool stalled = s_stall_mark == STALLED_AT_START;
+    s_stall_mark = 0; /* the start after the next one tries the screen again */
+    return stalled;
+}
+
+/* A late callback still owns the buffer and its semaphore, so it is never returned to the next frame: a transfer that
+ * does not end restarts the panel, also during startup, before the watchdog covers the UI task. */
 static void transfer_wait(pipe_t *pipe, SemaphoreHandle_t sem)
 {
-    if (xSemaphoreTake(sem, pdMS_TO_TICKS(PPA_TIMEOUT_MS)) == pdTRUE) return;
+    if (xSemaphoreTake(sem, pdMS_TO_TICKS(PPA_TIMEOUT_MS)) == pdTRUE) {
+        s_transfer_done = true;
+        return;
+    }
     ++pipe->stats.ppa_timeouts;
     ESP_LOGW(TAG, "a copy takes longer than %d ms", PPA_TIMEOUT_MS);
-    if (xSemaphoreTake(sem, pdMS_TO_TICKS(5000)) != pdTRUE) {
+    if (xSemaphoreTake(sem, pdMS_TO_TICKS(STALL_MS)) != pdTRUE) {
         ESP_LOGE(TAG, "display transfer stalled");
+        if (!s_transfer_done) s_stall_mark = STALLED_AT_START;
         abort();
     }
+    s_transfer_done = true;
 }
 
 static void copies_wait(pipe_t *pipe, int n);

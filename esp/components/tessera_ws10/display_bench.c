@@ -140,7 +140,7 @@ static void copy_wait(SemaphoreHandle_t done)
 {
     if (xSemaphoreTake(done, pdMS_TO_TICKS(COPY_SLOW_MS)) == pdTRUE) return;
     ESP_LOGW(TAG, "a copy takes longer than %d ms", COPY_SLOW_MS);
-    if (xSemaphoreTake(done, pdMS_TO_TICKS(5000)) != pdTRUE) {
+    if (xSemaphoreTake(done, pdMS_TO_TICKS(3000)) != pdTRUE) {
         ESP_LOGE(TAG, "benchmark transfer stalled");
         abort();
     }

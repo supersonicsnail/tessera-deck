@@ -535,6 +535,10 @@ lv_display_t *bsp_display_start_with_config(const bsp_display_cfg_t *cfg)
         ESP_LOGE(TAG, "I2C bus not opened");
         return NULL;
     }
+    if (frame_pipe_stalled_at_start()) {
+        ESP_LOGE(TAG, "The screen took no picture on the last start: running without it until the next restart");
+        return headless_start(cfg);
+    }
     esp_lcd_panel_io_handle_t io = NULL;
     esp_lcd_panel_handle_t panel = NULL;
     if (screen_new(&io, &panel) != ESP_OK) {

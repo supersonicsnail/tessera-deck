@@ -35,6 +35,9 @@ typedef struct {
  * with two frame buffers. */
 esp_err_t frame_pipe_start(esp_lcd_panel_handle_t panel, int32_t panel_w, int32_t panel_h, lv_display_rotation_t rotation,
                            uint32_t stripe_lines, uint32_t buffer_caps, lv_display_t **out);
+/* True once after a start on which no transfer to the screen ever ended. The caller then starts without the screen, so
+ * the host link stays up instead of the panel restarting in a loop. */
+bool frame_pipe_stalled_at_start(void);
 /* How long ago the panel's last end of scan was: a frame begun late in a scan ends after the next. */
 uint32_t frame_pipe_scan_age_us(void);
 /* Switches between 90 and 270 degrees live. Call with the LVGL display lock held; marks both frame buffers dirty. */
