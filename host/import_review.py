@@ -16,7 +16,7 @@ DOCUMENT_SUFFIXES = ('.txt', '.pdf', '.md')
 WEB_TARGET = re.compile(r'(?i)^(https?://|mailto:|ms-settings:|steam://|spotify:|discord://)')
 # A plugin command controls an outside system (a smart home, a stream), so it counts like a web request. So does a
 # Home Assistant step: this version skips it, and the Wi-Fi beta's panel sends it to the smart home.
-EXECUTABLE_KINDS = ('shell', 'script', 'http', 'plugin', 'homeassistant', 'button')
+EXECUTABLE_KINDS = ('shell', 'script', 'http', 'plugin', 'homeassistant')
 SECRET_SETTING = re.compile(r'(?i)token|secret|password|api.?key')
 MAX_LISTED = 200
 PROGRAM = re.compile(rf'[A-Za-z0-9_.-]{{1,35}}{SUFFIX}')  # a name in panel.apps, as config_check
@@ -90,8 +90,6 @@ def _classify(action):
         return 'medium', 'calls ' + detail
     if kind == 'plugin':
         return 'medium', f"runs plugin {str(action.get('plugin', ''))[:60]}.{str(action.get('command', ''))[:60]}"
-    if kind == 'button':
-        return 'medium', f"presses {str(action.get('name', ''))[:60]} in {str(action.get('process', ''))[:60]}"
     if kind == 'homeassistant':
         return 'medium', f"calls Home Assistant {str(action.get('action', ''))[:64]} when the file runs on the Wi-Fi beta"
     if kind == 'open':

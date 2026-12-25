@@ -58,6 +58,8 @@ host/            The host, for Windows and Linux
   live_state.py, pc_state.py, ambient.py               Counters, timers, PC state, idle screen
   deck_assets.py       Icons and images
   editor/              Editor front end (index.html, core.js, app.js, dialogs.js, CSS)
+  editor/bench/        The Workbench's page: JavaScript modules, started by start.js; state.js holds what the bench knows
+  workbench.py         The Workbench's own process and window, and trying a key
 plugins/         Plugins (example-uptime is the working reference, see PLUGINS.md)
 docs/            User guides, features, protocol, plugin guide, release process, roadmap, images
 docker/          The T3 bridge for a home server (WIFI.md)

@@ -6,6 +6,9 @@
 * {
   box-sizing: border-box;
 }
+[hidden] {
+  display: none !important;
+}
 html,
 body {
   margin: 0;
@@ -68,7 +71,6 @@ canvas {
   white-space: pre;
   visibility: hidden;
   box-shadow: 3px 5px 8px #0b221a66;
-  clip-path: none;
 }
 #tag:before {
   content: '';
@@ -99,13 +101,13 @@ canvas {
 #fail {
   position: fixed;
   inset: 0;
-  display: none;
+  display: grid;
   place-content: center;
   color: #fff;
   font-size: 18px;
   text-align: center;
 }
-/* The paper on the bench. Its size is the drawing's own (1366 x 768); bench.js scales it with the picture. */
+/* The paper on the bench. Its size is the drawing's own (1366 x 768); frame.js scales it with the picture. */
 #paper {
   position: fixed;
   left: 0;
@@ -209,7 +211,6 @@ canvas {
   background: #26222e;
   color: #fff;
 }
-#more,
 #tools {
   left: 1032px;
   top: 452px;
@@ -218,12 +219,6 @@ canvas {
   flex-wrap: wrap;
   gap: 9px;
 }
-#more[hidden],
-#tools[hidden],
-#answers[hidden] {
-  display: none;
-}
-#more p,
 #tools p {
   margin: 0;
   width: 100%;
@@ -246,7 +241,4 @@ canvas {
 #paper #message.problem {
   background: #a82a14;
   color: #fff;
-}
-#message[hidden] {
-  display: none;
 }

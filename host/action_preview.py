@@ -110,10 +110,6 @@ def _set(action, variables):
     return f'Set variable {action["variable"]} to "{_clip(substitute(str(action.get("value", "")), variables))}"'
 
 
-def _button(action, variables):
-    return f'Press "{_clip(action["name"])}" in {action["process"].removesuffix(".exe")}'
-
-
 def _toggle(action, variables):
     name = action['variable']
     return f'Switch variable {name} to "{toggled(action, variables.get("var:" + name))}"'
@@ -173,7 +169,7 @@ def _window(action, variables):
 # The words for each step type; Daemon.act_<type> in tesserad.py runs it. 'open' and 'http' also need what _step has.
 WORDS = {
     'hotkey': _hotkey, 'text': _text, 'shell': _shell, 'script': _script, 'profile': _profile, 'set': _set,
-    'toggle': _toggle, 'button': _button, 'audio': _audio, 'remote_media': _remote_media, 'mouse': _mouse, 'counter': _counter,
+    'toggle': _toggle, 'audio': _audio, 'remote_media': _remote_media, 'mouse': _mouse, 'counter': _counter,
     'timer': _timer, 'clipboard': _clipboard, 'window': _window,
     'delay': lambda action, _: f'Wait {action.get("ms", 100) / 1000:g} s',
     'page': lambda action, _: f'Go to page "{action["page"]}"',

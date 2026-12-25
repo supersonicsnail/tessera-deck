@@ -1,0 +1,178 @@
+/* What people do on the bench: use a part, move a key, take it off, turn it over, hide a screen. */
+import { describe } from './describe.js';
+import { commit, showKeys } from './history.js';
+import { attempt, say } from './message.js';
+import * as model from './model.js';
+import { fly, nudge, refuseToHide, socketOf } from './motion.js';
+import { parts } from './parts.js';
+import * as pc from './pc.js';
+import { click, thud } from './sound.js';
+import { animate, bench, calm, changed } from './state.js';
+import { nameOf, tileAt, turnOver } from './tiles.js';
+
+const idOf = (place) => place + 1; // model.js counts places from 1
+const PART_ON_TRAY_Z = 14;
+let backTimer = 0; // puts a key back by itself after it was changed
+
+/* ---- the mat ---- */
+export function turnKey(tile) {
+  clearTimeout(backTimer);
+  if (bench.turned) bench.turned.isWaiting = false;
+  bench.asking = null;
+  bench.turned = tile;
+  click();
+  changed();
+}
+/* Puts the turned key back in its place. Also forgets the question that was asked. */
+export const putBack = () => turnKey(null);
+
+/* The next part is for something: a chosen place, or the turned key's next step or hold. Null: never mind. */
+export function askFor(use, place) {
+  bench.asking = use && { use, place };
+  changed();
+}
+/* A click on an empty place chooses it; another click lets it go. */
+export function choosePlace(place) {
+  const wasChosen = bench.asking?.place === place;
+  putBack();
+  if (!wasChosen) askFor('place', place);
+}
+
+/* ---- using a part ---- */
+/* Every way of choosing something ends here: the tray, the writing line, a file, a shortcut.
+   Without a `place` the bench decides. `flight` is {part, from}: what flies there, and from where. */
+export function useKey(key, place = null, flight = null) {
+  const { asking, turned } = bench;
+  bench.asking = null;
+  if (place === null && asking && asking.use !== 'place') return addToKey(key, asking);
+  const chosen = place ?? asking?.place ?? turned?.place;
+  if (chosen !== undefined) return putKey(key, chosen, flight);
+
+  const existing = model.find(bench.config, key);
+  if (existing) return pointOut(key, existing);
+  const empty = model.firstEmpty(bench.config, bench.page, key.span);
+  if (empty) return putKey(key, empty - 1, flight);
+  const added = model.addPage(bench.config);
+  commit(
+    { config: model.put(added.config, added.page, 1, key), page: added.page },
+    `That page was full. ${key.label} is on a new page`,
+  );
+}
+
+function addToKey(key, { use, place }) {
+  const old = parts[tileAt[place].part].key,
+    changes =
+      use === 'hold' ? { hold_actions: key.actions } : { actions: [...(old.actions || []), ...(key.actions || [])] };
+  editKey(tileAt[place], changes, (use === 'hold' ? 'When held: ' : 'Then: ') + describe(key));
+}
+
+function pointOut(key, { page, id }) {
+  bench.page = page;
+  showKeys();
+  nudge(tileAt[id - 1]);
+  say(`${key.label} is already on your panel`);
+}
+
+function putKey(key, place, flight) {
+  const old = tileAt[place],
+    config = model.put(bench.config, bench.page, idOf(place), key);
+  if (old && flight) old.isWaiting = true;
+  commit({ config }, old ? `${nameOf(old)} is now ${key.label}` : `${key.label} is on your panel`);
+  if (flight) flyTo(tileAt[place], flight, !old);
+}
+
+function flyTo(tile, { part, from }, isNew) {
+  if (isNew) {
+    // The part itself becomes the tile
+    const [x, y, z] = from;
+    Object.assign(tile, { x, y, z: z + 60 });
+    return animate();
+  }
+  const isTurned = tile === bench.turned;
+  const land = () => {
+    tile.isWaiting = false;
+    if (tile !== bench.turned) turnOver(tile);
+    tile.v.z += 240;
+    thud(520, 0.16, 0.04);
+    animate();
+  };
+  fly(
+    part,
+    from,
+    () => (tile === bench.turned ? socketOf(tile) : [tile.x, tile.y, tile.z + 20]),
+    land,
+    1.1,
+    isTurned ? 2 : 1,
+  );
+  if (isTurned)
+    backTimer = setTimeout(() => tile === bench.turned && !bench.asking && putBack(), calm.matches ? 500 : 1100);
+  animate();
+}
+
+/* Uses a part from the tray. A program's key is only asked for now, because its real icon takes a moment. */
+export const usePart = (id, place = null, from = [...bench.tray.cells[id], PART_ON_TRAY_Z]) =>
+  attempt(async () => {
+    const part = parts[id];
+    part.key ??= await pc.programKey(part.program);
+    useKey(part.key, place, { part: id, from });
+  });
+export const useProgram = (target) => attempt(async () => useKey(await pc.programKey(target)));
+export const useFile = () =>
+  attempt(async () => {
+    const key = await pc.pickFile();
+    if (key) useKey(key);
+  });
+
+/* ---- changing the keys ---- */
+export const keyOf = (tile) => parts[tile.part].key;
+
+export const editKey = (tile, changes, note) =>
+  attempt(() => commit({ config: model.edit(bench.config, bench.page, idOf(tile.place), changes) }, note));
+
+export function moveKey(tile, place) {
+  const other = tileAt[place];
+  if (tile.place === place || other === tile) return animate();
+  return attempt(() => {
+    const config = model.move(bench.config, bench.page, idOf(tile.place), idOf(place));
+    commit({ config }, other ? `${nameOf(tile)} and ${nameOf(other)} swapped places` : `${nameOf(tile)} moved`);
+    tile.isSwapping = true;
+  });
+}
+
+export function takeOff(tile) {
+  bench.asking = null;
+  const config = model.remove(bench.config, bench.page, idOf(tile.place));
+  commit({ config }, `${nameOf(tile)} is off your panel. Undo brings it back`);
+}
+
+export const tryKey = (tile) => attempt(async () => say((await pc.tryKey(keyOf(tile))).message));
+
+/* ---- pages and screens ---- */
+export function showPage(page) {
+  Object.assign(bench, { page, turned: null, asking: null });
+  showKeys();
+}
+export function addPage() {
+  bench.asking = bench.turned = null;
+  commit(model.addPage(bench.config), 'New page. The bottom row stays on every page');
+}
+
+export function setScreen(id, shown) {
+  const { name, fixed } = model.screens(bench.config).find((screen) => screen.id === id);
+  if (fixed) {
+    refuseToHide(id);
+    say(`${name} always stays`);
+    return animate();
+  }
+  commit({ config: model.setScreen(bench.config, id, shown) }, `${name} is ${shown ? 'on your panel' : 'hidden'}`);
+  click();
+}
+export const flipScreen = (id) => setScreen(id, !bench.shownScreens.has(id));
+
+export function switchSound() {
+  bench.sound = !bench.sound;
+  click();
+  changed();
+}
+export const explainConnection = () =>
+  say(bench.link === 'usb' ? 'Pull the cable out and it uses Wi-Fi' : 'Plug the cable in and it uses USB');

@@ -1,22 +1,36 @@
 <!doctype html>
 <html lang="en-GB">
-<head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Tessera</title>
-<link rel="stylesheet" href="bench.css">
-</head>
-<body>
-<canvas id="c" aria-hidden="true"></canvas>
-<main id="hands" aria-label="Workbench"></main>
-<section id="paper" aria-label="Find and change">
-  <div id="find"><input id="line" autocomplete="off" spellcheck="false" aria-label="Find anything" placeholder="Find any program or action" role="combobox" aria-expanded="false" aria-controls="answers"><div id="answers" role="listbox" hidden></div></div>
-  <nav id="pages" aria-label="Pages of keys"></nav>
-  <button id="message" type="button" hidden></button>
-  <div id="more"></div>
-  <div id="tools" hidden></div>
-</section>
-<div id="tag" aria-hidden="true"></div>
-<div id="said" class="sr" role="status"></div>
-<div id="fail">Turn on graphics acceleration to see the workbench.</div>
-<script src="model.js"></script><script src="words.js"></script><script src="desktop-api.js"></script><script src="data.js"></script><script src="gl.js"></script><script src="state.js"></script><script src="motion.js"></script><script src="scene.js"></script><script src="jobs.js"></script><script src="input.js"></script><script src="frame.js"></script><script src="paper.js"></script><script src="bench.js"></script>
-</body>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Tessera</title>
+    <link rel="stylesheet" href="bench.css" />
+  </head>
+  <body>
+    <canvas id="scene" aria-hidden="true"></canvas>
+    <!-- An invisible button for everything in the picture: hands.js -->
+    <main id="hands" aria-label="Workbench"></main>
+    <section id="paper" aria-label="Find and change">
+      <div id="find">
+        <input
+          id="line"
+          autocomplete="off"
+          spellcheck="false"
+          aria-label="Find anything"
+          placeholder="Find any program or action"
+          role="combobox"
+          aria-expanded="false"
+          aria-controls="answers"
+        />
+        <div id="answers" role="listbox" hidden></div>
+      </div>
+      <nav id="pages" aria-label="Pages of keys"></nav>
+      <button id="message" type="button" hidden></button>
+      <div id="tools"></div>
+    </section>
+    <div id="tag" aria-hidden="true"></div>
+    <div id="said" class="sr" role="status"></div>
+    <div id="fail" hidden>Turn on graphics acceleration to see the workbench.</div>
+    <script type="module" src="start.js"></script>
+  </body>
 </html>

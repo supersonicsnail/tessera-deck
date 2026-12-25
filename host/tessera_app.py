@@ -50,8 +50,8 @@ from spotify_service import SpotifyService
 from todo_service import TodoService
 import discord_rpc
 import google_tasks
-import grab_app
 import spotify_api
+import workbench
 from import_review import adapt_to_this_system, export_left_out, redact_secrets, review, strip_executable
 
 WEB = Path(__file__).with_name('editor')
@@ -557,7 +557,7 @@ class Editor(PanelFirmware):
         # The Google Tasks sign-in for the to-do screen, the same way: the host's TodoService reads todo.local.json.
         self.todo = TodoService(self.path.parent, log=lambda text: None)
         self.spotify = SpotifyService(self.path.parent, log=lambda text: None)  # and Spotify's
-        self.grab = grab_app.Grab()  # the picture of the desktop for /grab/
+        self.key_tester = workbench.KeyTester()
 
     def _raw(self):
         # The file as it is on disk; empty when it is missing or locked, so a restore can still replace it.
@@ -1034,12 +1034,8 @@ COMMANDS = {
     'pick': lambda editor, name, data: editor.pick_file(data),
     'edit-script': lambda editor, name, data: editor.edit_script(data),
     'program': lambda editor, name, data: editor.program_details(data.get('target', '')),
-    'grab-scan': lambda editor, name, data: editor.grab.scan(),
-    'grab-run': lambda editor, name, data: grab_app.run_key(editor, data),
-    'grab-problems': lambda editor, name, data: grab_app.problems(editor.read()['config']),
-    'grab-pick': lambda editor, name, data: grab_app.pick(editor, data),
-    'grab-editor': lambda editor, name, data: grab_app.open_editor(ROOT),
-    'grab-close': lambda editor, name, data: editor.grab.close(),
+    'try-key': lambda editor, name, data: editor.key_tester.run(editor, data),
+    'pick-to-open': lambda editor, name, data: workbench.pick_to_open(editor, data),
 }
 UNREACHABLE = {
     **dict.fromkeys(('iconify-search', 'iconify-svg'), 'The icon service could not be reached. Check your internet connection.'),
@@ -1127,16 +1123,9 @@ API_READS = {
     '/api/export': export_bundle,
     '/api/processes': process_names,
     '/api/programs': lambda editor: editor.programs(),
-    '/api/grab': lambda editor: editor.grab.read(),
 }
-CONTENT_TYPES = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml'}
-GRAB_FILES = ('index.html', 'grab.css', 'model.js', 'words.js', 'desktop-api.js', 'grab.js', 'bricolage.woff2', 'commissioner.woff2')
-SHARED_FILES = ('model.js', 'words.js', 'desktop-api.js')  # the Workbench uses these from the grab folder
-# The pages with a folder of their own: the address -> {file name: its folder in WEB}
-PAGES = {'grab': dict.fromkeys(GRAB_FILES, 'grab'),
-         'bench': {**dict.fromkeys(('index.html', 'bench.css', 'data.js', 'gl.js', 'state.js', 'motion.js', 'scene.js', 'jobs.js',
-                                    'input.js', 'frame.js', 'paper.js', 'bench.js', 'rubik.woff2'), 'bench'),
-                   **dict.fromkeys(SHARED_FILES, 'grab')}}
+CONTENT_TYPES = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml',
+                 '.woff2': 'font/woff2'}
 # The accounts whose sign-in ends in the browser: the name on the page, what the panel then shows, the account's own error
 ACCOUNTS = {'todo': ('Google Tasks', 'tasks', google_tasks.GoogleError),
             'spotify': ('Spotify', 'music', spotify_api.SpotifyError)}
@@ -1217,30 +1206,27 @@ class Handler(BaseHTTPRequestHandler):
             return self.image()
         if self.path in API_READS:
             return self.api_read()
-        page, slash, name = path[1:].partition('/')
-        if slash and page in PAGES:
-            return self.page_file(page, name or 'index.html')
+        if path.startswith('/bench/'):
+            return self.bench_file(path.removeprefix('/bench/') or 'index.html')
         files = {'/': 'index.html', '/core.js': 'core.js', '/app.js': 'app.js', '/dialogs.js': 'dialogs.js',
                  '/style.css': 'style.css',
                  '/streamdeck.css': 'streamdeck.css', '/cockpit.css': 'cockpit.css', '/logo-mark.svg': 'logo-mark.svg'}
         if self.path not in files:
             return self.json({'error': 'Not found'}, 404)
-        file = WEB / files[self.path]
-        self.reply(file.read_bytes(), CONTENT_TYPES[file.suffix] + '; charset=utf-8')
+        self.send_file(WEB / files[self.path])
 
-    def page_file(self, page, name):
-        folder = PAGES[page].get(name)
-        file = WEB / (folder or page) / name
-        if not folder or not file.is_file():
+    def send_file(self, file):
+        self.reply(file.read_bytes(), CONTENT_TYPES[file.suffix] + ('' if file.suffix == '.woff2' else '; charset=utf-8'))
+
+    def bench_file(self, name):
+        file = workbench.page_file(WEB / 'bench', name)
+        if not file:
             return self.json({'error': 'Not found'}, 404)
-        self.reply(file.read_bytes(), 'font/woff2' if file.suffix == '.woff2' else CONTENT_TYPES[file.suffix] + '; charset=utf-8')
+        self.send_file(file)
 
     def image(self):
-        if not self.may_preview() and not self.authenticated():
+        if not self.may_preview():
             return self.json({'error': 'Invalid session'}, 401)
-        if self.path.partition('?')[0] == '/api/image/grab':  # under /api/image/, where the preview cookie is sent
-            shot = self.server.editor.grab.last
-            return self.reply(shot['image'], 'image/png') if shot else self.json({'error': 'There is no picture yet'}, 404)
         try:
             raw = self.server.editor.assets.preview(self.path.removeprefix('/api/image/'))
         except (ValueError, OSError):
@@ -1446,66 +1432,12 @@ def serve_with_window(server, opened_in_browser):
         thread.join(timeout=.5)
 
 
-def run_grab(profiles):
-    """"Make keys from Windows": a window over the whole screen, with a picture of the desktop."""
-    run_page('grab', profiles, prepare=scan_desktop)
-
-
-def run_bench(profiles):
-    """The Workbench: a normal window."""
-    run_page('bench', profiles, size=(1366, 768))
-
-
-def scan_desktop(editor):
-    try:
-        editor.grab.scan()  # before our window covers the desktop
-    except (ValueError, OSError, RuntimeError) as exc:
-        print(f'The desktop could not be read: {exc}', flush=True)
-
-
-def run_page(page, profiles, prepare=None, size=None):
-    """One of PAGES in its own process, server and window. It leaves the editor's lock and record alone, so both can be
-    open; two that save at once are settled by the revision check in Editor.save."""
-    lock = InstanceLock(ROOT / f'host/{page}.local.lock')
-    if not lock.acquire():
-        return  # it is already open, or was asked for twice
-    editor = Editor(profiles, Controller())
-    if prepare:
-        prepare(editor)
-    server = make_server(editor)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-
-    def opened(window):
-        editor.grab.window, editor.grab.finish = window, window.destroy
-
-    def address():
-        return server.launch_url().replace('/#', f'/{page}/#')
-
-    try:
-        if not load('editor_window').open_page_window(address(), opened, ROOT, size):
-            editor.grab.window, editor.grab.finish = None, server.shutdown
-            print('This opens in a browser tab here. Choose Close on the page, or press Ctrl+C, to end it.', flush=True)
-            lock.release()  # nobody sees a tab close: the next start must not wait for this one
-            webbrowser.open(address())
-            while thread.is_alive():
-                thread.join(timeout=.5)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        if thread.is_alive():
-            server.shutdown()
-        server.server_close()
-        lock.release()
-
-
 def main():
     load('processes').name_process('Tessera')  # so that `killall Tessera` finds it
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--terminal', action='store_true')
     parser.add_argument('--editor', action='store_true', help='Open the graphical drag-and-drop editor')
     parser.add_argument('--check', action='store_true')
-    parser.add_argument('--grab', action='store_true', help='Make keys by clicking things on the desktop')
     parser.add_argument('--bench', action='store_true', help='Open the Workbench')
     parser.add_argument('--no-browser', action='store_true')
     parser.add_argument('--port', type=int, default=0)
@@ -1514,10 +1446,8 @@ def main():
     if args.terminal or args.check:
         return subprocess.call([sys.executable, str(ROOT / 'host/tessera_terminal.py')]
                                + (['--check'] if args.check else []), cwd=ROOT)
-    if args.grab:
-        return run_grab(args.profiles)
     if args.bench:
-        return run_bench(args.profiles)
+        return workbench.run(Editor(args.profiles, Controller()), make_server, ROOT)
     controller = Controller()
     record = ROOT / 'host/editor.local.json'
     build = editor_build_id()

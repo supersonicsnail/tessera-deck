@@ -978,10 +978,6 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
             if not window_action(action['op'], action.get('process', '')):
                 raise ValueError('There is no such window')
 
-    def act_button(self, action):
-        with self.waiting():  # the program may take a moment to answer; press() has a thread with COM of its own
-            load('grab').press(action)
-
     def act_homeassistant(self, action):
         """From the Wi-Fi beta, where the panel sends it: skipped, the other steps still run."""
         key = self.active_press[-1] if self.active_press else None

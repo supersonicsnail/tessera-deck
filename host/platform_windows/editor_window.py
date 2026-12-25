@@ -163,25 +163,20 @@ def open_native_window(url, geometry_of, save_geometry, min_window, root):
     return False
 
 
-def open_page_window(url, opened, root, size=None):
-    """Show a page until its window is closed: True. False when that fails. With a `size` it is a normal window (the
-    Workbench), without one it covers the whole screen ("Make keys from Windows").
-    `opened(window)` gets the window, whose hide, show and destroy the server uses."""
+def open_page_window(url, opened, size, root):
+    """Show a page in a window of this size until it is closed: True. False when that fails.
+    `opened(window)` gets the window, whose hide and show the server uses."""
     if os.name != 'nt':
         return False
     brand_taskbar_identity()
     try:
         import webview
-        if size:
-            screen = webview.screens[0]
-            shape = {'width': min(size[0], screen.width), 'height': min(size[1], screen.height), 'text_select': True}
-        else:
-            shape = {'fullscreen': True, 'frameless': True, 'easy_drag': False}
-        window = webview.create_window('Tessera', url, background_color='#0A0E10', **shape)
+        screen = webview.screens[0]
+        window = webview.create_window('Tessera', url, width=min(size[0], screen.width), height=min(size[1], screen.height),
+                                       background_color='#0A0E10', text_select=True)
         opened(window)
         window.events.shown += lambda: activate_window(os.getpid())
-        webview.start(private_mode=True, storage_path=str(root / ('host/.webview-bench' if size else 'host/.webview-grab')),
-                      icon=str(root / 'host/tessera.ico'))
+        webview.start(private_mode=True, storage_path=str(root / 'host/.webview-bench'), icon=str(root / 'host/tessera.ico'))
         return True
     except Exception:
         logging.getLogger(__name__).warning('The page window failed; using the browser', exc_info=True)

@@ -1,254 +1,265 @@
-/* How things move: every tile and screen chases its place on a spring. */
-// ---- moving things: every object chases its place on springs, with weight ----
-const tiles = {};
-const body = (o) => Object.assign({ x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0, s: 1, vx: 0, vy: 0, vz: 0, vrx: 0, vry: 0, vrz: 0, vs: 0 }, o);
-function mk(id) {
-  return (tiles[id] = body({
-    id,
-    x: STACK[0],
-    y: STACK[1],
-    z: FLOOR + TZ * 2.5,
-    act: st.acts[id],
-    part: st.acts[id],
-    turn: 0,
-    seed: id * 0.37,
-    col: [...rgb(face(st.acts[id]).c)],
-    lift: 0,
-  }));
+/* How everything moves: simulate() takes the whole bench one small step further. */
+import { rgb } from './colour.js';
+import { MAT, OFFSTAGE, SCREEN_LIST, TILE, TILE_Z, USB, screenY, tileCentre } from './layout.js';
+import { placeAt, transform } from './matrix.js';
+import { SCREENS } from './model.js';
+import { KINDS, parts } from './parts.js';
+import { knock, thud } from './sound.js';
+import { body, chase, clamp } from './springs.js';
+import { bench, calm } from './state.js';
+import { spanOf, tileAt, tiles } from './tiles.js';
+import { unproject } from './view.js';
+
+const TURN = Math.PI * 2;
+const HELD_TILE_Z = 86; // how high a tile is carried
+const NUDGE_SECONDS = 1.1;
+
+export const screenTiles = SCREENS.map(
+  ({ id }, index) => body({ x: SCREEN_LIST.x, y: screenY(index), z: 20, id, index, refuse: 0 }), // refuse: seconds left of shaking "no"
+);
+export const aerial = body({ rz: -1.12, size: 1 }); // size: how far it is pulled out
+export const plug = body({ x: USB.x + 50, y: 44, z: 14, rz: 0.3 });
+export const undoKnob = body({ goal: 0 });
+export const soundSwitch = body({ x: 0 }); // 0 is off, 1 is on
+export const tweezers = body({ x: 900, y: 900, z: 120, size: 0 }); // size: how far they are closed
+
+/* Parts on their way through the air: {part, from, to, done, progress, seconds, startSize, endSize} */
+export let flights = [];
+/* `to` is a point, or a function that gives it, for a goal that moves. */
+export function fly(part, from, to, done = () => {}, startSize = 1, endSize = 1) {
+  flights.push({ part, from, to, done, progress: 0, seconds: calm.matches ? 0.01 : 0.34, startSize, endSize });
 }
-const face = (a) => (a ? KIND[ACT[a].kind] : { c: '#dcb27a', ink: '#4a2f16' });
-const spring = (o, p, t, k, c, dt) => {
-  const v = 'v' + p;
-  o[v] += ((t - o[p]) * k - o[v] * c) * dt;
-  o[p] += o[v] * dt;
-  return Math.abs(t - o[p]) + Math.abs(o[v]) * 0.02;
-};
-let onMat = 0,
-  matT = 0,
-  held = null,
-  flights = [],
-  knobT = 0,
-  knobR = 0,
-  knobV = 0,
-  hover = null;
-const carts = SCREENS.map((s, i) => body({ x: SX, y: screenY(i), z: 20, id: s.id, i, no: 0 }));
-const aer = body({ s: 1, rz: -1.12 }),
-  plug = body({ x: USBX + 50, y: 44, z: 14, rz: 0.3 }),
-  sw = { x: 0, v: 0 };
-const tw = body({ x: 900, y: 900, z: 120 });
-function arrive() {
-  for (const id in tiles) {
-    const t = tiles[id],
-      i = st.slots.indexOf(+id),
-      [x, y] = slotXY(i);
-    t.x = x + ((spanOf(id) - 1) * CW) / 2;
-    t.y = y;
-    if (!calm.matches) {
-      t.z = 260 + i * 13;
-      t.delay = 0.1 + i * 0.022;
-      t.y = y - 30;
-      t.rx = 0.5;
-    } else t.z = FLOOR + TZ / 2;
+
+/* Turns the undo knob one click back (-1) or on (1). */
+export function turnKnob(direction) {
+  undoKnob.goal += direction * 0.55;
+}
+/* The knob only trembles: there is nothing to undo. */
+export function refuseKnob() {
+  undoKnob.v.rz -= 2;
+  thud(300, 0.1);
+}
+export function refuseToHide(id) {
+  screenTiles.find((tile) => tile.id === id).refuse = 0.45;
+  thud(240, 0.12);
+}
+export function nudge(tile) {
+  tile.nudge = NUDGE_SECONDS;
+}
+/* Undo may take away what a part was flying to. */
+export function forgetFlights() {
+  flights = [];
+  for (const tile of tiles) tile.isWaiting = false;
+}
+
+/* The start: every tile drops into its place, one after the other. */
+export function dropIn() {
+  for (const tile of tiles) {
+    const [x, y] = tileCentre(tile.place, spanOf(tile));
+    if (calm.matches) Object.assign(tile, { x, y, z: TILE_Z });
+    else Object.assign(tile, { x, y: y - 30, z: 260 + tile.place * 13, rx: 0.5, delay: 0.1 + tile.place * 0.022 });
   }
 }
-const spanOf = (id) => ACT[st.acts[id]]?.span || 1,
-  wide = (a) => TW + CW * ((ACT[a]?.span || 1) - 1);
-const spin = (t) => t.turn * Math.PI * 2;
-function where(id) {
-  id = +id;
-  const i = st.slots.indexOf(id);
-  if (i < 0) return null;
-  const [x, y] = slotXY(i);
-  return { x: x + ((spanOf(id) - 1) * CW) / 2, y, z: FLOOR + TZ / 2, rz: 0 };
+
+export const matrixOf = (tile) => placeAt(tile.x, tile.y, tile.z, tile.rx, tile.ry, tile.rz, tile.size);
+/* Where the part sits on the back of a turned tile. */
+export const socketOf = (tile) => transform(matrixOf(tile), [0, -13, -TILE.depth / 2 - 3]);
+
+/* ---- where a tile wants to be ---- */
+/* Each gives {x, y, z, rx, ry, rz, size, stiffness, damping}; ry comes on top of the turns the tile has made. */
+const SETTLED = { rx: 0, ry: 0, rz: 0, size: 1, stiffness: 230, damping: 25 };
+
+function goalInHand(tile, held) {
+  const [x, y] = unproject(held.x, held.y, HELD_TILE_Z);
+  const speed = held.byKeyboard ? { stiffness: 260, damping: 27 } : { stiffness: 620, damping: 42 };
+  const rx = clamp(-tile.v.y * 0.0007, -0.5, 0.5),
+    ry = clamp(tile.v.x * 0.0007, -0.5, 0.5);
+  return { ...SETTLED, ...speed, x, y, z: HELD_TILE_Z, rx, ry };
 }
-const over = () => (held && held.kind !== 'cart' && held.kind !== 'plug' && held.kind !== 'aerial' ? held.target : null);
-function stepTile(t, dt) {
-  let g = where(t.id),
-    k = 230,
-    c = 25,
-    ry = spin(t),
-    rx = 0,
-    s = 1,
-    zk = 300,
-    zc = 20;
-  if (t.delay > 0) {
-    t.delay -= dt;
+function goalOnMat(tile) {
+  const [x, y] = unproject(MAT.tileX, MAT.tileY, 120);
+  return {
+    x,
+    y,
+    z: 120,
+    rx: bench.hover?.type === 'mat' ? -0.1 : 0,
+    ry: Math.PI,
+    rz: -0.03,
+    size: spanOf(tile) > 1 ? 1.35 : 2.02,
+    stiffness: 120,
+    damping: 19,
+  };
+}
+function goalInPlace(tile) {
+  const [x, y] = tileCentre(tile.place, spanOf(tile)),
+    goal = { ...SETTLED, x, y, z: TILE_Z },
+    toGo = Math.hypot(tile.x - x, tile.y - y),
+    { held, hover } = bench;
+  if (toGo > 10) {
+    // On its way, over the others: a tile that swaps goes low, one that was let go hurries
+    goal.z += tile.isSwapping ? 48 : 90 + Math.min(60, toGo * 0.12);
+    goal.stiffness = tile.isDropped ? 300 : 170;
+    goal.damping = tile.isDropped ? 24 : 23;
+  } else tile.isSwapping = tile.isDropped = false;
+  if (Math.abs(tile.ry - tile.turns * TURN) > 0.35) goal.z += 62; // room to turn over
+  if (held?.target && tileAt[held.target.place] === tile) {
+    if (held.kind === 'tile') {
+      goal.rx = 0.34;
+      goal.z += 17;
+    } else {
+      goal.ry = -0.5;
+      goal.z += 22;
+    }
+  } else if (!held && !bench.byKeyboard && hover?.place === tile.place) {
+    goal.rx = 0.17;
+    goal.z += 9;
+  }
+  if (tile.nudge > 0) {
+    const wave = Math.sin((1 - tile.nudge / NUDGE_SECONDS) * Math.PI);
+    goal.ry += 1.15 * wave;
+    goal.z += 30 * wave;
+  }
+  return goal;
+}
+const goalOffstage = () => ({ ...SETTLED, ...OFFSTAGE, rz: 0.05 });
+
+function stepTile(tile, seconds) {
+  if (tile.delay > 0) {
+    tile.delay -= seconds;
     return 9;
   }
-  if (!g && held && held.id === t.id) g = { x: 0, y: 0, z: 0 };
-  if (!g) {
-    g = { x: STACK[0], y: STACK[1], z: TZ * 2.5, rz: 0.05 };
-    if (Math.hypot(t.x - g.x, t.y - g.y) < 6) {
-      delete tiles[t.id];
-      return 1;
-    }
+  const { held } = bench,
+    inHand = held?.tile === tile,
+    onMat = bench.turned === tile;
+  if (tile.nudge > 0) tile.nudge -= seconds;
+  const goal = inHand
+    ? goalInHand(tile, held)
+    : onMat
+      ? goalOnMat(tile)
+      : tile.place < 0
+        ? goalOffstage()
+        : goalInPlace(tile);
+  const toGo = Math.hypot(tile.x - goal.x, tile.y - goal.y);
+  if (tile.place < 0 && !inHand && toGo < 6) {
+    tiles.delete(tile);
+    return 1;
   }
-  const o = over(),
-    mine = held && held.kind === 'tile' && held.id === t.id;
-  if (mine) {
-    [g.x, g.y] = unproj(held.x, held.y, 86);
-    g.z = 86;
-    g.rz = 0;
-    k = 620;
-    c = 42;
-    if (held.keys) {
-      k = 260;
-      c = 27;
-    }
-    rx = Math.max(-0.5, Math.min(0.5, -t.vy * 0.0007));
-    ry += Math.max(-0.5, Math.min(0.5, t.vx * 0.0007));
-  } else if (onMat === t.id) {
-    [g.x, g.y] = unproj(MATC[0], MATC[1], 120);
-    g.z = 120;
-    g.rz = -0.03;
-    ry += Math.PI;
-    s = t.part && ACT[t.part].span > 1 ? 1.35 : 2.02;
-    k = 120;
-    c = 19;
-    const h = hover && hover.type === 'mat';
-    rx = h ? -0.1 : 0;
-  } else {
-    const d = Math.hypot(t.x - g.x, t.y - g.y);
-    if (d > 10) {
-      g.z += t.low ? 48 : 90 + Math.min(60, d * 0.12);
-      k = t.fast ? 300 : 170;
-      c = t.fast ? 24 : 23;
-    } else t.low = t.fast = 0;
-    if (Math.abs(t.ry - ry) > 0.35) g.z += 62;
-    const i = st.slots.indexOf(t.id);
-    if (o && i >= 0 && st.slots[o.slot] === t.id) {
-      if (held.kind === 'tile') {
-        rx = 0.34;
-        g.z += 17;
-      } else {
-        ry -= 0.5;
-        g.z += 22;
-      }
-    } else if (hover && !held && ((hover.slot === i && i >= 0) || hover.loose === t.id) && !kb) {
-      rx = 0.17;
-      g.z += 9;
-    }
-    if (t.nudge > 0) {
-      t.nudge -= dt;
-      ry += 1.15 * Math.sin(Math.min(1, (1.1 - t.nudge) / 1.1) * Math.PI);
-      g.z += 30 * Math.sin(((1.1 - t.nudge) / 1.1) * Math.PI);
-    }
+  if (Math.cos(tile.ry) < 0 && !tile.isWaiting) tile.shows = tile.part; // nobody sees its face now
+
+  let restless = 0;
+  const pulled = onMat && held?.kind === 'part' && held.target?.mat ? 1 : 0;
+  tile.pulledOut += (pulled - tile.pulledOut) * Math.min(1, seconds * 13);
+  restless += Math.abs(pulled - tile.pulledOut) * 4;
+
+  restless += chase(tile, 'x', goal.x, goal.stiffness, goal.damping, seconds);
+  restless += chase(tile, 'y', goal.y, goal.stiffness, goal.damping, seconds);
+  restless += chase(tile, 'z', goal.z, 300, 20, seconds);
+  if (
+    !inHand &&
+    !onMat &&
+    tile.z < goal.z &&
+    tile.v.z < 0 &&
+    goal.z < 120 &&
+    Math.hypot(tile.x - goal.x, tile.y - goal.y) < 12
+  ) {
+    // It lands, and bounces when it came down fast
+    const isFast = tile.v.z < -60;
+    if (isFast) knock(-tile.v.z / 2600);
+    tile.z = goal.z;
+    tile.v.z *= isFast ? -0.3 : 0;
   }
-  if (Math.cos(t.ry) < 0 && t.act !== t.part && !t.wait) {
-    t.act = t.part;
-  }
-  let e = 0;
-  {
-    const w = onMat === t.id && o && o.mat && held.kind === 'part' ? 1 : 0;
-    t.pop = (t.pop || 0) + (w - (t.pop || 0)) * Math.min(1, dt * 13);
-    e += Math.abs(w - t.pop) * 4;
-  }
-  for (const [p, v] of [
-    ['x', g.x],
-    ['y', g.y],
-  ])
-    e += spring(t, p, v, k, c, dt);
-  e += spring(t, 'z', g.z, zk, zc, dt);
-  if (t.z < g.z && t.vz < 0 && g.z < 120 && !mine && onMat !== t.id && Math.hypot(t.x - g.x, t.y - g.y) < 12) {
-    if (t.vz < -60) knock(-t.vz / 2600);
-    t.z = g.z;
-    t.vz *= t.vz < -60 ? -0.3 : 0;
-  }
-  e +=
+  restless +=
     20 *
-    (spring(t, 'rx', rx, 190, 15, dt) +
-      spring(t, 'ry', ry, 70, 12.5, dt) +
-      spring(t, 'rz', g.rz, 140, 15, dt) +
-      spring(t, 's', s, 130, 20, dt));
-  const cl = rgb(face(onMat === t.id && !t.wait ? t.part : t.act).c);
-  for (let q = 0; q < 3; q++) {
-    const m = cl[q] - t.col[q];
-    t.col[q] += m * Math.min(1, dt * 7);
-    e += Math.abs(m) * 2;
-  }
-  return e;
+    (chase(tile, 'rx', goal.rx, 190, 15, seconds) +
+      chase(tile, 'ry', tile.turns * TURN + goal.ry, 70, 12.5, seconds) +
+      chase(tile, 'rz', goal.rz, 140, 15, seconds) +
+      chase(tile, 'size', goal.size, 130, 20, seconds));
+
+  const colour = rgb(KINDS[parts[onMat && !tile.isWaiting ? tile.part : tile.shows].kind].colour);
+  colour.forEach((wanted, i) => {
+    const change = wanted - tile.colour[i];
+    tile.colour[i] += change * Math.min(1, seconds * 7);
+    restless += Math.abs(change) * 2;
+  });
+  return restless;
 }
-function matSocket(t) {
-  // where the part sits on the back of a turned key
-  const m = tileM(t),
-    p = [0, -13, -TZ / 2 - 3, 1];
-  return [0, 1, 2].map((r) => m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r]);
+
+function stepScreen(tile, seconds) {
+  const isShown = bench.shownScreens.has(tile.id),
+    { held, hover } = bench,
+    inHand = held?.kind === 'screen' && held.id === tile.id,
+    isFixed = tile.id === 'keys';
+  let x = isShown ? SCREEN_LIST.x : SCREEN_LIST.hiddenX,
+    z = isShown ? 20 : 13,
+    rz = isShown ? 0 : tile.index % 2 ? 0.05 : -0.06;
+  if (inHand) {
+    const moved = (held.x - held.startX) * (isFixed ? 0.06 : 1);
+    x = clamp(held.fromX + moved, 80, SCREEN_LIST.x + (isFixed ? 0 : 4));
+    z = 24;
+    rz = x < 150 ? 0.03 : 0;
+  } else if (hover?.screen === tile.id && !bench.byKeyboard && !isFixed) x += isShown ? -9 : 9;
+  if (tile.refuse > 0) {
+    tile.refuse -= seconds;
+    x += Math.sin(tile.refuse * 34) * 5;
+  }
+  if (!isShown && !inHand && tile.x > 150) z = 20; // still over the edge of the panel
+  const before = tile.x;
+  const restless =
+    chase(tile, 'x', x, inHand ? 700 : 240, inHand ? 48 : 21, seconds) +
+    chase(tile, 'z', z, 300, 20, seconds) +
+    20 * chase(tile, 'rz', rz, 150, 14, seconds);
+  if (isShown && before < SCREEN_LIST.x && tile.x >= SCREEN_LIST.x && tile.v.x > 40) knock(0.15);
+  return restless;
 }
-const tileM = (t) => mat(t.x, t.y, t.z, t.rx, t.ry, t.rz, t.s);
-function fly(a, from, to, done, s0 = 1, s1 = 1) {
-  flights.push({ a, from, to, done, t: 0, s0, s1, d: calm.matches ? 0.01 : 0.34 });
+
+function stepConnection(seconds) {
+  const isUsb = bench.link === 'usb',
+    isHovered = bench.hover?.type === 'plug' && !bench.byKeyboard;
+  const goal = isUsb
+    ? { x: USB.x, y: USB.y, z: 13, rz: 0 }
+    : { x: USB.x + (isHovered ? 28 : 44), y: 46, z: 14, rz: isHovered ? 0.12 : 0.3 };
+  return (
+    20 * chase(aerial, 'rz', isUsb ? 0 : -1.12, 150, 13, seconds) +
+    9 * chase(aerial, 'size', isUsb ? 0.4 : 0.66, 120, 17, seconds) +
+    chase(plug, 'x', goal.x, 260, 22, seconds) +
+    chase(plug, 'y', goal.y, 260, 22, seconds) +
+    chase(plug, 'z', goal.z, 300, 24, seconds) +
+    20 * chase(plug, 'rz', goal.rz, 160, 15, seconds)
+  );
 }
-let simT = 0;
-function sim(dt) {
-  let e = 0;
-  simT += dt;
-  for (const id in tiles) e += stepTile(tiles[id], dt);
-  for (const f of flights) {
-    f.t += dt / f.d;
-    e += 9;
-    if (f.t >= 1) {
-      f.dead = 1;
-      f.done && f.done();
-    }
+
+/* The tweezers show people who use the keyboard where they are. */
+function stepTweezers(seconds) {
+  const { held, byKeyboard, focusArea: area } = bench;
+  let restless = 20 * chase(tweezers, 'size', held ? 1 : 0, 200, 20, seconds);
+  if (byKeyboard && area) {
+    const z = held ? 100 : 46,
+      [x, y] = unproject(area.x + area.w - 3, area.y + area.h - 5, z);
+    restless +=
+      chase(tweezers, 'x', x, 230, 24, seconds) +
+      chase(tweezers, 'y', y, 230, 24, seconds) +
+      chase(tweezers, 'z', z, 200, 20, seconds);
   }
-  flights = flights.filter((f) => !f.dead);
-  for (const c of carts) {
-    const on = st.shown[c.id],
-      h = held && held.kind === 'cart' && held.id === c.id;
-    let gx = on ? SX : 88,
-      rz = on ? 0 : c.i % 2 ? 0.05 : -0.06,
-      z = on ? 20 : 13;
-    if (h) {
-      gx = Math.max(80, Math.min(SX + (c.id === 'keys' ? 0 : 4), held.sx + (held.x - held.x0) * (c.id === 'keys' ? 0.06 : 1)));
-      z = 24;
-      rz = gx < 150 ? 0.03 : 0;
-    } else if (hover && hover.screen === c.id && !kb && c.id !== 'keys') gx += on ? -9 : 9;
-    if (c.no > 0) {
-      c.no -= dt;
-      gx += Math.sin(c.no * 34) * 5;
-    }
-    if (!on && !h && c.x > 150) z = 20;
-    const px = c.x;
-    e += spring(c, 'x', gx, h ? 700 : 240, h ? 48 : 21, dt) + spring(c, 'z', z, 300, 20, dt) + 20 * spring(c, 'rz', rz, 150, 14, dt);
-    if (on && px < SX && c.x >= SX && c.vx > 40) knock(0.15);
-  }
-  {
-    const h = held && held.kind === 'aerial';
-    const g = h ? held.a : link !== 'usb' ? -1.12 : 0;
-    e += 20 * spring(aer, 'rz', g, 150, 13, dt) + 9 * spring(aer, 's', h ? 1 : link !== 'usb' ? 0.66 : 0.4, 120, 17, dt);
-  }
-  {
-    const h = held && held.kind === 'plug',
-      o = !h && hover && hover.type === 'plug' && !kb;
-    let g = link === 'usb' ? { x: USBX, y: 73, rz: 0, z: 13 } : { x: USBX + (o ? 28 : 44), y: 46, rz: o ? 0.12 : 0.3, z: 14 };
-    if (h) {
-      const near = Math.abs(held.x - USBX) < 34 && held.y > 48;
-      const q = unproj(held.x, held.y, 30);
-      g = {
-        x: near ? USBX : q[0],
-        y: Math.min(near ? 62 : 78, q[1]),
-        rz: near ? 0 : Math.max(-0.5, Math.min(0.5, (q[0] - USBX) * 0.006)),
-        z: near ? 13 : 30,
-      };
-    }
-    e +=
-      spring(plug, 'x', g.x, h ? 500 : 260, h ? 40 : 22, dt) +
-      spring(plug, 'y', g.y, h ? 500 : 260, h ? 40 : 22, dt) +
-      spring(plug, 'z', g.z, 300, 24, dt) +
-      20 * spring(plug, 'rz', g.rz, 160, 15, dt);
-  }
-  knobV += ((knobT - knobR) * 160 - knobV * 14) * dt;
-  knobR += knobV * dt;
-  e += 20 * (Math.abs(knobT - knobR) + Math.abs(knobV) * 0.02);
-  sw.v += ((sound ? 1 : 0) - sw.x) * 260 * dt - sw.v * 22 * dt;
-  sw.x += sw.v * dt;
-  e += 5 * (Math.abs((sound ? 1 : 0) - sw.x) + Math.abs(sw.v) * 0.05);
-  if (kb && focusRect) {
-    const r = focusRect,
-      z = held ? 100 : 46,
-      q = unproj(r.x + r.w - 3, r.y + r.h - 5, z);
-    e += spring(tw, 'x', q[0], 230, 24, dt) + spring(tw, 'y', q[1], 230, 24, dt) + spring(tw, 'z', z, 200, 20, dt);
-  }
-  e += 20 * spring(tw, 's', held ? 1 : 0, 200, 20, dt);
-  return e;
+  return restless;
+}
+
+function stepFlights(seconds) {
+  const restless = flights.length * 9;
+  for (const flight of flights) flight.progress += seconds / flight.seconds;
+  const landed = flights.filter((flight) => flight.progress >= 1);
+  flights = flights.filter((flight) => flight.progress < 1);
+  landed.forEach((flight) => flight.done());
+  return restless;
+}
+
+/* Everything moves for `seconds`. Gives how restless the bench still is; below 0.6 nobody sees it move. */
+export function simulate(seconds) {
+  let restless = 0;
+  for (const tile of tiles) restless += stepTile(tile, seconds);
+  restless += stepFlights(seconds);
+  for (const tile of screenTiles) restless += stepScreen(tile, seconds);
+  restless += stepConnection(seconds);
+  restless += 20 * chase(undoKnob, 'rz', undoKnob.goal, 160, 14, seconds);
+  restless += 5 * chase(soundSwitch, 'x', bench.sound ? 1 : 0, 260, 22, seconds);
+  return restless + stepTweezers(seconds);
 }

@@ -211,6 +211,7 @@ class TrayApp:
     def __init__(self, controller: Controller | None = None):
         self.controller = controller or Controller()
         self.status: dict = {}
+        self.app_asked: dict[str, float] = {}  # what was started -> when
         self.state: str | None = None
         self.stop = threading.Event()
         self.started = time.monotonic()
@@ -241,33 +242,17 @@ class TrayApp:
         except Exception as exc:  # surfaced as a tray notification, never a crash
             self.warn(exc)
 
-    def make_keys(self, *_):
-        now = time.monotonic()
-        if now - getattr(self, 'grab_asked', -10.0) < 2.0:
-            return
-        self.grab_asked = now
-        self.launch_app('--grab')
-
-    def listen_for_shortcut(self):
-        """Ctrl+Alt+K opens "Make keys from Windows". Another program may own the shortcut; the menu entry still works."""
-        load('grab').listen_for_shortcut(lambda: self.background(self.make_keys))
-
     def open_editor(self, *_):
-        now = time.monotonic()
-        if now - getattr(self, 'editor_asked', -10.0) < 2.0:  # a double click is one request
-            return
-        self.editor_asked = now
         self.launch_app('--editor')
 
     def open_bench(self, *_):
-        now = time.monotonic()
-        if now - getattr(self, 'bench_asked', -10.0) < 2.0:
-            return
-        self.bench_asked = now
         self.launch_app('--bench')
 
-    @staticmethod
-    def launch_app(what):
+    def launch_app(self, what):
+        now = time.monotonic()
+        if now - self.app_asked.get(what, -10.0) < 2.0:  # a double click is one request
+            return
+        self.app_asked[what] = now
         pythonw = venv_python(ROOT, True)
         executable = str(pythonw if pythonw.is_file() else sys.executable)
         flags = NO_WINDOW | DETACHED
@@ -477,7 +462,6 @@ class TrayApp:
         yield pystray.Menu.SEPARATOR
         yield pystray.MenuItem('Open editor', self.open_editor, default=True)
         yield pystray.MenuItem('Open the workbench', self.open_bench)
-        yield pystray.MenuItem('Make keys from Windows', self.make_keys)
         yield pystray.MenuItem('Profiles', pystray.Menu(self.profile_items), enabled=running)
         yield pystray.MenuItem('Brightness', pystray.Menu(self.brightness_items))
         yield pystray.Menu.SEPARATOR
@@ -600,8 +584,6 @@ class TrayApp:
     def run(self):
         self.start_host()
         threading.Thread(target=self.poll, daemon=True).start()
-        if IS_WINDOWS:
-            threading.Thread(target=self.listen_for_shortcut, name='shortcut', daemon=True).start()
         self.icon.run()
 
 
