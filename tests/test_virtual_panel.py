@@ -1296,6 +1296,28 @@ class UiQuality(PanelCase):
         self.assertEqual(counters.get('tear_writes', 0), 0, counters)
         self.assertEqual(counters.get('ppa_rejected', 0), 0, counters)
 
+    def test_a_late_copy_is_waited_for(self):
+        """A DMA2D copy that takes far longer than it should: the frame waits for it. Were it given up on, it would land in
+        a frame buffer already on the glass (tear_writes) and its signal would end the wait for a later copy."""
+        def stats():
+            line = self.link.request('FQ_TRACE', 'FQ_TRACE {')
+            return json.loads(line.removeprefix('FQ_TRACE '))['stats']
+        self.panel.wait_idle(quiet_ms=500, timeout=10)
+        before = stats()
+        self.panel.reset_counters()
+        self.panel.fault('dma2d_late', count=4)
+        self.link.send('AD_VIEW mixer')
+        self.panel.sleep(2000)
+        self.link.send('AD_VIEW keys')
+        self.panel.sleep(1000)
+        after = stats()
+        self.assertGreater(after['ppaTimeouts'], before['ppaTimeouts'])
+        self.assertGreater(after['frames'], before['frames'])
+        self.assertEqual(after['ppaErrors'], before['ppaErrors'])
+        counters = self.panel.state()['counters']
+        self.assertEqual(counters.get('tear_writes', 0), 0, counters)
+        self.assertAlive()
+
     def test_speed_bench_times_every_screen(self):
         """FQ_BENCH, the board-day speed test, runs here too: every screen is shown and timed, and the panel draws again
         afterwards (its test-only dry run must not leave the frame buffers behind)."""

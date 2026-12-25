@@ -450,6 +450,7 @@ extern "C" SemaphoreHandle_t xSemaphoreCreateCounting(UBaseType_t most, UBaseTyp
     m->given = static_cast<unsigned>(initial);
     return m;
 }
+extern "C" void vSemaphoreDelete(SemaphoreHandle_t sem) { delete sem; }
 static BaseType_t give_binary(SemaphoreHandle_t sem) {
     std::lock_guard<std::mutex> hold(sem->lock);
     if (sem->given >= sem->most) return pdFALSE;

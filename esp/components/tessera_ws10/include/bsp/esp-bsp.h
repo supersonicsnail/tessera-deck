@@ -37,12 +37,10 @@ typedef struct {
 
 /* Opens the I2C bus (port 1, GPIO7/8). Called by everything that uses it; the first call opens it. */
 esp_err_t bsp_i2c_init(void);
-i2c_master_bus_handle_t bsp_i2c_get_handle(void);
 
 /* Starts LVGL, the screen (turned to landscape, backlight off) and touch. Returns NULL when the screen did not start;
  * without touch the screen still runs. */
 lv_display_t *bsp_display_start_with_config(const bsp_display_cfg_t *cfg);
-lv_indev_t *bsp_display_get_input_dev(void);
 /* The most fingers on the glass at once during the touch that is down now (or the last one): 0 before any touch.
  * The UI tells a two-finger swipe from a one-finger one by it; LVGL itself only follows the first finger. */
 int bsp_touch_peak_fingers(void);
@@ -118,16 +116,17 @@ int bsp_display_trace_json(char *json, size_t size);
 /* Where the screen may be cut into tiles for drawing: sorted landscape x and y lines between the cards on show (key
  * columns and rows). Each tile is drawn whole, so a widget inside one is drawn once a frame. Speed only; none: columns. */
 void bsp_display_set_tile_cuts(const int16_t *xs, int nx, const int16_t *ys, int ny);
-/* FQ_FLUSH: frame_pipe_bench_flush (hold the lock; redraw the whole screen afterwards). */
 /* Speed test: PSRAM to PSRAM copies by the AXI GDMA and the DMA2D (FQ_COPY). Board only. */
 int bsp_display_bench_copy(char *json, size_t size);
+/* Speed test: a full frame of flushes per tile shape (FQ_FLUSH). Hold the lock; redraw the whole screen afterwards. */
 int bsp_display_bench_flush(char *json, size_t size);
-/* Sampling profiler (FQ_PROF, prof_sampler.c): start clears and samples both cores' program counters at ~10 kHz into
- * PSRAM until stop; samples() gives one core's. Board only (the virtual panel answers false / none). */
+/* Sampling profiler (FQ_PROF, prof_sampler.c): start clears and samples both cores' program counters at about 4.7 kHz
+ * into PSRAM until stop; samples() gives one core's. Board only (the virtual panel answers false / none). */
 bool bsp_prof_start(void);
 void bsp_prof_stop(void);
 int bsp_prof_samples(int core, const uint32_t **pcs);
-/* The LVGL timeline (bsp/lv_timeline.h): four words an event: µs, tag (a string), task, core << 1 | begin. */
+/* The LVGL timeline (bsp/lv_timeline.h): four words an event: µs, tag (a string), task, core << 1 | begin. A value has
+ * the value in place of the task, and bit 8 set in the last word. */
 void bsp_tl_rec(const char *tag, int phase);
 void bsp_tl_val(const char *tag, uint32_t value);
 bool bsp_tl_start(void);

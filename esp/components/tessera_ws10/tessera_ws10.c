@@ -1,11 +1,10 @@
 /*
  * Tessera board support: Waveshare ESP32-P4-WIFI6-DB + Waveshare 10.1-DSI-TOUCH-A.
  *
- * Pins, timing and the backlight come from Waveshare's ESP32-P4-WIFI6-DB BSP and the board schematic (docs/WS10.md).
- * NOT YET RUN ON THE HARDWARE: the list of things to check is in docs/WS10.md.
+ * Pins, timing and the backlight come from Waveshare's ESP32-P4-WIFI6-DB BSP and the board schematic. What was checked
+ * on the hardware, and how to repeat it, is in docs/WS10.md.
  */
 #include "bsp/esp-bsp.h"
-#include <stdio.h>
 #include "esp_attr.h"
 
 #include "sdkconfig.h"
@@ -22,6 +21,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "frame_pipe.h"
+#include "json_append.h"
 #include "esp_lvgl_port.h"
 #include "turned_draw.h"
 
@@ -77,11 +77,6 @@ esp_err_t bsp_i2c_init(void)
     return i2c_new_master_bus(&config, &s_i2c);
 }
 
-i2c_master_bus_handle_t bsp_i2c_get_handle(void)
-{
-    return s_i2c;
-}
-
 /* Not the abort macros anywhere here: a screen or touch chip that does not answer must not restart the panel in a
  * loop before the host link runs, which is the only way to put new firmware on it. */
 static esp_err_t backlight_init(void)
@@ -133,35 +128,28 @@ bool bsp_display_is_panel_on(void)
     return s_panel_on;
 }
 
-esp_err_t bsp_display_brightness_set(int brightness_percent)
+/* Keeps the percentage within 0..100 and gives its register value; a lit backlight needs the panel awake. */
+static uint8_t brightness_prepare(int *percent)
 {
-    if (brightness_percent > 100) {
-        brightness_percent = 100;
-    }
-    if (brightness_percent < 0) {
-        brightness_percent = 0;
-    }
-    s_fade.active = false;
-    const uint8_t raw = bsp_brightness_gamma(brightness_percent);
+    *percent = LV_CLAMP(0, *percent, 100);
+    const uint8_t raw = bsp_brightness_gamma(*percent);
     if (raw > 0 && !s_panel_on) {
         (void)bsp_display_set_panel_on(true);
     }
+    return raw;
+}
+
+esp_err_t bsp_display_brightness_set(int brightness_percent)
+{
+    s_fade.active = false;
+    const uint8_t raw = brightness_prepare(&brightness_percent);
     ESP_LOGI(TAG, "Backlight %d%% (raw %u)", brightness_percent, (unsigned)raw);
     return backlight_write_raw(raw);
 }
 
 esp_err_t bsp_display_brightness_fade(int target_percent, uint32_t duration_ms)
 {
-    if (target_percent > 100) {
-        target_percent = 100;
-    }
-    if (target_percent < 0) {
-        target_percent = 0;
-    }
-    const uint8_t target_raw = bsp_brightness_gamma(target_percent);
-    if (target_raw > 0 && !s_panel_on) {
-        (void)bsp_display_set_panel_on(true);
-    }
+    const uint8_t target_raw = brightness_prepare(&target_percent);
     ESP_RETURN_ON_ERROR(backlight_init(), TAG, "Backlight controller not ready");
     if (duration_ms == 0 || s_backlight_raw < 0 || s_backlight_raw == target_raw) {
         s_fade.active = false;
@@ -416,6 +404,10 @@ static lv_indev_t *touch_start(lv_display_t *display)
         s_inject.chip_read = lv_indev_get_read_cb(indev);
         lv_indev_set_read_cb(indev, touch_read);
         lvgl_port_unlock();
+    } else {
+        ESP_LOGE(TAG, "Touch not added to LVGL; running without touch");
+        esp_lcd_touch_del(touch);
+        esp_lcd_panel_io_del(io);
     }
     return indev;
 }
@@ -481,6 +473,26 @@ static void scan_wake_start(void)
     /* Above LVGL (4) and the console (5), on LVGL's core; it runs for a few microseconds a scan. */
     if (wake && xTaskCreatePinnedToCore(scan_wake_task, "scan_wake", 2048, wake, 6, NULL, 0) == pdPASS) {
         frame_pipe_set_scan_wake(wake);
+    } else {
+        ESP_LOGW(TAG, "No scan wake task: frames start when LVGL next looks");
+        if (wake) {
+            vSemaphoreDelete(wake);
+        }
+    }
+}
+
+static lv_display_rotation_t lv_rotation(void)
+{
+    return s_rotation == 270 ? LV_DISPLAY_ROTATION_270 : LV_DISPLAY_ROTATION_90;
+}
+
+static void redraw_all(void)
+{
+    lv_obj_t *const layers[] = {lv_screen_active(), lv_layer_top(), lv_layer_sys()};
+    for (size_t i = 0; i < sizeof(layers) / sizeof(layers[0]); ++i) {
+        if (layers[i]) {
+            lv_obj_invalidate(layers[i]);
+        }
     }
 }
 
@@ -506,18 +518,9 @@ esp_err_t bsp_display_set_rotation(int degrees)
     }
     s_rotation = degrees;
     if (!s_headless) {
-        const lv_display_rotation_t rot = degrees == 270 ? LV_DISPLAY_ROTATION_270 : LV_DISPLAY_ROTATION_90;
-        frame_pipe_set_rotation(rot);
+        frame_pipe_set_rotation(lv_rotation());
     }
-    if (lv_screen_active()) {
-        lv_obj_invalidate(lv_screen_active());
-    }
-    if (lv_layer_top()) {
-        lv_obj_invalidate(lv_layer_top());
-    }
-    if (lv_layer_sys()) {
-        lv_obj_invalidate(lv_layer_sys());
-    }
+    redraw_all();
     ESP_LOGI(TAG, "Display rotation set to %d", degrees);
     return ESP_OK;
 }
@@ -532,6 +535,10 @@ lv_display_t *bsp_display_start_with_config(const bsp_display_cfg_t *cfg)
         ESP_LOGE(TAG, "I2C bus not opened");
         return NULL;
     }
+    if (frame_pipe_stalled_at_start()) {
+        ESP_LOGE(TAG, "The screen took no picture on the last start: running without it until the next restart");
+        return headless_start(cfg);
+    }
     esp_lcd_panel_io_handle_t io = NULL;
     esp_lcd_panel_handle_t panel = NULL;
     if (screen_new(&io, &panel) != ESP_OK) {
@@ -545,9 +552,8 @@ lv_display_t *bsp_display_start_with_config(const bsp_display_cfg_t *cfg)
     const uint32_t caps = cfg->flags.buff_spiram ? MALLOC_CAP_SPIRAM
                                                  : (MALLOC_CAP_INTERNAL | (cfg->flags.buff_dma ? MALLOC_CAP_DMA : 0));
     lv_display_t *display = NULL;
-    const lv_display_rotation_t initial_rot = s_rotation == 270 ? LV_DISPLAY_ROTATION_270 : LV_DISPLAY_ROTATION_90;
     lvgl_port_lock(0);
-    const esp_err_t err = frame_pipe_start(panel, BSP_LCD_H_RES, BSP_LCD_V_RES, initial_rot, stripe_lines, caps, &display);
+    const esp_err_t err = frame_pipe_start(panel, BSP_LCD_H_RES, BSP_LCD_V_RES, lv_rotation(), stripe_lines, caps, &display);
     lvgl_port_unlock();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "LVGL display not added: %s", esp_err_to_name(err));
@@ -557,11 +563,6 @@ lv_display_t *bsp_display_start_with_config(const bsp_display_cfg_t *cfg)
     s_touch = touch_start(display);
     scan_wake_start();
     return display;
-}
-
-lv_indev_t *bsp_display_get_input_dev(void)
-{
-    return s_touch;
 }
 
 bool bsp_display_lock(uint32_t timeout_ms)
@@ -599,9 +600,7 @@ static bool s_glide_allowed = true;
 void bsp_display_set_turned(bool on)
 {
     turned_draw_set(on);
-    lv_obj_invalidate(lv_screen_active());
-    lv_obj_invalidate(lv_layer_top());
-    lv_obj_invalidate(lv_layer_sys());
+    redraw_all();
 }
 
 static bool glide_set(lv_obj_t *under, const lv_area_t *box, lv_color_t bg, lv_draw_buf_t *const *pictures,
@@ -694,11 +693,6 @@ int bsp_display_bench_flush(char *json, size_t size)
 
 void bsp_display_set_tile_cuts(const int16_t *xs, int nx, const int16_t *ys, int ny)
 {
-    if (nx <= 0 && ny <= 0) {
-        static const int16_t columns[] = {160, 320, 480, 640, 800, 960, 1120};
-        frame_pipe_set_tile_cuts(columns, sizeof(columns) / sizeof(columns[0]), NULL, 0);
-        return;
-    }
     frame_pipe_set_tile_cuts(xs, nx, ys, ny);
 }
 
@@ -706,25 +700,24 @@ int bsp_display_trace_json(char *json, size_t size)
 {
     EXT_RAM_BSS_ATTR static frame_pipe_trace_t frames[256];
     const int n = frame_pipe_trace_take(frames, 256);
-    size_t at = 0;
-    at += (size_t)snprintf(json + at, size - at, "{\"frames\":[");
+    size_t at = json_append(json, size, 0, "{\"frames\":[");
     for (int i = 0; i < n && at + 400 < size; ++i) {  /* [start ms, draw ms, scans late, px, scan shown on, lag ms, wait ms] */
         const frame_pipe_trace_t *f = &frames[i];
         const int late = !f->shown_scan ? 0 : !f->paced_scan ? -1 : (int)(f->shown_scan - f->paced_scan);
-        at += (size_t)snprintf(json + at, size - at, "%s[%.1f,%.2f,%d,%u,%u,%.2f,%.2f]", i ? "," : "",
-                               f->start_us / 1000.0, f->took_us / 1000.0, late, (unsigned)f->px, (unsigned)f->shown_scan,
-                               f->lag_us / 1000.0, f->wait_us / 1000.0);
+        at = json_append(json, size, at, "%s[%.1f,%.2f,%d,%u,%u,%.2f,%.2f]", i ? "," : "",
+                         f->start_us / 1000.0, f->took_us / 1000.0, late, (unsigned)f->px, (unsigned)f->shown_scan,
+                         f->lag_us / 1000.0, f->wait_us / 1000.0);
     }
     const frame_pipe_stats_t st = frame_pipe_stats();
-    at += (size_t)snprintf(json + at, size - at,
-                           "],\"stats\":{\"frames\":%u,\"stripes\":%u,\"scanWaitMs\":%.1f,\"scanTimeouts\":%u,"
-                           "\"ppaTimeouts\":%u,\"ppaErrors\":%u,\"missed\":%u,\"fallbacks\":%u,\"syncedPx\":%llu,"
-                           "\"syncedAheadPx\":%llu,\"glideFrames\":%u,\"glidePx\":%llu,\"culled\":%u}}",
-                           (unsigned)st.frames, (unsigned)st.stripes, st.scan_wait_us / 1000.0, (unsigned)st.scan_timeouts,
-                           (unsigned)st.ppa_timeouts, (unsigned)st.ppa_errors, (unsigned)st.scans_missed,
-                           (unsigned)st.pace_fallbacks, (unsigned long long)st.synced_px,
-                           (unsigned long long)st.synced_ahead_px, (unsigned)st.glide_frames,
-                           (unsigned long long)st.glide_px, (unsigned)st.culled);
+    json_append(json, size, at,
+                "],\"stats\":{\"frames\":%u,\"stripes\":%u,\"scanWaitMs\":%.1f,\"scanTimeouts\":%u,"
+                "\"ppaTimeouts\":%u,\"ppaErrors\":%u,\"missed\":%u,\"fallbacks\":%u,\"syncedPx\":%llu,"
+                "\"syncedAheadPx\":%llu,\"glideFrames\":%u,\"glidePx\":%llu,\"culled\":%u}}",
+                (unsigned)st.frames, (unsigned)st.stripes, st.scan_wait_us / 1000.0, (unsigned)st.scan_timeouts,
+                (unsigned)st.ppa_timeouts, (unsigned)st.ppa_errors, (unsigned)st.scans_missed,
+                (unsigned)st.pace_fallbacks, (unsigned long long)st.synced_px,
+                (unsigned long long)st.synced_ahead_px, (unsigned)st.glide_frames,
+                (unsigned long long)st.glide_px, (unsigned)st.culled);
     return n;
 }
 

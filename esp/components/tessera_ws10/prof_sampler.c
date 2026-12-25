@@ -59,7 +59,7 @@ static void start_timer(void *arg)
     if (gptimer_new_timer(&config, &s_timer[core]) == ESP_OK) {
         const gptimer_event_callbacks_t callbacks = {.on_alarm = on_tick};
         gptimer_register_event_callbacks(s_timer[core], &callbacks, (void *)(intptr_t)core);
-        /* 9973 Hz, a prime-ish period so the samples do not lock onto a loop of the drawing. */
+        /* Every 211 us, about 4.7 kHz: a prime period, so the samples do not lock onto a loop of the drawing. */
         const gptimer_alarm_config_t alarm = {.alarm_count = 211, .reload_count = 0, .flags.auto_reload_on_alarm = true};
         gptimer_set_alarm_action(s_timer[core], &alarm);
         gptimer_enable(s_timer[core]);  /* the interrupt is allocated on this core */
@@ -73,7 +73,10 @@ bool bsp_prof_start(void)
     if (!s_pc[0]) {
         s_pc[0] = heap_caps_malloc(PROF_MAX * sizeof(uint32_t), MALLOC_CAP_SPIRAM);
         s_pc[1] = heap_caps_malloc(PROF_MAX * sizeof(uint32_t), MALLOC_CAP_SPIRAM);
-        if (!s_pc[0] || !s_pc[1]) {
+        if (!s_pc[0] || !s_pc[1]) {  /* neither kept, so the next start tries again */
+            heap_caps_free(s_pc[0]);
+            heap_caps_free(s_pc[1]);
+            s_pc[0] = s_pc[1] = NULL;
             return false;
         }
         for (int core = 0; core < 2; ++core) {
@@ -108,44 +111,37 @@ int bsp_prof_samples(int core, const uint32_t **pcs)
 typedef struct {
     uint32_t us;
     const char *tag;
-    void *task;
-    uint32_t core_phase;  /* core << 1 | phase (1 begin, 0 end) */
+    void *task;           /* a value's event holds the value here */
+    uint32_t core_phase;  /* core << 1 | phase (1 begin, 0 end), or core << 1 | TL_VALUE */
 } tl_event_t;
+
+#define TL_VALUE 0x100u
 
 static tl_event_t *s_tl;
 static volatile uint32_t s_tl_n;
 static volatile bool s_tl_on;
 
+static void tl_put(const char *tag, void *task, uint32_t phase)
+{
+    const uint32_t i = __atomic_fetch_add(&s_tl_n, 1, __ATOMIC_RELAXED);
+    if (i < TL_MAX) {
+        s_tl[i] = (tl_event_t){.us = (uint32_t)esp_timer_get_time(), .tag = tag, .task = task,
+                               .core_phase = (uint32_t)esp_cpu_get_core_id() << 1 | phase};
+    }
+}
+
 void bsp_tl_rec(const char *tag, int phase)
 {
-    if (!s_tl_on) {
-        return;
+    if (s_tl_on) {
+        tl_put(tag, xTaskGetCurrentTaskHandle(), phase != 0);
     }
-    const uint32_t i = __atomic_fetch_add(&s_tl_n, 1, __ATOMIC_RELAXED);
-    if (i >= TL_MAX) {
-        return;
-    }
-    tl_event_t *e = &s_tl[i];
-    e->us = (uint32_t)esp_timer_get_time();
-    e->tag = tag;
-    e->task = xTaskGetCurrentTaskHandle();
-    e->core_phase = (uint32_t)esp_cpu_get_core_id() << 1 | (uint32_t)(phase != 0);
 }
 
 void bsp_tl_val(const char *tag, uint32_t value)
 {
-    if (!s_tl_on) {
-        return;
+    if (s_tl_on) {
+        tl_put(tag, (void *)(uintptr_t)value, TL_VALUE);
     }
-    const uint32_t i = __atomic_fetch_add(&s_tl_n, 1, __ATOMIC_RELAXED);
-    if (i >= TL_MAX) {
-        return;
-    }
-    tl_event_t *e = &s_tl[i];
-    e->us = (uint32_t)esp_timer_get_time();
-    e->tag = tag;
-    e->task = (void *)(uintptr_t)value;
-    e->core_phase = (uint32_t)esp_cpu_get_core_id() << 1 | 0x100u;  /* a value, not a begin or an end */
 }
 
 bool bsp_tl_start(void)

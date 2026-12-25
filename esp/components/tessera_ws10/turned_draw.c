@@ -49,7 +49,6 @@ static const char *TAG = "turned";
 #define TILE_SLOTS  4
 
 typedef struct {
-    lv_display_t *display;
     const void *buf[2];         /* the display's draw buffers */
     bool flip_x;                /* rotation 90: landscape column lx is turned row w-1-lx (else lx) */
     bool flip_y;                /* rotation 270: landscape row ly is turned column h-1-ly (else ly) */
@@ -120,6 +119,17 @@ typedef struct {
     int32_t w, h;       /* landscape size: the turned stripe has w rows of h pixels */
 } stripe_t;
 
+static inline stripe_t stripe_of(const lv_layer_t *layer)
+{
+    return (stripe_t){
+        .base = (uint16_t *)layer->draw_buf->data,
+        .x0 = layer->buf_area.x1,
+        .y0 = layer->buf_area.y1,
+        .w = lv_area_get_width(&layer->buf_area),
+        .h = lv_area_get_height(&layer->buf_area),
+    };
+}
+
 /* The turned row that holds screen column x, and where screen row y sits in it. */
 static inline uint16_t *row_of(const stripe_t *s, int32_t x)
 {
@@ -137,6 +147,33 @@ static inline int32_t col_of(const stripe_t *s, int32_t y)
 {
     const int32_t ly = y - s->y0;
     return s_turned.flip_y ? s->h - 1 - ly : ly;
+}
+
+static IRAM_ATTR void fill16(uint16_t *p, uint16_t color, int32_t n)
+{
+    if (n > 0 && ((uintptr_t)p & 2)) {
+        *p++ = color;
+        --n;
+    }
+    uint32_t *p32 = (uint32_t *)p;
+    const uint32_t two = (uint32_t)color | ((uint32_t)color << 16);
+    int32_t words = n / 2;
+    for (; words >= 8; words -= 8, p32 += 8) {
+        p32[0] = two;
+        p32[1] = two;
+        p32[2] = two;
+        p32[3] = two;
+        p32[4] = two;
+        p32[5] = two;
+        p32[6] = two;
+        p32[7] = two;
+    }
+    for (; words > 0; --words) {
+        *p32++ = two;
+    }
+    if (n & 1) {
+        p[n - 1] = color;
+    }
 }
 
 #if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32P4)
@@ -190,32 +227,26 @@ static inline void fill16_q0(uint16_t *p, uint16_t color, int32_t n)
         *p++ = color;
     }
 }
+#else
+static inline bool pie_begin_fill(uint16_t color)
+{
+    (void)color;
+    return false;
+}
+
+static inline void fill16_q0(uint16_t *p, uint16_t color, int32_t n)
+{
+    fill16(p, color, n);
+}
 #endif
 
-static IRAM_ATTR void fill16(uint16_t *p, uint16_t color, int32_t n)
+/* A run of one colour; `pie`: pie_begin_fill() has loaded it. */
+static inline void fill_run(uint16_t *p, uint16_t color, int32_t n, bool pie)
 {
-    if (n > 0 && ((uintptr_t)p & 2)) {
-        *p++ = color;
-        --n;
-    }
-    uint32_t *p32 = (uint32_t *)p;
-    const uint32_t two = (uint32_t)color | ((uint32_t)color << 16);
-    int32_t words = n / 2;
-    for (; words >= 8; words -= 8, p32 += 8) {
-        p32[0] = two;
-        p32[1] = two;
-        p32[2] = two;
-        p32[3] = two;
-        p32[4] = two;
-        p32[5] = two;
-        p32[6] = two;
-        p32[7] = two;
-    }
-    for (; words > 0; --words) {
-        *p32++ = two;
-    }
-    if (n & 1) {
-        p[n - 1] = color;
+    if (pie) {
+        fill16_q0(p, color, n);
+    } else {
+        fill16(p, color, n);
     }
 }
 
@@ -225,14 +256,12 @@ static IRAM_ATTR void turned_fill(const stripe_t *s, const lv_area_t *a, uint16_
     const int32_t first = LV_MIN(col_of(s, a->y1), col_of(s, a->y2));
     const int32_t n = lv_area_get_height(a), next = next_row(s);
     uint16_t *d = row_of(s, a->x1) + first;
-#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32P4)
     if (n >= 16 && pie_begin_fill(color)) {
         for (int32_t x = a->x1; x <= a->x2; ++x, d += next) {
             fill16_q0(d, color, n);
         }
         return;
     }
-#endif
     for (int32_t x = a->x1; x <= a->x2; ++x, d += next) {
         fill16(d, color, n);
     }
@@ -244,6 +273,14 @@ static inline uint16_t mix16(uint32_t fg_prep, uint16_t bg, uint32_t mix)
     const uint32_t bg_prep = LV_COLOR_MIX_16_PREPARE(bg);
     const uint32_t res = (((((fg_prep) - bg_prep) * ((mix + 4) >> 3)) >> 5) + bg_prep) & 0x07E0F81Fu;
     return (uint16_t)((res >> 16) | res);
+}
+
+/* One pixel of a solid colour under a mask value of 0..255. */
+static inline void mask_px(uint16_t *d, uint16_t color16, uint32_t fg_prep, uint32_t v)
+{
+    if (v) {
+        *d = v >= LV_OPA_MAX ? color16 : mix16(fg_prep, *d, v);
+    }
 }
 
 /* The colour fills LVGL's lv_draw_sw_blend_color_to_rgb565 does, done in the turned stripe itself: no copy to a tile
@@ -312,10 +349,7 @@ static IRAM_ATTR void turned_fill_blend(const stripe_t *s, const lv_area_t *a, l
         int32_t x = 0;
         if (opa >= LV_OPA_MAX) {
             for (; x < w && ((uintptr_t)(mask + x) & 3); ++x, d += next) {
-                const uint32_t v = mask[x];
-                if (v) {
-                    *d = v >= LV_OPA_MAX ? color16 : mix16(fg_prep, *d, v);
-                }
+                mask_px(d, color16, fg_prep, mask[x]);
             }
             for (; x + 4 <= w; x += 4, d += 4 * next) {
                 const uint32_t four = *(const uint32_t *)(mask + x);
@@ -332,17 +366,11 @@ static IRAM_ATTR void turned_fill_blend(const stripe_t *s, const lv_area_t *a, l
                 uint32_t m = four;
                 uint16_t *dst = d;
                 for (int32_t k = 0; k < 4; ++k, m >>= 8, dst += next) {
-                    const uint32_t v = m & 0xFFu;
-                    if (v) {
-                        *dst = v >= LV_OPA_MAX ? color16 : mix16(fg_prep, *dst, v);
-                    }
+                    mask_px(dst, color16, fg_prep, m & 0xFFu);
                 }
             }
             for (; x < w; ++x, d += next) {
-                const uint32_t v = mask[x];
-                if (v) {
-                    *d = v >= LV_OPA_MAX ? color16 : mix16(fg_prep, *d, v);
-                }
+                mask_px(d, color16, fg_prep, mask[x]);
             }
         } else {
             for (; x < w; ++x, d += next) {
@@ -406,9 +434,34 @@ static inline const uint16_t *picture_column(const picture_t *pic, int32_t col)
     return (const uint16_t *)pic->data + (size_t)(pic->flip_x ? pic->w - 1 - col : col) * (size_t)pic->h;
 }
 
-bool turned_picture_make(void *data, int32_t w, int32_t h, int32_t stride)
+/* A free place for a w x h picture; NULL without a quarter turn, or when all are in use. */
+static picture_t *picture_place(const void *data, int32_t w, int32_t h, int32_t stride)
 {
     if (!s_turned.can_turn || !data || w <= 0 || h <= 0 || stride < w * 2) {
+        return NULL;
+    }
+    for (int i = 0; i < PICTURES; ++i) {
+        if (!s_pictures[i].data) {
+            return &s_pictures[i];
+        }
+    }
+    return NULL;
+}
+
+static const picture_t *picture_find(const void *data)
+{
+    for (int i = 0; i < PICTURES && data; ++i) {
+        if (s_pictures[i].data == data) {
+            return &s_pictures[i];
+        }
+    }
+    return NULL;
+}
+
+bool turned_picture_make(void *data, int32_t w, int32_t h, int32_t stride)
+{
+    picture_t *place = picture_place(data, w, h, stride);
+    if (!place) {
         return false;
     }
     uint16_t *columns = heap_caps_malloc((size_t)w * (size_t)h * 2, MALLOC_CAP_SPIRAM);
@@ -426,52 +479,24 @@ bool turned_picture_make(void *data, int32_t w, int32_t h, int32_t stride)
     }
     memcpy(data, columns, (size_t)w * (size_t)h * 2);
     heap_caps_free(columns);
-    bool kept = false;
-    for (int i = 0; i < PICTURES && !kept; ++i) {
-        if (!s_pictures[i].data) {
-            s_pictures[i] = (picture_t){.data = data, .w = w, .h = h, .stride = stride, .flip_y = flip_y, .flip_x = flip_x};
-            kept = true;
-        }
-    }
-    if (!kept) {  /* all in use: back as it was */
-        uint16_t *lines = heap_caps_malloc((size_t)w * (size_t)h * 2, MALLOC_CAP_SPIRAM);
-        if (lines) {
-            for (int32_t x = 0; x < w; ++x) {
-                const uint16_t *from = (const uint16_t *)data + (size_t)(flip_x ? w - 1 - x : x) * (size_t)h;
-                for (int32_t y = 0; y < h; ++y) {
-                    lines[(size_t)y * (size_t)w + (size_t)x] = from[flip_y ? h - 1 - y : y];
-                }
-            }
-            for (int32_t y = h - 1; y >= 0; --y) {
-                memmove((uint8_t *)data + (size_t)y * (size_t)stride, lines + (size_t)y * (size_t)w, (size_t)w * 2);
-            }
-            heap_caps_free(lines);
-        }
-    }
-    return kept;
+    *place = (picture_t){.data = data, .w = w, .h = h, .stride = stride, .flip_y = flip_y, .flip_x = flip_x};
+    return true;
 }
 
 bool turned_picture_begin(void *data, int32_t w, int32_t h, int32_t stride)
 {
-    if (!s_turned.can_turn || !data || w <= 0 || h <= 0 || stride < w * 2) {
+    picture_t *place = picture_place(data, w, h, stride);
+    if (!place) {
         return false;
     }
-    for (int i = 0; i < PICTURES; ++i) {
-        if (!s_pictures[i].data) {
-            s_pictures[i] = (picture_t){.data = data, .w = w, .h = h, .stride = stride, .flip_y = s_turned.flip_y,
-                                        .flip_x = s_turned.flip_x};
-            return true;
-        }
-    }
-    return false;
+    *place = (picture_t){.data = data, .w = w, .h = h, .stride = stride, .flip_y = s_turned.flip_y,
+                         .flip_x = s_turned.flip_x};
+    return true;
 }
 
 void turned_picture_put(void *data, const void *band, int32_t band_stride, int32_t y0, int32_t rows)
 {
-    const picture_t *pic = NULL;
-    for (int i = 0; i < PICTURES && !pic; ++i) {
-        pic = s_pictures[i].data == data ? &s_pictures[i] : NULL;
-    }
+    const picture_t *pic = picture_find(data);
     if (!pic || y0 < 0 || rows <= 0 || y0 + rows > pic->h) {
         return;
     }
@@ -495,12 +520,7 @@ void turned_picture_put(void *data, const void *band, int32_t band_stride, int32
 
 bool turned_picture_known(const void *data)
 {
-    for (int i = 0; i < PICTURES; ++i) {
-        if (data && s_pictures[i].data == data) {
-            return true;
-        }
-    }
-    return false;
+    return picture_find(data) != NULL;
 }
 
 void turned_picture_forget(const void *data)
@@ -616,13 +636,7 @@ static void blend(lv_draw_task_t *t, const lv_draw_sw_blend_dsc_t *dsc)
         const picture_t *pic = picture_at(src, &row, &col);
         if (pic) {
             if (is_turned(layer)) {
-                const stripe_t stripe = {
-                    .base = (uint16_t *)layer->draw_buf->data,
-                    .x0 = layer->buf_area.x1,
-                    .y0 = layer->buf_area.y1,
-                    .w = lv_area_get_width(&layer->buf_area),
-                    .h = lv_area_get_height(&layer->buf_area),
-                };
+                const stripe_t stripe = stripe_of(layer);
                 turned_picture_copy(&stripe, &area, pic, row, col);
             } else {
                 upright_picture_copy(&area, lv_draw_layer_go_to_xy(layer, relative.x1, relative.y1),
@@ -638,13 +652,7 @@ static void blend(lv_draw_task_t *t, const lv_draw_sw_blend_dsc_t *dsc)
         return;
     }
 
-    const stripe_t stripe = {
-        .base = (uint16_t *)layer->draw_buf->data,
-        .x0 = layer->buf_area.x1,
-        .y0 = layer->buf_area.y1,
-        .w = lv_area_get_width(&layer->buf_area),
-        .h = lv_area_get_height(&layer->buf_area),
-    };
+    const stripe_t stripe = stripe_of(layer);
     const bool no_mask = dsc->mask_buf == NULL || dsc->mask_res == LV_DRAW_SW_MASK_RES_FULL_COVER;
 
     if (dsc->src_buf == NULL && no_mask && dsc->opa >= LV_OPA_MAX) {
@@ -674,17 +682,12 @@ static void blend(lv_draw_task_t *t, const lv_draw_sw_blend_dsc_t *dsc)
         ESP_LOGE(TAG, "no tile for this drawing thread");
         return;
     }
-    /* An opaque RGB565 picture replaces what is under it: nothing to read first. */
-    const bool replaces = dsc->src_buf && dsc->src_color_format == LV_COLOR_FORMAT_RGB565 && no_mask &&
-                          dsc->opa >= LV_OPA_MAX && dsc->blend_mode == LV_BLEND_MODE_NORMAL;
     const int32_t w = lv_area_get_width(&area);
     const int32_t lines = LV_MAX(1, TILE_PX / w);
     for (int32_t y = area.y1; y <= area.y2; y += lines) {
         const lv_area_t part = {area.x1, y, area.x2, LV_MIN(area.y2, y + lines - 1)};
         const lv_area_t in_tile = {0, 0, w - 1, part.y2 - part.y1};
-        if (!replaces) {
-            tile_in(&stripe, &part, tile);
-        }
+        tile_in(&stripe, &part, tile);
         blend_rgb565(dsc, &part, tile, w * (int32_t)sizeof(uint16_t), &in_tile);
         tile_out(&stripe, &part, tile);
     }
@@ -713,34 +716,23 @@ EXT_RAM_BSS_ATTR static rrect_corner_t s_rrect_cache[RRECT_CACHE_N];
 static atomic_int s_rrect_count;
 static atomic_flag s_rrect_lock = ATOMIC_FLAG_INIT;
 
-static const rrect_corner_t *rrect_corner_get(int32_t r)
+/* Among the first `n` corners of the cache. */
+static inline const rrect_corner_t *rrect_corner_find(int32_t r, int n)
 {
-    if (r < 1 || r > RRECT_MAX_R) {
-        return NULL;
-    }
-    const int n0 = atomic_load_explicit(&s_rrect_count, memory_order_acquire);
-    for (int i = 0; i < n0; ++i) {
-        if (s_rrect_cache[i].r == (uint8_t)r) {
-            return &s_rrect_cache[i];
-        }
-    }
-    while (atomic_flag_test_and_set_explicit(&s_rrect_lock, memory_order_acquire)) {
-    }
-    const int n = atomic_load_explicit(&s_rrect_count, memory_order_relaxed);
     for (int i = 0; i < n; ++i) {
         if (s_rrect_cache[i].r == (uint8_t)r) {
-            atomic_flag_clear_explicit(&s_rrect_lock, memory_order_release);
             return &s_rrect_cache[i];
         }
     }
-    if (n >= RRECT_CACHE_N) {
-        atomic_flag_clear_explicit(&s_rrect_lock, memory_order_release);
-        return NULL;
-    }
+    return NULL;
+}
+
+/* Fills `c` for radius r, all but c->r. False when there is no memory or its edge does not fit. */
+static bool rrect_corner_build(rrect_corner_t *c, int32_t r)
+{
     uint8_t *grid = lv_malloc((size_t)r * (size_t)r);
     if (!grid) {
-        atomic_flag_clear_explicit(&s_rrect_lock, memory_order_release);
-        return NULL;
+        return false;
     }
     const lv_area_t rect = {0, 0, 2 * r, 2 * r};
     lv_draw_sw_mask_radius_param_t param;
@@ -753,9 +745,9 @@ static const rrect_corner_t *rrect_corner_get(int32_t r)
     }
     lv_draw_sw_mask_free_param(&param);
 
-    rrect_corner_t *c = &s_rrect_cache[n];
+    bool fits = true;
     uint16_t used = 0;
-    for (int32_t dx = 0; dx < r; ++dx) {
+    for (int32_t dx = 0; dx < r && fits; ++dx) {
         int32_t sk = 0;
         while (sk < r && grid[sk * r + dx] == 0) {
             ++sk;
@@ -764,24 +756,38 @@ static const rrect_corner_t *rrect_corner_get(int32_t r)
         while (so > sk && grid[(so - 1) * r + dx] >= LV_OPA_MAX) {
             --so;
         }
-        const uint16_t len = (uint16_t)(so - sk);
-        if ((uint32_t)used + len > RRECT_AA_MAX) {
-            lv_free(grid);
-            atomic_flag_clear_explicit(&s_rrect_lock, memory_order_release);
-            return NULL;
-        }
+        fits = used + (so - sk) <= RRECT_AA_MAX;
         c->skip[dx] = (uint8_t)sk;
         c->solid[dx] = (uint8_t)so;
         c->off[dx] = used;
-        for (int32_t dy = sk; dy < so; ++dy) {
+        for (int32_t dy = sk; dy < so && fits; ++dy) {
             c->aa[used++] = grid[dy * r + dx];
         }
     }
     lv_free(grid);
-    c->r = (uint8_t)r;
-    atomic_store_explicit(&s_rrect_count, n + 1, memory_order_release);
+    return fits;
+}
+
+static const rrect_corner_t *rrect_corner_get(int32_t r)
+{
+    if (r < 1 || r > RRECT_MAX_R) {
+        return NULL;
+    }
+    const rrect_corner_t *known = rrect_corner_find(r, atomic_load_explicit(&s_rrect_count, memory_order_acquire));
+    if (known) {
+        return known;
+    }
+    while (atomic_flag_test_and_set_explicit(&s_rrect_lock, memory_order_acquire)) {
+    }
+    const int n = atomic_load_explicit(&s_rrect_count, memory_order_relaxed);
+    known = rrect_corner_find(r, n);  /* the other drawing thread may have made it meanwhile */
+    if (!known && n < RRECT_CACHE_N && rrect_corner_build(&s_rrect_cache[n], r)) {
+        s_rrect_cache[n].r = (uint8_t)r;
+        atomic_store_explicit(&s_rrect_count, n + 1, memory_order_release);
+        known = &s_rrect_cache[n];
+    }
     atomic_flag_clear_explicit(&s_rrect_lock, memory_order_release);
-    return c;
+    return known;
 }
 
 static IRAM_ATTR void turned_rrect_fill(const stripe_t *s, const lv_area_t *bg, const lv_area_t *clip,
@@ -796,9 +802,7 @@ static IRAM_ATTR void turned_rrect_fill(const stripe_t *s, const lv_area_t *bg, 
     const int32_t full_c1 = col_of(s, cy1), full_c2 = col_of(s, cy2);
     const int32_t full_low = LV_MIN(full_c1, full_c2), full_n = cy2 - cy1 + 1;
     uint16_t *col = row_of(s, cx1);
-#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32P4)
-    const bool use_pie = full_n >= 16 && pie_begin_fill(color16);
-#endif
+    const bool pie = full_n >= 16 && pie_begin_fill(color16);
 
     for (int32_t x = cx1; x <= cx2; ++x, col += next) {
         int32_t dx;
@@ -807,12 +811,7 @@ static IRAM_ATTR void turned_rrect_fill(const stripe_t *s, const lv_area_t *bg, 
         } else if (x > x2 - r) {
             dx = x2 - x;
         } else {
-#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32P4)
-            if (use_pie) {
-                fill16_q0(col + full_low, color16, full_n);
-            } else
-#endif
-            fill16(col + full_low, color16, full_n);
+            fill_run(col + full_low, color16, full_n, pie);
             continue;
         }
         const int32_t sk = c->skip[dx];
@@ -823,32 +822,19 @@ static IRAM_ATTR void turned_rrect_fill(const stripe_t *s, const lv_area_t *bg, 
         const int32_t sy2 = LV_MIN(cy2, y2 - so);
         if (sy1 <= sy2) {
             const int32_t c1 = col_of(s, sy1), c2 = col_of(s, sy2);
-#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32P4)
-            if (use_pie) {
-                fill16_q0(col + LV_MIN(c1, c2), color16, sy2 - sy1 + 1);
-            } else
-#endif
-            fill16(col + LV_MIN(c1, c2), color16, sy2 - sy1 + 1);
+            fill_run(col + LV_MIN(c1, c2), color16, sy2 - sy1 + 1, pie);
         }
 
         if (so > sk) {
             const int32_t td1 = LV_MAX(sk, cy1 - y1);
             const int32_t td2 = LV_MIN(so - 1, cy2 - y1);
             for (int32_t dy = td1; dy <= td2; ++dy) {
-                const uint32_t a = aa[dy - sk];
-                if (a) {
-                    uint16_t *p = col + col_of(s, y1 + dy);
-                    *p = a >= LV_OPA_MAX ? color16 : mix16(fg_prep, *p, a);
-                }
+                mask_px(col + col_of(s, y1 + dy), color16, fg_prep, aa[dy - sk]);
             }
             const int32_t bd1 = LV_MAX(sk, y2 - cy2);
             const int32_t bd2 = LV_MIN(so - 1, y2 - cy1);
             for (int32_t dy = bd1; dy <= bd2; ++dy) {
-                const uint32_t a = aa[dy - sk];
-                if (a) {
-                    uint16_t *p = col + col_of(s, y2 - dy);
-                    *p = a >= LV_OPA_MAX ? color16 : mix16(fg_prep, *p, a);
-                }
+                mask_px(col + col_of(s, y2 - dy), color16, fg_prep, aa[dy - sk]);
             }
         }
     }
@@ -890,6 +876,9 @@ void bsp_prepare_label_run(bsp_label_run_t *run, const lv_draw_label_dsc_t *labe
     lv_draw_label_iterate_characters(&task, &dsc, &task.clip_area, remember_glyph);
 }
 
+/* "T3RW" in ASCII (a row of the T3 list, the first drawn this way): marks a fill task as bsp_draw_text_row's. LVGL
+ * queues it like any fill, but __wrap_lv_draw_sw_fill sees the mark and draws the bsp_text_row_t in the task's user_data
+ * instead. The id1 values LVGL sets itself are small (rows, points, ticks), so no widget's own task carries it. */
 enum { TEXT_ROW_ID = 0x54335257 };
 
 /* One task per visible row in a tile, including its gutters. Only submit it when all the
@@ -923,11 +912,7 @@ static void draw_run(const stripe_t *stripe, const lv_area_t *clip, const bsp_la
 
 static void draw_text_row(lv_draw_task_t *task, const bsp_text_row_t *row, lv_color_t background)
 {
-    const lv_layer_t *layer = task->target_layer;
-    const stripe_t stripe = {
-        .base = (uint16_t *)layer->draw_buf->data, .x0 = layer->buf_area.x1, .y0 = layer->buf_area.y1,
-        .w = lv_area_get_width(&layer->buf_area), .h = lv_area_get_height(&layer->buf_area),
-    };
+    const stripe_t stripe = stripe_of(task->target_layer);
     const lv_area_t *clip = &task->clip_area, *card = &row->card;
     /* Only the corners need a background under the card's antialiasing. */
     const int32_t left = card->x1 + row->radius, right = card->x2 - row->radius;
@@ -967,13 +952,7 @@ void __wrap_lv_draw_sw_fill(lv_draw_task_t *t, lv_draw_fill_dsc_t *dsc, const lv
             lv_area_t clip;
             if (lv_area_intersect(&clip, coords, &t->clip_area) &&
                 lv_area_intersect(&clip, &clip, &layer->buf_area)) {
-                const stripe_t stripe = {
-                    .base = (uint16_t *)layer->draw_buf->data,
-                    .x0 = layer->buf_area.x1,
-                    .y0 = layer->buf_area.y1,
-                    .w = lv_area_get_width(&layer->buf_area),
-                    .h = lv_area_get_height(&layer->buf_area),
-                };
+                const stripe_t stripe = stripe_of(layer);
                 turned_rrect_fill(&stripe, coords, &clip, c, dsc->color);
             }
             return;
@@ -987,13 +966,9 @@ void __wrap_lv_draw_sw_fill(lv_draw_task_t *t, lv_draw_fill_dsc_t *dsc, const lv
 void turned_draw_start(lv_display_t *display)
 {
     turned_t *s = &s_turned;
-    s->display = display;
     s->buf[0] = display->buf_1 ? display->buf_1->data : NULL;
     s->buf[1] = display->buf_2 ? display->buf_2->data : NULL;
-    const lv_display_rotation_t rotation = lv_display_get_rotation(display);
-    s->can_turn = rotation == LV_DISPLAY_ROTATION_90 || rotation == LV_DISPLAY_ROTATION_270;
-    s->flip_x = rotation == LV_DISPLAY_ROTATION_90;
-    s->flip_y = rotation == LV_DISPLAY_ROTATION_270;
+    turned_draw_set_rotation(lv_display_get_rotation(display));
 
     for (int i = 0; i < TILE_SLOTS && s->can_turn; ++i) {
         if (s->tile[i]) {
