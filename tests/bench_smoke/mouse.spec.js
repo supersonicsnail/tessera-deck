@@ -26,6 +26,40 @@ test('a key dragged onto another swaps with it', async ({ bench }) => {
   await expect(bench.place(1)).toHaveText(/^Files/);
 });
 
+test('a key can be moved with clicks alone', async ({ bench }) => {
+  await bench.click(bench.place(0));
+  await bench.click(bench.tool('Move'));
+  await expect(bench.tools).toContainText('Where should Files go?');
+  await bench.click(bench.place(15));
+  await expect(bench.place(15)).toHaveText(/^Files/);
+  await expect(bench.place(0)).toHaveText(/^Empty place/);
+  await expect(bench.name).toBeHidden();
+  await expect.poll(() => bench.pc.saved('main')[15]?.label).toBe('Files');
+
+  await bench.click(bench.place(15));
+  await bench.click(bench.tool('Move'));
+  await bench.click(bench.place(1)); // Terminal is there
+  await expect(bench.place(1)).toHaveText(/^Files/);
+  await expect(bench.place(15)).toHaveText(/^Terminal/);
+});
+
+test('a part still replaces the key that was about to move', async ({ bench }) => {
+  await bench.click(bench.place(0));
+  await bench.click(bench.tool('Move'));
+  await bench.click(bench.part('sound Mute'));
+  await expect(bench.place(0)).toHaveText(/^Mute/);
+});
+
+test('the place stays chosen when a part does not fit there', async ({ bench }) => {
+  await bench.click(bench.place(13)); // the last of its row
+  await bench.line.fill('clock');
+  await bench.press('Enter');
+  await expect(bench.page.locator('#message')).toHaveClass(/problem/);
+  await bench.click(bench.part('sound Mute'));
+  await expect(bench.place(13)).toHaveText(/^Mute/);
+  await expect(bench.place(FIRST_EMPTY)).toHaveText(/^Empty place/);
+});
+
 test('a part changes the key that is turned over', async ({ bench }) => {
   await bench.click(bench.place(2));
   await expect(bench.name).toHaveValue('Chrome');

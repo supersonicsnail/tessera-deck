@@ -77,7 +77,7 @@ export const test = base.extend({
     page.on('console', (message) => message.type() === 'error' && errors.push(message.text()));
     await pc.connect(page);
     await page.goto(ADDRESS);
-    const bench = new Bench(page, pc);
+    const bench = Object.assign(new Bench(page, pc), { errors });
     await expect(bench.place(0)).toBeAttached();
     await use(bench);
     expect(errors, 'errors on the page').toEqual([]);

@@ -37,6 +37,18 @@ test('space picks a key up and puts it down', async ({ bench }) => {
   await isAt(bench, `place-${LAST - 1}`);
 });
 
+test('Move works with the keyboard', async ({ bench }) => {
+  await goToLast(bench);
+  await bench.press('Enter');
+  await bench.tool('Move').focus();
+  await bench.press('Enter');
+  await isAt(bench, `place-${LAST}`);
+  await expect(bench.hint).toContainText('Enter move it here');
+  await bench.press('ArrowRight', 'Enter');
+  await expect(bench.place(LAST + 1)).toHaveText(/^Edge/);
+  await expect(bench.place(LAST)).toHaveText(/^Empty place/);
+});
+
 test('enter turns a key over, and a part changes it', async ({ bench }) => {
   await goToLast(bench);
   await bench.press('Enter');

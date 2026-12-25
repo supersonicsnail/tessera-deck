@@ -28,7 +28,7 @@ function titleOf({ title, do: job }) {
   if (!/^(add|program|file|shortcut)$/.test(job.kind)) return title;
   if (asking?.use === 'hold') return title.replace(/^Add/, 'When held:');
   if (asking?.use === 'step') return title.replace(/^Add/, 'Then:');
-  if (asking || !turned) return title;
+  if (!turned) return title;
   const replace = `Replace ${nameOf(turned)}${turned.isShared ? ' on every page' : ''}`;
   return title.startsWith('Add ')
     ? `${replace} with ${title.slice(4)}`

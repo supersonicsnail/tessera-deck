@@ -14,10 +14,12 @@ import {
 } from './actions.js';
 import { isSecondClick } from './clicks.js';
 import { describe } from './describe.js';
+import { focusOn } from './hands.js';
 import { attempt } from './message.js';
 import { pages } from './model.js';
 import { pressedShortcut, shortcutKey } from './shortcuts.js';
 import { bench } from './state.js';
+import { placeId } from './things.js';
 import { canRemoveLastStep, removeLastStep, runsCommand } from './steps.js';
 
 const pageRow = document.getElementById('pages'),
@@ -110,6 +112,12 @@ const waysToAdd = () => [button('Choose a program or file', useFile), button('Us
 
 function question(tile, { use }) {
   const { label } = keyOf(tile);
+  if (use === 'move')
+    return [
+      note(`Where should ${label} go?`),
+      note('Click a place on the panel. A key that is already there swaps with it.'),
+      button('Cancel', () => askFor(null)),
+    ];
   return [
     note(use === 'hold' ? `What should holding ${label} do?` : `What should ${label} do next?`),
     note('Click a part in the tray, or find it at the top.'),
@@ -123,6 +131,7 @@ function keyTools(tile) {
     hasHold = key.hold_actions?.length > 0;
   const buttons = [
     button('Try it', () => tryOrAsk(keyOf(tile))),
+    button('Move…', () => askWhere(tile)),
     button('Take off', () => takeOff(tile)),
     button('Also do…', () => askFor('step', tile.place)),
   ];
@@ -141,6 +150,11 @@ function keyTools(tile) {
       make('p', { className: 'steps', textContent: 'When held: ' + describe({ actions: key.hold_actions }) }),
     );
   return [nameBox(tile, key), ...buttons];
+}
+
+function askWhere(tile) {
+  askFor('move', tile.place);
+  if (bench.byKeyboard) focusOn(placeId(tile.place));
 }
 
 /* A key that has to be held on the panel must not run after one click here either. What runs is the key that was shown. */

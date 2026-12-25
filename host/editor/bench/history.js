@@ -12,8 +12,10 @@ import { matchTiles } from './tiles.js';
 const past = [], // each entry is {config, page}
   future = [];
 let saving = Promise.resolve(),
-  savedConfig = null; // the keys as they were last saved
+  savedConfig = null, // the keys as they were last saved; null before the first change
+  hasLost = false; // whether a change could not be saved, since saveNow asked
 
+export const isUnsaved = () => savedConfig !== null && bench.config !== savedConfig;
 export const canUndo = () => past.length > 0;
 
 /* Shows the config and the page as they are now. The page may have been taken away, here or in another window. */
@@ -37,18 +39,27 @@ export function commit({ config, page = bench.page }, note) {
 /* One at a time. Each saves the keys as they are by then, so an older change never overwrites a newer one. */
 function save() {
   saving = saving.then(async () => {
+    if (!isUnsaved()) return;
     const sent = bench.config;
-    if (sent === savedConfig) return;
     try {
       const saved = await pc.save(sent, bench.revision);
       bench.revision = saved.revision;
       takeOver(saved.config, sent);
     } catch (error) {
+      hasLost = true;
       if (error.current) return startFrom(error.current, error.message);
       if (error.status === 400 && bench.config === sent) putBackSaved();
       sayProblem('Not saved: ' + error.message);
     }
   });
+}
+
+/* Waits until every change is saved, and tries one again that failed. True when a change could not be saved. */
+export async function saveNow() {
+  hasLost = false;
+  save();
+  await saving;
+  return hasLost || isUnsaved();
 }
 
 /* The host refused these keys. Without this it would refuse every later change too. */
@@ -86,7 +97,10 @@ function takeOver(saved, sent) {
     };
     for (const steps of [past, future]) steps.splice(0, steps.length, ...steps.flatMap(withTheirs));
     const [mine] = withTheirs({ config: newest });
-    if (!mine) sayProblem('Your last change was lost: the keys were changed in another window.');
+    if (!mine) {
+      hasLost = true;
+      sayProblem('Your last change was lost: the keys were changed in another window.');
+    }
     bench.config = mine?.config ?? saved;
     showKeys();
   }

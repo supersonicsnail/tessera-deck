@@ -102,10 +102,11 @@ class Handlers:
 
 
 class WindowCloseTests(unittest.TestCase):
-    def close_with(self, unsaved, answer=True):
+    def close_with(self, unsaved, answer=True, workbench=False):
         from platform_windows import editor_window
         window = FakeWindow(unsaved)
         window.answer = answer
+        window.events.shown = Handlers() if workbench else window.events.shown
         outcome = {}
 
         def start(*args, **kwargs):
@@ -115,7 +116,10 @@ class WindowCloseTests(unittest.TestCase):
                                      create_window=lambda *a, **k: window, start=start)
         saved = []
         with patch.dict(sys.modules, {'webview': fake}), patch('os.name', 'nt'), patch.object(editor_window, 'brand_taskbar_identity'):
-            editor_window.open_native_window('http://127.0.0.1:1/', lambda screen: (900, 700, None, None), saved.append, (1050, 640), ROOT)
+            if workbench:
+                editor_window.open_page_window('http://127.0.0.1:1/', lambda window: None, (1400, 900), ROOT)
+            else:
+                editor_window.open_native_window('http://127.0.0.1:1/', lambda screen: (900, 700, None, None), saved.append, (1050, 640), ROOT)
         return window, outcome
 
     def test_the_window_asks_the_page_before_it_closes(self):
@@ -127,10 +131,19 @@ class WindowCloseTests(unittest.TestCase):
         self.assertEqual(window.asked, [])
 
     def test_unsaved_work_is_asked_about_and_the_window_stays_on_no(self):
-        window, outcome = self.close_with(unsaved=True, answer=False)
-        self.assertEqual(len(window.asked), 1)
-        self.assertFalse(outcome['closed'])
-        self.assertEqual(window.closes, 0)
+        for workbench in (False, True):
+            with self.subTest(workbench=workbench):
+                window, outcome = self.close_with(unsaved=True, answer=False, workbench=workbench)
+                self.assertEqual(len(window.asked), 1)
+                self.assertFalse(outcome['closed'])
+                self.assertEqual(window.closes, 0)
+
+    def test_the_workbench_saves_before_it_closes(self):
+        window, outcome = self.close_with(unsaved=False, workbench=True)
+        self.assertEqual(window.scripts, ['flushBeforeClose()'])
+        self.assertTrue(outcome['cancelled'])
+        self.assertTrue(outcome['closed'])
+        self.assertEqual(window.asked, [])
 
     def test_unsaved_work_is_dropped_only_on_yes(self):
         window, outcome = self.close_with(unsaved=True, answer=True)

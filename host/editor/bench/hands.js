@@ -104,6 +104,7 @@ function hintFor({ place, part, screen, type }) {
   if (held) return keys(['Arrows', 'move'], ['Enter', 'drop'], ['Esc', 'cancel']);
   if (place !== undefined) {
     const tile = tileAt[place];
+    if (bench.asking?.use === 'move') return keys(['Enter', 'move it here'], ['Esc', 'leave it where it was']);
     if (!tile) return keys(['Enter', 'add a key']);
     return keys(['Enter', tile === turned ? 'put back' : 'turn over'], ['Space', 'pick up'], ['Delete', 'take off']);
   }

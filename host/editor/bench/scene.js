@@ -192,7 +192,11 @@ function drawScreens() {
 }
 
 /* ---- the mat ---- */
-const QUESTIONS = { step: 'Now click what it does next', hold: 'Now click what holding it does' };
+const QUESTIONS = {
+  step: 'Now click what it does next',
+  hold: 'Now click what holding it does',
+  move: 'Now click where it goes',
+};
 const TURN_ICON = 'M4 12a8 8 0 0 1 14-5.300L20 9M20 4v5h-5M20 12a8 8 0 0 1-14 5.300L4 15M4 20v-5h5';
 function drawMat() {
   const { left, top, width, height } = MAT,

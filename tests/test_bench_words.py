@@ -143,6 +143,11 @@ class BenchTest(unittest.TestCase):
               e('ArrowUp','ArrowUp','c'),e('7','Numpad7'),e('Dead','IntlRo')];''')
         self.assertEqual(got, ['ctrl+shift+m', None, 'shift+1', 'f5', 'win+period', 'alt+space', 'ctrl+up', 'numpad7', None])
 
+    def test_shortcuts_from_other_keyboards(self):
+        got = self.node('''const e=(key,code)=>S.pressedShortcut({key,code,ctrlKey:true});
+            return [e('z','KeyY'),e('a','KeyQ'),e('m','Semicolon'),e('-','Slash'),e('+','BracketRight'),e('\u03b6','KeyZ'),e('&','Digit1'),e('-','NumpadSubtract')];''')
+        self.assertEqual(got, ['ctrl+z', 'ctrl+a', 'ctrl+m', 'ctrl+minus', 'ctrl+equals', 'ctrl+z', 'ctrl+1', None])
+
     def test_every_catalogue_key_is_valid(self):
         items = self.node("return C.catalogue().concat(['3 min timer','type hi','a.com','ctrl+k'].map(t=>({key:W.read(t)[0].do.key})));")
         icons = {icon['id'] for icon in json.loads((ROOT / 'vendor/lucide/catalog.json').read_text(encoding='utf-8'))['icons']}
