@@ -49,46 +49,43 @@ def gpu_discrete_bonus(sensor: str) -> int:
 EXACT_LABELS = ('vddcr',)
 
 
-def _norm(value: str) -> str:
-    return value.casefold().replace('°', '').strip()
+def _names(item: dict) -> tuple[str, str, str]:
+    """A reading's label, sensor and unit, in one spelling."""
+    label, sensor, unit = (str(item.get(key, '')).casefold().replace('°', '').strip() for key in ('label', 'sensor', 'unit'))
+    return label, sensor, unit
+
+
+CPU_SENSORS = ('cpu', 'ryzen')
+# metric -> (labels, best first; words of the sensor's name; unit)
+HWINFO_METRICS = {
+    'cpu_temp': (('core (tctl/tdie)', 'core (tdie)', 'core (tctl)', 'cpu (tctl/tdie)', 'cpu die (average)',
+                  'cpu package', 'core temperatures', 'cpu die'), CPU_SENSORS, 'c'),
+    'cpu_power': (('cpu package power', 'cpu ppt', 'package power', 'package'), CPU_SENSORS, 'w'),
+    'cpu_clock': (('cores (average)', 'core effective clocks', 'core clocks', 'cpu clock'), CPU_SENSORS, 'mhz'),
+    'gpu_temp': (('gpu temperature', 'gpu core', 'gpu hotspot temperature', 'gpu hot spot'), GPU_SENSORS, 'c'),
+    'gpu_load': (('gpu core load', 'gpu utilization', 'gpu d3d usage', 'gpu core'), GPU_SENSORS, '%'),
+    'gpu_power': (('gpu power', 'gpu asic power', 'total graphics power', 'gpu package', 'gpu core'), GPU_SENSORS, 'w'),
+    'gpu_clock': (('gpu clock', 'gpu effective clock', 'gpu core'), GPU_SENSORS, 'mhz'),
+    'gpu_fan': (('gpu fan', 'fan speed'), GPU_SENSORS, 'rpm'),
+    'vram': (('gpu memory usage', 'gpu memory utilization', 'vram usage'), GPU_SENSORS, '%'),
+    'gpu_hotspot': (('gpu hot spot', 'gpu hotspot'), GPU_SENSORS, 'c'),
+    # The core rail, else a per-core VID ("Core #1 VID" in Libre Hardware Monitor, "Core VIDs" in HWiNFO).
+    # Zen 4 desktop has no SVI2 reading in Libre Hardware Monitor, but its SMU table gives "VDDCR".
+    'cpu_volt': (('cpu core', 'core (svi2 tfn)', 'vddcr', 'vid'), CPU_SENSORS, 'v'),
+    'gpu_volt': (('gpu core',), GPU_SENSORS, 'v'),
+}
 
 
 def select_hwinfo_metrics(readings: list[dict]) -> dict[str, float]:
     """Pick stable desktop metrics from HWiNFO's hardware-specific labels."""
-    specs = {
-        'cpu_temp': (('core (tctl/tdie)', 'core (tdie)', 'core (tctl)', 'cpu (tctl/tdie)', 'cpu die (average)',
-                      'cpu package', 'core temperatures', 'cpu die'), ('cpu', 'ryzen'), ('c',)),
-        'cpu_power': (('cpu package power', 'cpu ppt', 'package power', 'package'),
-                      ('cpu', 'ryzen'), ('w',)),
-        'cpu_clock': (('cores (average)', 'core effective clocks', 'core clocks', 'cpu clock'),
-                      ('cpu', 'ryzen'), ('mhz',)),
-        'gpu_temp': (('gpu temperature', 'gpu core', 'gpu hotspot temperature', 'gpu hot spot'),
-                      GPU_SENSORS, ('c',)),
-        'gpu_load': (('gpu core load', 'gpu utilization', 'gpu d3d usage', 'gpu core'),
-                      GPU_SENSORS, ('%',)),
-        'gpu_power': (('gpu power', 'gpu asic power', 'total graphics power', 'gpu package', 'gpu core'),
-                       GPU_SENSORS, ('w',)),
-        'gpu_clock': (('gpu clock', 'gpu effective clock', 'gpu core'),
-                       GPU_SENSORS, ('mhz',)),
-        'gpu_fan': (('gpu fan', 'fan speed'), GPU_SENSORS, ('rpm',)),
-        'vram': (('gpu memory usage', 'gpu memory utilization', 'vram usage'),
-                  GPU_SENSORS, ('%',)),
-        'gpu_hotspot': (('gpu hot spot', 'gpu hotspot'), GPU_SENSORS, ('c',)),
-        # The core rail, else a per-core VID ("Core #1 VID" in Libre Hardware Monitor, "Core VIDs" in HWiNFO).
-        # Zen 4 desktop has no SVI2 reading in Libre Hardware Monitor, but its SMU table gives "VDDCR".
-        'cpu_volt': (('cpu core', 'core (svi2 tfn)', 'vddcr', 'vid'), ('cpu', 'ryzen'), ('v',)),
-        'gpu_volt': (('gpu core',), GPU_SENSORS, ('v',)),
-    }
     selected = {}
-    for key, (labels, sensors, units) in specs.items():
+    for key, (labels, sensors, wanted) in HWINFO_METRICS.items():
         best = None
         for item in readings:
-            label = _norm(str(item.get('label', '')))
-            sensor = _norm(str(item.get('sensor', '')))
-            unit = _norm(str(item.get('unit', '')))
+            label, sensor, unit = _names(item)
             label_rank = next((len(labels) - i for i, name in enumerate(labels)
                                if label == name or (name in label and name not in EXACT_LABELS)), 0)
-            if not label_rank or unit not in units:
+            if not label_rank or unit != wanted:
                 continue
             if key in ('cpu_temp', 'cpu_power') and float(item['value']) <= 0:
                 continue  # Libre Hardware Monitor without its PawnIO driver lists these at 0
@@ -109,10 +106,9 @@ def select_hwinfo_metrics(readings: list[dict]) -> dict[str, float]:
 def select_presentmon_fps(readings: list[dict]) -> float | None:
     """Use PresentMon's presented frame rate, never display refresh rate or frame time."""
     for item in readings:
-        label = _norm(str(item.get('label', '')))
-        if ('presentmon' in _norm(str(item.get('sensor', '')))
-                and label in ('framerate (presented)', 'framerate presented (avg)')
-                and _norm(str(item.get('unit', ''))) in ('fps', 'frames/s')):
+        label, sensor, unit = _names(item)
+        if ('presentmon' in sensor and label in ('framerate (presented)', 'framerate presented (avg)')
+                and unit in ('fps', 'frames/s')):
             value = float(item['value'])
             if 0 < value < 10000:
                 return value
@@ -127,11 +123,12 @@ def select_radeon_fps(readings: list[dict]) -> float | None:
     """
     best = None
     for item in readings:
-        if _norm(str(item.get('label', ''))) != 'fullscreen fps':
+        label, sensor, _ = _names(item)
+        if label != 'fullscreen fps':
             continue
         value = float(item['value'])
         if 0 < value < 10000:
-            score = gpu_discrete_bonus(_norm(str(item.get('sensor', ''))))
+            score = gpu_discrete_bonus(sensor)
             if best is None or score > best[0]:
                 best = (score, value)
     return best[1] if best else None
@@ -147,8 +144,12 @@ def _rate(value: float) -> str:
 
 def _uptime(seconds: float) -> str:
     days, remainder = divmod(max(0, int(seconds)), 86400)
-    hours, minutes = divmod(remainder, 3600)[0], (remainder % 3600) // 60
+    hours, minutes = remainder // 3600, remainder % 3600 // 60
     return f'{days}d {hours}h' if days else f'{hours}h {minutes}m'
+
+
+WHOLE_NUMBERS = ('cpu_temp', 'cpu_load', 'cpu_power', 'cpu_clock', 'cpu_core_max', 'cpu_volt', 'gpu_temp', 'gpu_load',
+                 'gpu_power', 'gpu_clock', 'gpu_fan', 'gpu_volt', 'gpu_hotspot', 'ram', 'vram', 'disk', 'fps')
 
 
 class SystemStats:
@@ -160,12 +161,11 @@ class SystemStats:
         self.native_sensors = counters is None and sensors.NATIVE_SENSORS  # Linux: hwmon, the amdgpu files and nvidia-smi
         self.counters = counters or sensors.native_counters(frequency.max if frequency else None)
         # Tests that inject their own counters get no real graphics-driver readings unless they ask for them.
-        self.gpu = gpu if gpu is not None else (GpuReaders() if counters is None else GpuReaders([]))
+        # The native Linux counters ask nvidia-smi themselves: a second reader would start it twice each time.
+        own_gpu = counters is not None or self.native_sensors
+        self.gpu = gpu if gpu is not None else GpuReaders([] if own_gpu else None)
         self.raw: dict[str, float] = {}
-        self.display = {key: '--' for key in (
-            'cpu_temp', 'cpu_load', 'cpu_power', 'cpu_clock', 'gpu_temp',
-            'gpu_load', 'gpu_power', 'gpu_clock', 'gpu_fan', 'ram', 'vram',
-            'disk', 'net_down', 'net_up', 'uptime', 'fps', 'cpu_core_max', 'cpu_volt', 'gpu_volt', 'gpu_hotspot')}
+        self.display = dict.fromkeys((*WHOLE_NUMBERS, 'net_down', 'net_up', 'uptime'), '--')
         self.display['sensor_status'] = 'BASIC'
         self.hint = ''  # why temperatures may be missing and what to do about it
         self._net = psutil.net_io_counters()
@@ -178,9 +178,8 @@ class SystemStats:
         cpu = psutil.cpu_percent(None)
         cores = psutil.cpu_percent(None, percpu=True)
         ram = psutil.virtual_memory().percent
-        drive = load('sensors').disk_root()
         try:
-            disk = psutil.disk_usage(drive).percent
+            disk = psutil.disk_usage(load('sensors').disk_root()).percent
         except OSError:
             disk = 0.0
         net = psutil.net_io_counters()
@@ -188,6 +187,7 @@ class SystemStats:
         down = max(0, net.bytes_recv - self._net.bytes_recv) / elapsed
         up = max(0, net.bytes_sent - self._net.bytes_sent) / elapsed
         self._net, self._net_at = net, now
+        uptime = time.time() - psutil.boot_time()
         lhm_readings = self.lhm.read()
         hwinfo_readings = self.hwinfo.read()
         readings = lhm_readings or hwinfo_readings
@@ -202,20 +202,12 @@ class SystemStats:
         if fps is not None:
             merged['fps'] = fps
         self.raw = dict(merged, cpu_load=cpu, cpu_core_max=max(cores, default=cpu), ram=ram, disk=disk, net_down=down,
-                        net_up=up, uptime=time.time() - psutil.boot_time(), sensors=1.0 if readings else 0.0)
-        for key in ('cpu_temp', 'cpu_load', 'cpu_power', 'gpu_temp', 'gpu_load',
-                    'gpu_power', 'ram', 'vram', 'disk', 'fps', 'cpu_core_max', 'cpu_volt', 'gpu_volt', 'gpu_hotspot'):
+                        net_up=up, uptime=uptime, sensors=1.0 if readings else 0.0)
+        for key in WHOLE_NUMBERS:
             value = self.raw.get(key)
             self.display[key] = '--' if value is None else f'{value:.0f}'
-        for key in ('cpu_clock', 'gpu_clock'):
-            value = self.raw.get(key)
-            self.display[key] = '--' if value is None else f'{value:.0f}'
-        fan = self.raw.get('gpu_fan')
-        self.display['gpu_fan'] = '--' if fan is None else f'{fan:.0f}'
-        self.display['net_down'] = _rate(down)
-        self.display['net_up'] = _rate(up)
-        self.display['uptime'] = _uptime(time.time() - psutil.boot_time())
-        self.display['sensor_status'] = 'LIVE' if readings else 'BASIC'
+        self.display.update(net_down=_rate(down), net_up=_rate(up), uptime=_uptime(uptime),
+                            sensor_status='LIVE' if readings else 'BASIC')
         if self.native_sensors:
             self.hint = ''
         elif lhm_readings and 'cpu_temp' not in sensor_values:

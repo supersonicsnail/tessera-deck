@@ -1,6 +1,7 @@
 """Running external commands for actions: bounded, cancellable and killed as a whole process tree."""
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import tempfile
@@ -25,10 +26,8 @@ def kill_tree(process: subprocess.Popen) -> None:
     if process.poll() is not None:
         return
     load('processes').kill_tree(process.pid)  # the command runs in its own group or session (spawn_options)
-    try:
+    with contextlib.suppress(subprocess.TimeoutExpired):
         process.wait(timeout=2)
-    except subprocess.TimeoutExpired:
-        pass
 
 
 def run_command(command, timeout: float, stop: threading.Event, shell: bool = True, cwd: str | None = None) -> None:

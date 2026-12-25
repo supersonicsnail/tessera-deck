@@ -89,7 +89,6 @@ def package_name(board: str, version: str) -> str:
     return f'tessera-firmware-{version}.zip'
 
 
-
 def app_slot_size(table: bytes) -> int | None:
     """Size of the application slot (factory or ota_0) in a binary ESP-IDF partition table; None if unreadable."""
     for start in range(0, len(table) - 31, 32):
@@ -330,10 +329,8 @@ def serial_ota(port: str, data: bytes, progress: Callable[[float], None], versio
             if attempt == 2:
                 raise
             sent_all = 'AD_OTA_END' in str(exc)
-            try:
+            with contextlib.suppress(OSError):
                 panel.send_line('AD_OTA_ABORT')
-            except OSError:
-                pass
         finally:
             panel.close()
         time.sleep(2)

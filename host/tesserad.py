@@ -40,7 +40,6 @@ from t3_service import T3Service
 from discord_rpc import Discord
 from spotify_service import SpotifyService
 from todo_service import TodoService
-T3_ACTIONS = ('open', 'close', 'answer', 'reply', 'stop', 'settle', 'snooze', 'settled', 'older', 'newer', 'restore')  # taps on the panel's T3 screen
 from system_audio import MediaReader, control_audio, control_media, read_audio, read_mixer
 from host_runtime import (DEFAULT_PORT, InstanceLock, SuspendableRLock, _espressif_ports, _installed_ports,
                           candidate_ports, device_name, pinned_port,
@@ -54,21 +53,20 @@ from default_profile import seed_path
 from platform_support import load
 from desktop import (bring_to_front, focus_existing_process, foreground_context, is_neutral_window,  # noqa: F401
                      matches_foreground, open_target, send_hotkey, send_mouse, send_text, set_clipboard, window_action)
-from config_check import BETA_STEP, _check_display, in_quiet_hours, validate_config  # noqa: F401
+from config_check import _check_display, in_quiet_hours, validate_config  # noqa: F401
+import daemon_messages
 from daemon_display import DisplayMixin
 from daemon_presses import DOUBLE_PRESS_SECONDS, PressMixin  # noqa: F401
-from daemon_ticks import BackgroundMixin, swipe_pages
+from daemon_ticks import BackgroundMixin, first_page, home_profile, swipe_pages
 from daemon_wifi import WifiMixin
 from panel_serial import (OFFLINE_LAYOUT_BYTES, SUPPORTED_PROTOCOLS, DeviceRejected, GridChanged,  # noqa: F401
-                          PanelSerial, layout_bytes, restart_report, serial)
+                          PanelSerial, layout_bytes, note_reply, restart_report, serial)
 
 JOB_QUEUE_SIZE = 128
 SLOW_LANE_LIMIT = 4
 STALE_PRESS_SECONDS = 5  # a queued press older than this is dropped, never replayed
 LOG_PATH = Path(__file__).resolve().parent / 'deck.local.log'
 LOG_KEEP_BYTES = 5 * 1024 * 1024
-
-
 LOG_FILES = 3  # older logs kept as deck.local.log.1 (newest) .. .3
 
 
@@ -100,7 +98,7 @@ def shift_logs(path=None, keep=LOG_FILES):
 
 def rotate_log():
     """The host runs for weeks: keep the log it writes to (its stdout) under 5 MB, older parts in .1 .. .3."""
-    try:
+    with contextlib.suppress(OSError, ValueError, AttributeError):
         fd = sys.stdout.fileno()
         opened = os.fstat(fd)
         if opened.st_size <= LOG_KEEP_BYTES or not os.path.samestat(opened, os.stat(LOG_PATH)):
@@ -109,8 +107,6 @@ def rotate_log():
         shutil.copyfile(LOG_PATH, shift_logs(LOG_PATH))
         os.ftruncate(fd, 0)
         os.lseek(fd, 0, os.SEEK_SET)  # stdout and stderr share this position: write from the start again
-    except (OSError, ValueError, AttributeError):
-        pass
 
 
 PANEL_JOBS = ('press', 'api-press', 'feedback', 'push', 'force-push', 'brightness', 'dim', 'wake', 'panel-woke',
@@ -150,7 +146,11 @@ def panel_label(text):
     return text.encode('utf-8')[:24].decode('utf-8', 'ignore')
 
 
-
+def music_content(title, artist, status, position, duration):
+    content = {'label': (title or 'No music')[:24], 'sub': (artist or (status or '').capitalize() or 'Nothing playing')[:40]}
+    if (duration or 0) > 0:
+        content['progress'] = widgets.percent((position or 0) / duration * 100)
+    return content
 
 
 def port_trouble(port, exc):
@@ -186,96 +186,135 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
     def __init__(self, args, panel_factory=PanelSerial):
         self.args = args
         self.config = self.load_profiles(args.profiles)
-        self.profile = self.config.get('default_profile', next(iter(self.config['profiles'])))
-        self.page = next(iter(self.config['profiles'][self.profile]['pages']))
+        self.profile_stamp = Path(args.profiles).stat().st_mtime_ns
+        self.stop = threading.Event()
+        self._init_view()
+        self._init_jobs()
+        self._init_link(panel_factory)
+        self._init_display()
+        self._init_runtime_file()
+        self._init_services()
+        self.restore_place()
+
+    def _init_view(self):
+        """The profile, page and folder on show, and what was sent of them."""
+        self.profile = home_profile(self.config)
+        self.page = first_page(self.config, self.profile)
+        self.folder_stack = []
         self.auto_profile = None
         self.profile_locked = False
-        self.panel_locked = False  # panel_lock: the panel ignores taps until a 2 s hold on its lock badge
         self.profile_before_auto = None  # restored when the program behind an auto switch loses focus
         self.view_before_auto = None  # (profile, page, folder stack) shown when the automatic switch happened
         self.resume_view = None  # that view, handed back to switch_profile once when the switch is undone
         # A profile chosen from a physical button stays selected while the same
         # foreground app remains active. Focus automation resumes on app change.
         self.manual_focus_exe = ''
+        self.foreground = {'exe': '', 'title': '', 'processes': []}
+        self.before_shortcut = None  # (profile, page) the first rail shortcut left; Keys goes back there
+        self.rail_moving = False  # a rail shortcut is switching the page, which must not clear before_shortcut
         self.last_push = None
+        self.ahead_for = None  # (profile, page, folders, grid) the pages kept ahead on the panel were sent for
         # Labels of the last two acknowledged pushes of the shown page: a press
         # carries the label the panel showed, which a dynamic label may have
         # changed since. Another page's labels never match.
         self.pushed_labels = []
-        self.last_action = None
+        self.row_profile = None, None  # the stored profile display_profile last converted, and the result
+        self.button_states = {}
         self.custom_vars = {}
-        self.trigger_state = {}
-        self.file_stats = {}  # path -> the last os.stat of a file trigger, see file_mtime
-        self.stop = threading.Event()
+        self.place_path = Path(self.args.profiles).with_suffix('.place.local.json')
+        self.saved_place = None
+
+    def _init_jobs(self):
+        """Queued work, running presses and triggers."""
         self.jobs = queue.Queue(maxsize=JOB_QUEUE_SIZE)
+        self.dropped_jobs = 0
         self.enqueue_lock = threading.Lock()
         self.state_lock = SuspendableRLock()
         self.input_lock = threading.Lock()  # keyboard and mouse sequences never interleave
+        self.local = threading.local()
         self.worker_ident = None  # set by worker_loop
         self.slow_slots = threading.BoundedSemaphore(SLOW_LANE_LIMIT)
-        self.reconnect = ReconnectBackoff()
-        self.sent_brightness = None  # the brightness last sent to the panel, to notice when quiet hours begin or end
-        self.ambient_requested = False  # the clock was asked for by a screen action rather than by being idle
-        self.pending_single = {}  # (profile, page, button) -> token of a first tap that may still become a double tap
-        self.single_tokens = itertools.count(1)
         self.slow_running = set()
         self.slow_lock = threading.Lock()
-        self.local = threading.local()
-        self.dropped_jobs = 0
-        self.beta_steps_logged = set()  # (step type, key) of each Home Assistant step skipped so far
-        self.device_info = {}
-        self.weather = Weather()
-        self.ambient_active = False
-        self.ambient_sent = ''
+        self.pending_single = {}  # (profile, page, button) -> token of a first tap that may still become a double tap
+        self.single_tokens = itertools.count(1)
+        self.last_action = None
+        self.beta_steps_logged = set()  # the keys whose skipped Home Assistant step was logged
+        self.trigger_state = {}
+        self.file_stats = {}  # path -> the last os.stat of a file trigger, see file_mtime
+
+    def _init_link(self, panel_factory):
+        """The panel and the way to it."""
         self.panel_factory = panel_factory
         self.panel = None
+        self.port = self.args.port
+        self.device_info = {}
         self.connection_failed = threading.Event()
         self.link_lock = threading.Lock()  # take_link and fail_link: which panel is connected, and whether it failed
-        self.runtime_lock = threading.Lock()  # publish_runtime runs on the main, reader and worker threads: one file
+        self.reconnect = ReconnectBackoff()
+        self.retry_at, self.connect_error = 0.0, None  # the next attempt to connect, and why the last one failed
         self.passed_over = {}  # port -> [its USB serial number, why it is not the panel, silent answers so far]
-        self.folder_stack = []
-        self.button_states = {}
-        self.profile_stamp = Path(args.profiles).stat().st_mtime_ns
-        self.runtime_path = Path(args.profiles).with_name('deck-runtime.local.json')
-        self.runtime_written = 0.0
-        self.foreground = {'exe': '', 'title': '', 'processes': []}
-        self.agents = {'codex': False, 'claude': False, 'zcode': False}
-        self.agent_scan_at = 0.0
-        self.stats = SystemStats()
-        self.pc = PcState(audio=self.page_audio, media=MediaReader(),
-                          remote=lambda: remote_devices.poll(self.config))
-        self.calendar = calendar_feed.Feed()
-        self.events = EventLog()
-        self.plugins = None
-        self.plugins_checked = 0.0
-        self.live = LiveState(Path(args.profiles).with_name('state.local.json'))
-        self.cockpit_sent, self.cockpit_at = {}, 0.0
-        self.panel_view, self.mixer_at, self.discord_at = None, 0.0, 0.0  # the panel's screen (2 = mixer, 5 = discord), when the panel says
-        self.cockpit_mixer = []
-        self.rail_items = []
-        self.notices = collections.deque(maxlen=5)
-        # The T3 screen: T3 Code's threads, read on their own thread so a slow server never delays a key
-        self.t3 = T3Service(Path(args.profiles).parent, log=self.log, notify=self.notify)
-        # The to-do screen: Google Tasks, read on its own thread too
-        self.discord = Discord(Path(args.profiles).parent)
-        self.todo = TodoService(Path(args.profiles).parent, log=self.log)
-        self.spotify = SpotifyService(Path(args.profiles).parent, log=self.log)
-        self.stats_scan_at = 0.0
-        self.assets = Assets(args.profiles)
-        self.port = args.port
+        self.usb_ports_seen, self.usb_checked_at = None, float('-inf')
+        self.device_state_path = Path(self.args.profiles).with_name('deck-device.local.json')
+        # the grid of the panel, or of the last panel seen: what typed key numbers count in without a panel
+        self.grid_path = Path(self.args.profiles).with_name(key_grid.LAST_GRID_FILE)
+        self.grid = key_grid.load_last_grid(self.grid_path)
+        self.clock_sent_at, self.clock_hours_sent = float('-inf'), None
+        self.boot_asked_at = float('-inf')
+        self.images_asked = {}  # image -> when the panel last asked for it again
+
+    def _init_display(self):
+        """The backlight, the lock, the ambient clock and the cockpit screens."""
+        self.panel_locked = False  # panel_lock: the panel ignores taps until a 2 s hold on its lock badge
         self.dimmed = False
         self.locked = False
         self.last_activity = time.monotonic()
-        self.clock_sent_at = float('-inf')
-        self.clock_hours_sent = None
-        self.boot_asked_at = float('-inf')
-        self.device_state_path = Path(args.profiles).with_name('deck-device.local.json')
-        # the grid of the panel, or of the last panel seen: what typed key numbers count in without a panel
-        self.grid_path = Path(args.profiles).with_name(key_grid.LAST_GRID_FILE)
-        self.grid = key_grid.load_last_grid(self.grid_path)
-        self.place_path = Path(args.profiles).with_suffix('.place.local.json')
-        self.saved_place = None
-        try:
+        self.sent_brightness = None  # the brightness last sent to the panel, to notice when quiet hours begin or end
+        self.night_sent, self.rotation_sent = None, None  # what apply_brightness last sent on this link
+        self.weather = Weather()
+        self.ambient_active = False
+        self.ambient_requested = False  # the clock was asked for by a screen action rather than by being idle
+        self.ambient_sent = ''
+        self.panel_view = None  # the number of the panel's screen, when the panel says (daemon_messages.py)
+        self.cockpit_sent, self.cockpit_at, self.mixer_at, self.discord_at = {}, 0.0, 0.0, 0.0
+        self.cockpit_mixer = []
+        self.rail_items = []
+
+    def _init_runtime_file(self):
+        """What publish_runtime writes for the editor, the tray and the terminal UI, and the log."""
+        self.runtime_path = Path(self.args.profiles).with_name('deck-runtime.local.json')
+        self.runtime_lock = threading.Lock()  # publish_runtime runs on the main, reader and worker threads: one file
+        self.runtime_written, self.runtime_body = 0.0, None
+        # Each snapshot takes a number under the state lock; one older than the last written is not written over it
+        self.runtime_turn, self.runtime_published = 0, 0
+        self.notices = collections.deque(maxlen=5)
+        self.logged = 0
+        self.problems = {}  # topic -> the message log_problem wrote last
+
+    def _init_services(self):
+        """Where live values come from. T3, to-do, Discord and Spotify run on their own threads, so a slow server never
+        delays a key."""
+        folder = Path(self.args.profiles).parent
+        self.agents = dict.fromkeys(('codex', 'claude', 'zcode'), False)
+        self.agent_scan_at = 0.0
+        self.stats = SystemStats()
+        self.stats_scan_at = 0.0
+        self.pc = PcState(audio=self.page_audio, media=MediaReader(),
+                          remote=lambda: remote_devices.poll(self.config))
+        self.calendar = calendar_feed.Feed()
+        self.live = LiveState(folder / 'state.local.json')
+        self.assets = Assets(self.args.profiles)
+        self.events = EventLog()
+        self.plugins = None
+        self.plugins_checked = 0.0
+        self.t3 = T3Service(folder, log=self.log, notify=self.notify)
+        self.discord = Discord(folder)
+        self.todo = TodoService(folder, log=self.log)
+        self.spotify = SpotifyService(folder, log=self.log)
+
+    def restore_place(self):
+        """Start on the page shown when the host last ran, if it still exists."""
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
             saved = json.loads(self.place_path.read_bytes())
             pages = self.config['profiles'][saved['profile']]['pages']
             folders = saved['folders']
@@ -283,11 +322,9 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                     and all(name in pages for name in folders)):
                 self.profile, self.page, self.folder_stack = saved['profile'], saved['page'], folders
                 self.saved_place = saved
-        except (OSError, ValueError, KeyError, TypeError):
-            pass
 
     def remember_place(self):
-        if not hasattr(self, 'place_path') or self.auto_profile:
+        if self.auto_profile:
             return
         place = dict(profile=self.profile, page=self.page, folders=list(self.folder_stack))
         if place != self.saved_place:
@@ -323,59 +360,90 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
 
     def log(self, message):
         print(f'[{time.strftime("%H:%M:%S")}] {message}', flush=True)
-        self.logged = getattr(self, 'logged', 0) + 1
+        self.logged += 1
         if self.logged % 200 == 0:
             rotate_log()
+
+    def log_problem(self, topic, message=None):
+        """Log a problem that can come back every second only when it starts or changes; without a message it is over."""
+        if message is not None and message != self.problems.get(topic):
+            self.log(message)
+        self.problems[topic] = message
+
+    def runtime_state(self, connected, error, now, services):
+        """What the editor, the tray and the terminal UI show of the host. The caller holds the state lock, for one
+        snapshot: the worker may switch the page between reading the keys and the page name."""
+        buttons, hidden = self.current_buttons(), len(self.placement().hidden)
+        panel, info = self.panel, self.device_info
+        layout_max = getattr(panel, 'layout_max', None)
+        grids = panel.grids if isinstance(getattr(panel, 'grid', None), key_grid.Grid) else [self.grid]
+        return {
+            'pid': os.getpid(), 'updated': now, 'connected': bool(connected), 'error': str(error) if error else None,
+            'port': self.port, 'profile': self.profile, 'page': self.page, 'dimmed': self.dimmed,
+            'gauges': {str(item['id']): dict(item['gauge'], color=item['color']) for item in buttons if 'gauge' in item},
+            # what each widget key shows, so the editor tile can show the same text
+            'widgets': {str(item['id']): {key: item[key] for key in ('label', 'sub', 'progress') if key in item}
+                        for item in buttons if 'span' in item and 'sub' in item},
+            'buttons': len(buttons),
+            'layout_bytes': layout_bytes(buttons, self.grid if self.grid != key_grid.DEFAULT else None),
+            'layout_max': layout_max if type(layout_max) is int else OFFLINE_LAYOUT_BYTES,
+            # the grid of the panel, or of the last panel seen; the keys of this page it cannot show
+            'grid': key_grid.stamp(self.grid), 'grids': [key_grid.stamp(grid) for grid in grids], 'hidden': hidden,
+            'foreground': self.foreground.get('exe', ''), 'auto_profile': self.auto_profile,
+            'firmware': info.get('firmwareVersion'), 'protocol': info.get('protocol'), 'board': info.get('boardId'),
+            'reset': info.get('reset'),
+            'stats_max': cockpit.stats_limit(info) if info else None,  # None: no panel yet
+            'agents': self.agents, 'discord': {'status': self.discord.status}, **services, 'mixer': self.cockpit_mixer,
+            'remote_devices': [{'id': item['id'], 'name': item['name']} for item in remote_devices.known()],
+            'stats': self.stats.display, 'sensor_hint': self.stats.hint, 'vars': self.custom_vars,
+            'notices': list(self.notices), 'variables': self.variables(),
+            'plugins': self.plugins.status(self.config.get('plugins')) if self.plugins else [],
+            'last_action': self.last_action}
 
     def publish_runtime(self, connected, error=None, force=False):
         now = time.time()
         if not force and now - self.runtime_written < 1.5:
             return
-        with self.state_lock:  # one snapshot: the worker may switch the page between reading the keys and the page name
-            profile, page, buttons = self.profile, self.page, self.current_buttons()
-            hidden = len(self.placement().hidden)
-        panel = self.panel
-        layout_max = getattr(panel, 'layout_max', None)
-        grids = panel.grids if panel is not None and isinstance(getattr(panel, 'grid', None), key_grid.Grid) else [self.grid]
-        gauges = {str(item['id']): dict(item['gauge'], color=item['color']) for item in buttons if 'gauge' in item}
-        # what each widget key shows, so the editor tile can show the same text
-        widgets = {str(item['id']): {key: item[key] for key in ('label', 'sub', 'progress') if key in item}
-                   for item in buttons if 'span' in item and 'sub' in item}
-        state = {'pid': os.getpid(), 'updated': now, 'connected': bool(connected),
-                 'port': self.port, 'profile': profile, 'page': page, 'gauges': gauges, 'widgets': widgets,
-                 'dimmed': self.dimmed,
-                 # whole: one line per port, and the editor's advice looks at every one of them
-                 'buttons': len(buttons), 'layout_bytes': layout_bytes(buttons, self.grid if self.grid != key_grid.DEFAULT else None),
-                 'layout_max': layout_max if type(layout_max) is int else OFFLINE_LAYOUT_BYTES,
-                 # the grid of the panel, or of the last panel seen; the keys of this page it cannot show
-                 'grid': key_grid.stamp(self.grid), 'grids': [key_grid.stamp(grid) for grid in grids], 'hidden': hidden,
-                 'error': str(error) if error else None,
-                 'foreground': self.foreground.get('exe', ''), 'auto_profile': self.auto_profile,
-                 'firmware': self.device_info.get('firmwareVersion'), 'protocol': self.device_info.get('protocol'), 'board': self.device_info.get('boardId'), 'reset': self.device_info.get('reset'),
-                 'stats_max': cockpit.stats_limit(self.device_info) if self.device_info else None,  # None: no panel yet
-                 'agents': self.agents, 't3': self.t3_status(), 'discord': {'status': self.discord.status}, 'todo': self.todo.status(), 'spotify': self.spotify.status(), 'mixer': self.cockpit_mixer,
-                 'remote_devices': [{'id': item['id'], 'name': item['name']} for item in remote_devices.known()], 'stats': self.stats.display, 'sensor_hint': self.stats.hint, 'vars': self.custom_vars,
-                 'notices': list(self.notices), 'variables': self.variables(),
-                 'plugins': self.plugins.status(self.config.get('plugins')) if self.plugins else [],
-                 'last_action': self.last_action}
-        body = json.dumps(dict(state, updated=0), ensure_ascii=False)
-        with self.runtime_lock:  # two threads writing the one .tmp file at once could publish a mix of both
-            # Nothing changed: write it anyway before readers call it stale (5 s), not every 1.5 s.
-            if not force and body == getattr(self, 'runtime_body', None) and now - self.runtime_written < 3:
+        # These read files and the system's secret store, so they come before the lock
+        services = {'t3': self.t3_status(), 'todo': self.todo.status(), 'spotify': self.spotify.status()}
+        with self.state_lock:
+            # What the caller knew of the link may be over by now: the panel can go, or come back, at any time
+            if connected:
+                connected = self.panel_online
+            elif self.panel_online and not self.stop.is_set():
                 return
+            state = self.runtime_state(connected, error, now, services)
+            body = json.dumps(dict(state, updated=0), ensure_ascii=False)
+            text = json.dumps(state, ensure_ascii=False)
+            self.runtime_turn += 1
+            turn = self.runtime_turn
+        # Never the state lock inside this one: a press publishes while it holds the state lock
+        with self.runtime_lock:  # two threads writing the one .tmp file at once could publish a mix of both
+            if turn < self.runtime_published:
+                return
+            self.runtime_published = turn
+            # Nothing changed: write it anyway before readers call it stale (5 s), not every 1.5 s.
+            if not force and body == self.runtime_body and now - self.runtime_written < 3:
+                return
+            # Not write_atomic: a press publishes under the state lock, so it must not wait for a flush to disk, nor a
+            # second for a reader to let go of the file. A write that fails is made good by the next one.
             temporary = self.runtime_path.with_suffix('.tmp')
             try:
-                temporary.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
+                temporary.write_text(text, encoding='utf-8')
                 os.replace(temporary, self.runtime_path)
                 self.runtime_written, self.runtime_body = now, body
-            except OSError:
-                pass
+                self.log_problem('runtime')
+            except OSError as exc:
+                self.log_problem('runtime', f'The host state could not be published: {exc}')
+
+    @property
+    def twelve_hour(self):
+        return self.clock_format() == '12h'
 
     def variables(self):
-        return dict(time=widgets.clock_text(datetime.now(), self.clock_format() == '12h'), date=time.strftime('%d.%m'),
+        return dict(time=widgets.clock_text(datetime.now(), self.twelve_hour), date=time.strftime('%d.%m'),
                     profile=self.profile, page=self.page, profile_lock='LOCKED' if self.profile_locked else 'AUTO',
-                    **{f'agent:{name}': 'ON' if running else 'OFF'
-                       for name, running in self.agents.items()},
+                    **{f'agent:{name}': 'ON' if running else 'OFF' for name, running in self.agents.items()},
                     **{f'stat:{name}': value for name, value in self.stats.display.items()},
                     **self.pc.variables(),
                     **self.live.variables(),
@@ -384,18 +452,13 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
     def substitute(self, text, mode=None):
         return substitute(text, self.variables(), mode)
 
-    @staticmethod
-    def expand_environment(text):
-        return expand_environment(text)
-
     def display_profile(self):
         item = self.config['profiles'][self.profile]
         if self.grid != key_grid.PANEL_DEFAULT:
             return item
-        if getattr(self, '_row_source', None) is not item:
-            self._row_profile = key_grid.shared_row(item)
-            self._row_source = item
-        return self._row_profile
+        if self.row_profile[0] is not item:
+            self.row_profile = item, key_grid.shared_row(item)
+        return self.row_profile[1]
 
     def placement(self, page=None):
         """The page (the one shown, or `page` of this profile) and the pinned keys as the panel grid shows them
@@ -501,63 +564,60 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
         return dict(read_audio(), mic_level=None, discord_volume=None)
 
     def live_content(self, live):
-        """What a wide key shows: the music that plays (title, artist, how far it is) or a timer (time left, ring)."""
+        """What a wide key shows: the music that plays (title, artist, how far it is), a timer (time left, ring), the
+        next meeting or a widget."""
         if live == 'media':
             media = self.pc.snapshot()
-            result = {'label': (media['title'] or 'No music')[:24], 'sub': (media['artist'] or media['status'].capitalize() or 'Nothing playing')[:40]}
-            if media.get('duration', 0) > 0:
-                result['progress'] = max(0, min(100, round(media['position'] / media['duration'] * 100)))
-            return result
+            return music_content(*(media.get(key) for key in ('title', 'artist', 'status', 'position', 'duration')))
         if live == 'remote_media':  # the same, for the player of a paired device (KDE Connect)
             remote = self.pc.snapshot()
-            result = {'label': (remote.get('remote:track') or 'No music')[:24],
-                      'sub': (remote.get('remote:artist') or remote.get('remote_status', '').capitalize() or 'Nothing playing')[:40]}
-            if remote.get('remote_duration', 0) > 0:
-                result['progress'] = max(0, min(100, round(remote.get('remote_position', 0) / remote['remote_duration'] * 100)))
-            return result
+            return music_content(*(remote.get(key) for key in ('remote:track', 'remote:artist', 'remote_status',
+                                                               'remote_position', 'remote_duration')))
         if isinstance(live, str) and live.startswith('timer:'):
             name = live[6:]
             timer = self.live.timers.get(name)
             left = self.live.remaining(name)
             result = {'label': self.live.variables().get(f'timer:{name}', '--:--'), 'sub': name[:40], 'ring': True}
             if timer and left is not None and timer['duration']:
-                result['progress'] = max(0, min(100, round(left / timer['duration'] * 100)))
+                result['progress'] = widgets.percent(left / timer['duration'] * 100)
                 result['sub'] = f'{name} · {timer["state"]}'[:40]
             return result
         if live == 'calendar':
             now = datetime.now()
             events, error = self.calendar.events(self.config.get('calendar'), now)
-            return calendar_feed.content(events, now, error, self.clock_format() == '12h')
+            return calendar_feed.content(events, now, error, self.twelve_hour)
         live = widgets.OLD_WIDGETS.get(live, live)
         if live in widgets.WIDGETS:
-            return widgets.content(live, datetime.now(), self.stats.raw, self.pc.snapshot(),
-                                   self.t3.state,
-                                   self.clock_format() == '12h')
+            return widgets.content(live, datetime.now(), self.stats.raw, self.pc.snapshot(), self.t3.state,
+                                   self.twelve_hour)
         return {}
+
+    def key_color(self, button):
+        """A key's color: its own, or the one its sensor, its variable or the profile lock gives it now."""
+        color = button.get('color', '#35D07F')
+        spec = button.get('stat')
+        if isinstance(spec, dict):
+            value = self.stats.raw.get(spec.get('key'))
+            if value is not None and value >= spec.get('critical', float('inf')):
+                color = '#FF5252'
+            elif value is not None and value >= spec.get('warn', float('inf')):
+                color = '#FFB74D'
+        status = button.get('status')
+        if isinstance(status, dict):
+            color = status.get('colors', {}).get(str(self.custom_vars.get(status['var'], '')), color)
+        if self.profile_locked and any(action.get('type') == 'profile_lock' for key in key_grid.ACTION_LISTS
+                                       for action in button.get(key, [])):
+            color = '#FFB13B'
+        return color
 
     def current_buttons(self, page=None):
         """What the panel shows for the page on show, or for `page` of this profile (a page sent ahead)."""
         result = []
         for button in (self.resolved_button(b, page) for b in self.effective_buttons(page)):
-            # a label that is only an unset $(var:…) must not block the whole page
-            label = panel_label(self.substitute(button['label']))
-            color = button.get('color', '#35D07F')
-            spec = button.get('stat')
-            if isinstance(spec, dict):
-                value = self.stats.raw.get(spec.get('key'))
-                if value is not None and value >= spec.get('critical', float('inf')):
-                    color = '#FF5252'
-                elif value is not None and value >= spec.get('warn', float('inf')):
-                    color = '#FFB74D'
-            status = button.get('status')
-            if isinstance(status, dict):
-                color = status.get('colors', {}).get(str(self.custom_vars.get(status['var'], '')), color)
-            if self.profile_locked and any(action.get('type') == 'profile_lock' for key in ('actions', 'hold_actions', 'double_actions')
-                                           for action in button.get(key, [])):
-                color = '#FFB13B'
-            entry = dict(
-                id=button['id'], label=label,
-                icon=self.resolve_icon(button), color=color, title=button.get('title', {}))
+            color = self.key_color(button)
+            # panel_label: a label that is only an unset $(var:…) must not block the whole page
+            entry = dict(id=button['id'], label=panel_label(self.substitute(button['label'])),
+                         icon=self.resolve_icon(button), color=color, title=button.get('title', {}))
             if button.get('hold_actions'):
                 entry['hold'] = True  # the panel reports long presses for this key
             if button.get('double_actions'):
@@ -573,14 +633,21 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                 entry['label'] = panel_label(entry['label'])
             entry.update(self.config.get('theme', {}))  # the theme is the default look; a key's own colors win
             entry.update({key: button[key] for key in ('bg', 'text_color', 'border') if key in button})
-            if isinstance(button.get('gauge'), dict):
-                state = gauge_state(button['gauge'], dict(self.stats.raw, **self.live.raw()), color)
-                entry.update(color=state['color'], gauge={'p': state['p'], 't': state['t'], **({'b': button['gauge']['badge']} if 'badge' in button['gauge'] else {})})
+            gauge = button.get('gauge')
+            if isinstance(gauge, dict):
+                state = gauge_state(gauge, dict(self.stats.raw, **self.live.raw()), color)
+                entry.update(color=state['color'], gauge={'p': state['p'], 't': state['t']})
+                if 'badge' in gauge:
+                    entry['gauge']['b'] = gauge['badge']
             result.append(entry)
         return result
 
+    def push_images(self, buttons):
+        if hasattr(self.panel, 'push_assets'):
+            self.panel.push_assets(buttons, self.assets)
+
     def push_page(self, force=False):
-        if self.panel is None or self.connection_failed.is_set():
+        if not self.panel_online:
             self.last_push = None  # nothing to draw on; the page is pushed in full when a panel connects
             return
         grid = getattr(self.panel, 'grid', None)  # a stand-in panel in the tests may have none
@@ -590,8 +657,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
         payload = json.dumps(buttons, sort_keys=True)
         ahead = self.panel_keeps_pages_ahead()
         if force or payload != self.last_push:
-            if hasattr(self.panel, 'push_assets'):
-                self.panel.push_assets(buttons, self.assets)
+            self.push_images(buttons)
             if not self.dimmed:
                 self.panel.send_line('AD_DISPLAY_WAKE')
             named = {'page': self.page} if ahead else {}  # the panel drops a page a swipe has just left
@@ -601,8 +667,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                 self.note_grid(exc.grid)
                 buttons = self.current_buttons()
                 payload = json.dumps(buttons, sort_keys=True)
-                if hasattr(self.panel, 'push_assets'):
-                    self.panel.push_assets(buttons, self.assets)
+                self.push_images(buttons)
                 self.panel.push_buttons(buttons, **named)
                 force = True  # the pages kept ahead were placed on the old grid
             self.panel.send_line('AD_CONTEXT ' + json.dumps({'profile': self.profile, 'page': self.page,
@@ -627,7 +692,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
         (docs/PROTOCOL.md, "Pages kept ahead"). Sent again when the page or the profile changes, or on a full push;
         live values on them are brought up to date by the push that follows the swipe."""
         where = (self.profile, self.page, tuple(self.folder_stack), self.grid)
-        if not force and getattr(self, 'ahead_for', None) == where:
+        if not force and self.ahead_for == where:
             return
         self.ahead_for = None
         pages = swipe_pages(self.config['profiles'][self.profile])
@@ -636,8 +701,8 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
             for step in (-1, 1):
                 target = pages[place + step] if place is not None and 0 <= place + step < len(pages) else None
                 buttons = self.current_buttons(target) if target is not None else None
-                if buttons is not None and hasattr(self.panel, 'push_assets'):
-                    self.panel.push_assets(buttons, self.assets)
+                if buttons is not None:
+                    self.push_images(buttons)
                 self.panel.push_ahead(step, buttons, target, self.page)
         except (TimeoutError, ValueError) as exc:  # the swipe then waits for the host, as without pages ahead
             self.log(f'Could not send the pages either side: {exc}')
@@ -653,33 +718,44 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
 
     def choose_grid(self, grid):
         """Switch the panel to another of its grids, then show the page on it."""
-        if self.panel is None or self.connection_failed.is_set():
+        if not self.panel_online:
             raise ValueError('No panel is connected')
         self.panel.choose_grid(grid)
         self.note_grid(grid)
         self.push_page(force=True)
 
+    @contextlib.contextmanager
+    def view_change(self):
+        """Go back to the old profile, page and folder when the panel refuses the new layout (too large): it still
+        shows the old one."""
+        before = (self.profile, self.page, list(self.folder_stack))
+        try:
+            yield
+        except ValueError:
+            self.profile, self.page, self.folder_stack[:] = before
+            raise
+
     def switch_page(self, page, folder=False):
-        if not getattr(self, 'rail_moving', False):
+        if not self.rail_moving:
             self.before_shortcut = None  # you moved on your own: Keys no longer goes back to before a shortcut
         if page not in self.config['profiles'][self.profile]['pages']:
             raise ValueError(f'Unknown page: {page}')
-        if folder:
-            if len(self.folder_stack) >= 16:
-                raise ValueError('Folders are nested more than 16 levels deep')
-        before = (self.page, list(self.folder_stack))
-        if folder:
-            self.folder_stack.append(self.page)
-        else:
-            self.folder_stack.clear()
-        self.page = page
-        try:
+        if folder and len(self.folder_stack) >= 16:
+            raise ValueError('Folders are nested more than 16 levels deep')
+        with self.view_change():
+            if folder:
+                self.folder_stack.append(self.page)
+            else:
+                self.folder_stack.clear()
+            self.page = page
             self.push_page(force=True)
-        except ValueError:  # the panel refused the layout (too large): it still shows the old page
-            self.page, self.folder_stack[:] = before
-            raise
         self.events.add('page', profile=self.profile, page=page)
         return True
+
+    def leave_folder(self):
+        with self.view_change():
+            self.page = self.folder_stack.pop()
+            self.push_page(force=True)
 
     def push_first_page(self):
         """The page a panel gets when it connects. A layout or picture the panel refuses is that page's problem and
@@ -690,27 +766,23 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
             self.log(f'The panel refused the page {self.profile} / {self.page}: {exc}')
 
     def switch_profile(self, profile, auto=False, page=None):
-        if not getattr(self, 'rail_moving', False):
+        if not self.rail_moving:
             self.before_shortcut = None
         if profile not in self.config['profiles']:
             raise ValueError(f'Unknown profile: {profile}')
         resume, self.resume_view = self.resume_view, None
         if profile != self.profile:
-            before = (self.profile, self.page, list(self.folder_stack))
-            self.folder_stack.clear()
-            self.profile = profile
-            pages = self.config['profiles'][profile]['pages']
-            self.page = next(iter(pages))
-            if auto and resume and resume[0] == profile and resume[1] in pages:
-                self.page = resume[1]
-                self.folder_stack.extend(name for name in resume[2] if name in pages)
-            if page in pages:  # straight to this page: the profile's first page is never sent in between
-                self.page = page
-            try:
+            with self.view_change():
+                self.folder_stack.clear()
+                self.profile = profile
+                pages = self.config['profiles'][profile]['pages']
+                self.page = next(iter(pages))
+                if auto and resume and resume[0] == profile and resume[1] in pages:
+                    self.page = resume[1]
+                    self.folder_stack.extend(name for name in resume[2] if name in pages)
+                if page in pages:  # straight to this page: the profile's first page is never sent in between
+                    self.page = page
                 self.push_page(force=True)  # an identical-looking page must still send the new profile name and path
-            except ValueError:  # the panel refused the layout (too large): it still shows the old profile
-                self.profile, self.page, self.folder_stack[:] = before
-                raise
             self.events.add('profile', profile=profile, page=self.page)
         if not auto:
             self.auto_profile = None
@@ -718,14 +790,14 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
         return True
 
     def go_home(self):
-        profile = self.config.get('default_profile', next(iter(self.config['profiles'])))
+        profile = home_profile(self.config)
         moved = profile != self.profile
         self.switch_profile(profile)
         if moved:  # switch_profile already pushed the first page
             return True
-        first_page = next(iter(self.config['profiles'][profile]['pages']))
-        if self.page != first_page:
-            self.switch_page(first_page)
+        page = first_page(self.config, profile)
+        if self.page != page:
+            self.switch_page(page)
         else:
             self.push_page(force=True)
         return True
@@ -750,148 +822,169 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
             raise ValueError(f'Unlock the keyring or type the secret again in the editor ({manifest.name})')
 
     def run_action(self, action):
+        """Run one step of a key, trigger or timer: the act_* method named after its type."""
         kind = action['type']
-        if kind == 'hotkey':
-            with self.input_turn():
-                send_hotkey(action['keys'])
-        elif kind == 'text':
-            text, pause = self.substitute(action['text']), action.get('delay_ms', 0) / 1000
-            if pause:  # typing slowly can take minutes: let other keys, the API and the main loop run meanwhile
-                with self.waiting(), self.input_lock:
-                    send_text(text, pause, self.stop.wait)  # a stopping host ends the typing
-            else:
-                with self.input_turn():
-                    send_text(text)
-        elif kind == 'open':
-            target = self.substitute(action['target'])
-            if not (action.get('reuse', False) and focus_existing_process(action.get('process', ''))):
-                open_target(target)
-        elif kind == 'shell':
-            command, timeout = self.substitute(action['command'], 'shell'), action.get('timeout', 30)
-            with self.waiting():  # the panel and API stay responsive while it runs
-                try:
-                    run_command(command, timeout, self.stop)
-                except CommandFailed as exc:
-                    raise RuntimeError(str(exc)) from exc
-        elif kind == 'script':
-            with self.waiting():
-                try:
-                    run_script(action['path'], action.get('timeout', 30), self.stop)
-                except CommandFailed as exc:
-                    raise RuntimeError(str(exc)) from exc
-        elif kind == 'http':
-            # $(env:NAME) is expanded before the variables, so a variable's value can never pull in a secret
-            # the address and the headers carry the credential; a value in the body may be left empty on purpose
-            used = ' '.join([action['url'], *action.get('headers', {}).values()])
-            missing = [name for name in dict.fromkeys(ENV_REFERENCE.findall(used)) if not os.environ.get(name)]
-            if missing:  # sent empty, it failed as "must start with http://" or as HTTP 404
-                raise CommandFailed(f'The environment variable {missing[0]} is not set (restart Tessera after setting it)')
-            headers = {name: self.substitute(self.expand_environment(value))
-                       for name, value in action.get('headers', {}).items()}
-            if not any(name.lower() == 'user-agent' for name in headers):  # some services (Discord) refuse Python-urllib
-                headers['User-Agent'] = 'Tessera-Deck'
-            request = urllib.request.Request(check_web_url(self.expand_environment(self.substitute(action['url'], 'url'))),
-                method=action.get('method', 'GET'), headers=headers,
-                data=self.substitute(self.expand_environment(action.get('body', ''))).encode() or None)
-            with self.waiting():
-                try:
-                    with WEB_OPENER.open(request, timeout=action.get('timeout', 5)) as response:
-                        response.read(65536)
-                except urllib.error.HTTPError as exc:  # the server answered, but with an error page
-                    raise CommandFailed(f'The web request failed with HTTP {exc.code} {exc.reason}'.strip()) from exc
-                except http.client.InvalidURL:  # its message quotes the path, which can hold a webhook token
-                    raise CommandFailed('The web address is not valid') from None
-        elif kind == 'delay':
-            with self.waiting():
-                self.stop.wait(action.get('ms', 100)/1000)
-        elif kind == 'page':
-            self.switch_page(action['page'])
-        elif kind == 'folder':
-            self.switch_page(action['page'], folder=True)
-        elif kind == 'back':
-            if self.folder_stack:
-                before = (self.page, list(self.folder_stack))
-                self.page = self.folder_stack.pop()
-                try:
-                    self.push_page(force=True)
-                except ValueError:  # the panel refused the page (too large): it still shows the folder
-                    self.page, self.folder_stack[:] = before
-                    raise
-        elif kind == 'home':
-            self.go_home()
-        elif kind == 'profile':
-            self.switch_profile(action['profile'], page=action.get('page'))
-            if action.get('page') in self.config['profiles'][self.profile]['pages'] and self.page != action['page']:
-                self.switch_page(action['page'])  # the profile was already the current one
-        elif kind == 'profile_lock':
-            self.profile_locked = not self.profile_locked
-            self.manual_focus_exe = ''
-            self.push_page(force=True)
-        elif kind == 'panel_lock':
-            mode = action.get('mode', 'toggle')
-            self.panel_locked = (not self.panel_locked) if mode == 'toggle' else mode == 'on'
-            if self.panel is not None:
-                self.panel.send_line(f'AD_PANEL_LOCK {int(self.panel_locked)}')
-        elif kind == 'press':
-            if not self.dispatch_press(self.action_target(int(action['id']), action.get('_timer_pinned'))):  # the child's own reason says more than that it failed
-                raise ValueError((self.last_action or {}).get('error') or 'The child button failed')
-        elif kind == 'state':
-            self.set_button_state(self.action_target(int(action['button']), action.get('_timer_pinned')), action.get('state', 'next'))
-        elif kind == 'mouse':
-            with self.input_turn():
-                send_mouse(action['op'], action.get('x', 0), action.get('y', 0), action.get('amount', 0))
-        elif kind == 'plugin':
-            self.check_plugin(action['plugin'])
-            slot = self.active_press[-1][3] if self.active_press else None
-            key = {'button': slot} if slot is not None else {}  # lets the plugin flash the key
-            self.events.add('command', plugin=action['plugin'], command=action['command'], args=action.get('args', {}),
-                            **key)
-        elif kind == 'counter':
-            self.live.apply_counter(action)
-            self.push_page()
-        elif kind == 'timer':
-            # At expiry the press stack is gone. Keep the origin on the timer's own copy,
-            # including steps of nested timers that may survive a host restart.
-            if self.active_press and self.active_press[-1][1] == '*' and action.get('actions'):
-                action = copy.deepcopy(action)
-                for step, _ in key_grid.action_targets(action['actions']):
-                    step['_timer_pinned'] = True
-            self.live.apply_timer(action)
-            self.push_page()
-        elif kind == 'screen':
-            self.show_screen(action['show'])
-        elif kind == 'audio':
-            control_audio(action['target'], action.get('op', 'toggle'), action.get('value'), action.get('step', 5))
-            self.pc.poll()
-            self.push_page()
-        elif kind == 'set':
-            self.custom_vars[action['variable']] = self.substitute(str(action.get('value', '')))
-            self.push_page()
-        elif kind == 'toggle':
-            self.custom_vars[action['variable']] = toggled(action, self.custom_vars.get(action['variable']))
-            self.push_page()
-        elif kind == 'media':
-            control_media(action['op'])
-        elif kind == 'remote_media':
-            remote_devices.control_media(action['op'], action.get('device', 'first'), action.get('step', remote_devices.DEFAULT_STEP))
-        elif kind == 'clipboard':
-            with self.input_turn():  # the paste must not land in the middle of another key's typing
-                set_clipboard(self.substitute(action['text']))
-                if action.get('paste'):
-                    send_hotkey('ctrl+v')
-        elif kind == 'window':
-            with self.input_turn():
-                if not window_action(action['op'], action.get('process', '')):
-                    raise ValueError('There is no such window')
-        elif kind == BETA_STEP:  # from the Wi-Fi beta, where the panel sends it: skipped, the other steps still run
-            where = (kind, self.active_press[-1] if self.active_press else None)
-            if where not in self.beta_steps_logged:
-                self.beta_steps_logged.add(where)
-                self.log('Skipped a Home Assistant step' + (f' on button {where[1][3]}' if where[1] and where[1][3] else '')
-                         + ': these run only on the beta panel firmware with Wi-Fi')
-        else:
+        run = getattr(self, f'act_{kind}', None)
+        if run is None:
             raise ValueError(f'Unknown action: {kind}')
+        run(action)
         return True
+
+    def act_hotkey(self, action):
+        with self.input_turn():
+            send_hotkey(action['keys'])
+
+    def act_text(self, action):
+        text, pause = self.substitute(action['text']), action.get('delay_ms', 0) / 1000
+        if pause:  # typing slowly can take minutes: let other keys, the API and the main loop run meanwhile
+            with self.waiting(), self.input_lock:
+                send_text(text, pause, self.stop.wait)  # a stopping host ends the typing
+        else:
+            with self.input_turn():
+                send_text(text)
+
+    def act_open(self, action):
+        target = self.substitute(action['target'])
+        if not (action.get('reuse', False) and focus_existing_process(action.get('process', ''))):
+            open_target(target)
+
+    def act_shell(self, action):
+        command = self.substitute(action['command'], 'shell')
+        with self.waiting():  # the panel and API stay responsive while it runs
+            run_command(command, action.get('timeout', 30), self.stop)
+
+    def act_script(self, action):
+        with self.waiting():
+            run_script(action['path'], action.get('timeout', 30), self.stop)
+
+    def act_http(self, action):
+        # $(env:NAME) is expanded before the variables, so a variable's value can never pull in a secret
+        # the address and the headers carry the credential; a value in the body may be left empty on purpose
+        used = ' '.join([action['url'], *action.get('headers', {}).values()])
+        missing = [name for name in dict.fromkeys(ENV_REFERENCE.findall(used)) if not os.environ.get(name)]
+        if missing:  # sent empty, it failed as "must start with http://" or as HTTP 404
+            raise CommandFailed(f'The environment variable {missing[0]} is not set (restart Tessera after setting it)')
+        headers = {name: self.substitute(expand_environment(value)) for name, value in action.get('headers', {}).items()}
+        if not any(name.lower() == 'user-agent' for name in headers):  # some services (Discord) refuse Python-urllib
+            headers['User-Agent'] = 'Tessera-Deck'
+        request = urllib.request.Request(
+            check_web_url(expand_environment(self.substitute(action['url'], 'url'))),
+            method=action.get('method', 'GET'), headers=headers,
+            data=self.substitute(expand_environment(action.get('body', ''))).encode() or None)
+        with self.waiting():
+            try:
+                with WEB_OPENER.open(request, timeout=action.get('timeout', 5)) as response:
+                    response.read(65536)
+            except urllib.error.HTTPError as exc:  # the server answered, but with an error page
+                raise CommandFailed(f'The web request failed with HTTP {exc.code} {exc.reason}'.strip()) from exc
+            except http.client.InvalidURL:  # its message quotes the path, which can hold a webhook token
+                raise CommandFailed('The web address is not valid') from None
+
+    def act_delay(self, action):
+        with self.waiting():
+            self.stop.wait(action.get('ms', 100) / 1000)
+
+    def act_page(self, action):
+        self.switch_page(action['page'])
+
+    def act_folder(self, action):
+        self.switch_page(action['page'], folder=True)
+
+    def act_back(self, action):
+        if self.folder_stack:
+            self.leave_folder()
+
+    def act_home(self, action):
+        self.go_home()
+
+    def act_profile(self, action):
+        page = action.get('page')
+        self.switch_profile(action['profile'], page=page)
+        if page in self.config['profiles'][self.profile]['pages'] and self.page != page:
+            self.switch_page(page)  # the profile was already the current one
+
+    def act_profile_lock(self, action):
+        self.profile_locked = not self.profile_locked
+        self.manual_focus_exe = ''
+        self.push_page(force=True)
+
+    def act_panel_lock(self, action):
+        mode = action.get('mode', 'toggle')
+        self.panel_locked = not self.panel_locked if mode == 'toggle' else mode == 'on'
+        if self.panel is not None:
+            self.panel.send_line(f'AD_PANEL_LOCK {int(self.panel_locked)}')
+
+    def act_press(self, action):
+        if not self.dispatch_press(self.action_target(int(action['id']), action.get('_timer_pinned'))):  # the child's own reason says more than that it failed
+            raise ValueError((self.last_action or {}).get('error') or 'The child button failed')
+
+    def act_state(self, action):
+        self.set_button_state(self.action_target(int(action['button']), action.get('_timer_pinned')), action.get('state', 'next'))
+
+    def act_mouse(self, action):
+        with self.input_turn():
+            send_mouse(action['op'], action.get('x', 0), action.get('y', 0), action.get('amount', 0))
+
+    def act_plugin(self, action):
+        self.check_plugin(action['plugin'])
+        slot = self.active_press[-1][3] if self.active_press else None
+        key = {'button': slot} if slot is not None else {}  # lets the plugin flash the key
+        self.events.add('command', plugin=action['plugin'], command=action['command'], args=action.get('args', {}), **key)
+
+    def act_counter(self, action):
+        self.live.apply_counter(action)
+        self.push_page()
+
+    def act_timer(self, action):
+        # At expiry the press stack is gone. Keep the origin on the timer's own copy,
+        # including steps of nested timers that may survive a host restart.
+        if self.active_press and self.active_press[-1][1] == '*' and action.get('actions'):
+            action = copy.deepcopy(action)
+            for step, _ in key_grid.action_targets(action['actions']):
+                step['_timer_pinned'] = True
+        self.live.apply_timer(action)
+        self.push_page()
+
+    def act_screen(self, action):
+        self.show_screen(action['show'])
+
+    def act_audio(self, action):
+        control_audio(action['target'], action.get('op', 'toggle'), action.get('value'), action.get('step', 5))
+        self.pc.poll()
+        self.push_page()
+
+    def act_set(self, action):
+        self.custom_vars[action['variable']] = self.substitute(str(action.get('value', '')))
+        self.push_page()
+
+    def act_toggle(self, action):
+        self.custom_vars[action['variable']] = toggled(action, self.custom_vars.get(action['variable']))
+        self.push_page()
+
+    def act_media(self, action):
+        control_media(action['op'])
+
+    def act_remote_media(self, action):
+        remote_devices.control_media(action['op'], action.get('device', 'first'), action.get('step', remote_devices.DEFAULT_STEP))
+
+    def act_clipboard(self, action):
+        with self.input_turn():  # the paste must not land in the middle of another key's typing
+            set_clipboard(self.substitute(action['text']))
+            if action.get('paste'):
+                send_hotkey('ctrl+v')
+
+    def act_window(self, action):
+        with self.input_turn():
+            if not window_action(action['op'], action.get('process', '')):
+                raise ValueError('There is no such window')
+
+    def act_homeassistant(self, action):
+        """From the Wi-Fi beta, where the panel sends it: skipped, the other steps still run."""
+        key = self.active_press[-1] if self.active_press else None
+        if key not in self.beta_steps_logged:
+            self.beta_steps_logged.add(key)
+            self.log('Skipped a Home Assistant step' + (f' on button {key[3]}' if key and key[3] else '')
+                     + ': these run only on the beta panel firmware with Wi-Fi')
 
     def heartbeat(self, panel, now):
         """One beat: keeps the panel's PC indicator lit and its clock right without Wi-Fi."""
@@ -938,8 +1031,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
         if not self.enqueue(job) and job[0] == 'single-due':
             _, identity, token = job
             with self.state_lock:
-                if (self.pending_single.get(identity) or (None,))[0] == token:
-                    del self.pending_single[identity]
+                self.forget_tap(identity, token)
 
     def enqueue(self, job):
         """Queue a job from inside the host; a full queue is logged and counted. Returns whether it was queued."""
@@ -975,225 +1067,180 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                 for line in panel.read_lines():
                     if self.note_answer(panel, line):  # AD_WIFI_* and AD_LINK_*: for wifi_ask
                         continue
-                    if line.startswith('AD_CFG_END '):
-                        panel.cfg_reply = line
-                        panel.cfg_done.set()
-                    if line.startswith('AD_GRID '):
-                        panel.grid_reply = line
-                        panel.grid_done.set()
-                    if line.startswith(('AD_IMG_DATA ', 'AD_IMG_END ', 'AD_IMG_HAS ')):
-                        panel.asset_reply = line
-                        panel.asset_done.set()
-                        if line.startswith('AD_IMG_DATA OK '):
-                            continue  # one every 2 KB of an upload, too many for the verbose log
+                    note_reply(panel, line)
+                    if line.startswith('AD_IMG_DATA OK '):
+                        continue  # one every 2 KB of an upload, too many for the verbose log
                     if line.startswith('{'):
                         try:
                             message = json.loads(line)
                         except ValueError:
                             continue
-                        if not isinstance(message, dict):
-                            continue
-                        if message.get('type') == 'deck_event':
-                            if type(message.get('button')) is int:
-                                self.enqueue(('press', message['button'], message.get('label'),
-                                              message.get('hold') is True, time.monotonic()))
-                        elif message.get('type') == 'wake':
-                            self.enqueue(('panel-woke',))
-                        elif message.get('type') == 'unlocked':
-                            self.enqueue(('panel-unlocked',))
-                        elif message.get('type') == 'quick' and self.device_info.get('quick'):
-                            action = message.get('do')
-                            if action == 'reconnect':
-                                self.fail_link(panel)
-                            elif action in ('read', 'output', 'input'):
-                                self.enqueue(('quick', action))
-                        elif message.get('type') == 'brightness' and type(message.get('level')) is int and 1 <= message['level'] <= 100:
-                            self.enqueue(('panel-brightness', message['level']))
-                        elif message.get('type') == 'screen' and message.get('by') == 'touch':
-                            self.enqueue(('screen-deck',))
-                        elif message.get('type') == 'fader' and isinstance(message.get('id'), str) and type(message.get('level')) is int:
-                            self.enqueue(('fader', message['id'][:80], max(0, min(100, message['level']))))
-                        elif message.get('type') == 'image' and isinstance(message.get('id'), str) and message['id'].startswith('im:'):
-                            self.enqueue(('image-missing', message['id'][:80]))
-                        elif message.get('type') == 'view':
-                            view = message.get('v')
-                            self.panel_view = view if type(view) is int else None
-                            if view != 0:  # a tap on Keys was never counted, so the clock still comes over the keys
-                                self.last_activity = time.monotonic()
-                            if view == 2:
-                                self.mixer_at = 0.0  # the mixer screen opened: read the sound devices now
-                            elif view == 5:
-                                self.discord_at = 0.0  # the Discord screen opened: send the voice state now
-                            self.spotify.view(view)
-                        elif message.get('type') == 'rail' and type(message.get('i')) is int:
-                            self.enqueue(('rail', message['i']))
-                        elif message.get('type') == 'nav' and message.get('do') in ('back', 'page', 'profile') \
-                                and type(message.get('step', 1)) is int and message.get('step', 1) in (1, -1):
-                            self.enqueue(('nav', message['do'], message.get('step', 1)))
-                        elif message.get('type') == 'mute' and isinstance(message.get('id'), str):
-                            self.enqueue(('mute', message['id'][:80]))
-                        elif message.get('type') == 't3' and message.get('do') in T3_ACTIONS and isinstance(message.get('id', ''), str):
-                            self.last_activity = time.monotonic()
-                            self.t3.act({key: message[key] for key in ('do', 'id', 'a', 'r', 'w', 'for', 'k') if key in message})
-                        elif message.get('type') == 'discord':
-                            self.last_activity = time.monotonic()
-                            self.discord.act(message)
-                        elif message.get('type') == 'spotify':
-                            self.last_activity = time.monotonic()
-                            self.spotify.act({key: message[key] for key in ('do', 'i', 'q', 'rev') if key in message})
-                        elif message.get('type') == 'todo':
-                            self.todo.act(message)
-                        elif message.get('type') == 'info' and message.get('bootId') != self.device_info.get('bootId'):
-                            # It restarted on the same link: connect again, which logs the restart and sets it up anew.
-                            # Not when the line is left over from the old link and compared with the new one.
-                            self.fail_link(panel)
+                        if isinstance(message, dict):
+                            daemon_messages.handle(self, panel, message)
                     elif self.args.verbose and line:
                         self.log('Panel: ' + line[:200])
         except Exception as exc:
-            self.fail_link(panel)  # first: publishing waits for the state lock, the reconnect must not
-            if not self.stop.is_set():
-                self.log(f'USB disconnected: {exc if isinstance(exc, OSError) else repr(exc)}')
+            current = self.fail_link(panel)  # first: publishing waits for the state lock, the reconnect must not
+            if current and not self.stop.is_set():  # the reader of a replaced link says nothing about the new one
+                link = 'Wi-Fi' if self.on_wifi_link() else 'USB'
+                self.log(f'{link} disconnected: {exc if isinstance(exc, OSError) else repr(exc)}')
                 self.publish_runtime(False, exc, force=True)
         finally:
             self.fail_link(panel)
 
+    JOBS = {  # the first item of a queued job -> the method that gets the rest of it
+        'press': 'panel_press', 'single-due': 'run_single_tap', 'api-press': 'api_press', 'feedback': 'give_feedback',
+        # picked through the API, a command file or the editor: the focus rules wait, as for a profile picked on the panel
+        'profile': 'switch_profile', 'show': 'show_view', 'page': 'switch_page', 'focus-profile': 'follow_focus',
+        'actions': 'start_actions', 'var': 'set_variable', 'state': 'set_button_state', 'grid': 'choose_grid',
+        'push': 'refresh_page', 'force-push': 'redraw_page', 'image-missing': 'resend_image',
+        'brightness': 'apply_brightness', 'panel-brightness': 'save_panel_brightness', 'dim': 'dim_display',
+        'wake': 'wake_display', 'panel-woke': 'note_panel_woke', 'screen-deck': 'note_ambient_left',
+        'panel-unlocked': 'note_panel_unlocked',
+        'notify': 'show_notice',  # not a PANEL_JOB: without a panel it becomes a Windows notification
+        'rail': 'touch_rail', 'nav': 'touch_nav', 'fader': 'move_fader', 'mute': 'touch_mute', 'quick': 'quick_audio'}
+
     def handle_job(self, job):
-        kind = job[0]
-        if kind == 'press':
-            if self.dimmed:
-                self.wake_display()  # the press that wakes the panel is not an action
-                return
-            if len(job) > 4 and time.monotonic() - job[4] > STALE_PRESS_SECONDS:
-                self.dropped_jobs += 1
-                self.log(f'Dropped a stale key press for button {job[1]}')
-                self.give_feedback(job[1], False)
-                return
-            self.last_activity = time.monotonic()
-            current = next((b for b in self.current_buttons() if b['id'] == job[1]), None)
-            path = (self.profile, self.page)
-            shown = job[2] is None or job[2] == (current or {}).get('label') or any(
-                entry_path == path and labels.get(job[1]) == job[2] for entry_path, labels in self.pushed_labels)
-            if current and shown:
-                hold = len(job) > 3 and job[3]
-                if not hold and any(b['id'] == job[1] and b.get('double_actions') for b in self.effective_buttons()):
-                    self.tap_with_double(job[1], job[4] if len(job) > 4 else None)
-                else:
-                    self.start_press(job[1], hold=hold)
-            else:  # the panel showed another key there (a page change crossed the press)
-                self.log(f'Ignored a press on button {job[1]}: the panel showed a different key')
-                self.give_feedback(job[1], False)
-        elif kind == 'single-due':
-            _, identity, token = job
-            if (self.pending_single.get(identity) or (None,))[0] == token:
-                del self.pending_single[identity]
-                if identity[:2] == (self.profile, self.page):
-                    self.start_press(identity[2])
-        elif kind == 'profile':  # picked through the API or a command file: the focus rules wait, as for the panel
-            self.switch_profile(job[1])
-        elif kind == 'focus-profile':
-            if not self.profile_locked:
-                self.switch_profile(job[1], auto=True)
-        elif kind == 'page':
-            self.switch_page(job[1])
-        elif kind == 'show':  # the editor's page, picked by hand: the focus rules wait, as for a profile picked on the panel
-            self.switch_profile(job[1], page=job[2])
-            if job[2] != self.page:
-                self.switch_page(job[2])
-        elif kind == 'actions':
-            self.start_actions(job[1])
-        elif kind == 'push':
-            # Live values are not refreshed under a dark screen or the clock: the next push after waking sends them.
-            if not (getattr(self, 'dimmed', False) or getattr(self, 'ambient_active', False)):
-                self.push_page()
-        elif kind == 'force-push':
-            self.push_page(force=True)
-        elif kind == 'brightness':
-            self.apply_brightness()
-        elif kind == 'var':
-            # text cut in the middle of an emoji holds a lone surrogate, which no file or label can hold: it becomes ?
-            self.custom_vars[job[1]] = str(job[2]).encode('utf-8', 'replace').decode('utf-8')
+        method = self.JOBS.get(job[0])
+        if method:
+            getattr(self, method)(*job[1:])
+
+    def panel_press(self, slot, label, hold=False, at=None):
+        """A press the panel reported: the label it showed there and when the line arrived."""
+        if self.dimmed:
+            self.wake_display()  # the press that wakes the panel is not an action
+            return
+        if at is not None and time.monotonic() - at > STALE_PRESS_SECONDS:
+            self.dropped_jobs += 1
+            self.log(f'Dropped a stale key press for button {slot}')
+            self.give_feedback(slot, False)
+            return
+        self.last_activity = time.monotonic()
+        current = next((b for b in self.current_buttons() if b['id'] == slot), None)
+        path = (self.profile, self.page)
+        shown = label is None or label == (current or {}).get('label') or any(
+            entry_path == path and labels.get(slot) == label for entry_path, labels in self.pushed_labels)
+        if not (current and shown):  # the panel showed another key there (a page change crossed the press)
+            self.log(f'Ignored a press on button {slot}: the panel showed a different key')
+            self.give_feedback(slot, False)
+        elif not hold and any(b['id'] == slot and b.get('double_actions') for b in self.effective_buttons()):
+            self.tap_with_double(slot, at)
+        else:
+            self.start_press(slot, hold=hold)
+
+    def run_single_tap(self, identity, token):
+        """The wait for a second tap is over: run the first one, unless another tap or page came in between."""
+        if self.forget_tap(identity, token) and identity[:2] == (self.profile, self.page):
+            self.start_press(identity[2])
+
+    def forget_tap(self, identity, token):
+        """Drop the tap waiting for a second one; False when `token` is not the one that waits."""
+        if (self.pending_single.get(identity) or (None,))[0] != token:
+            return False
+        del self.pending_single[identity]
+        return True
+
+    def api_press(self, slot):
+        self.wake_display()
+        self.start_press(slot)
+
+    def follow_focus(self, profile):
+        if not self.profile_locked:
+            self.switch_profile(profile, auto=True)
+
+    def show_view(self, profile, page):
+        self.switch_profile(profile, page=page)
+        if page != self.page:
+            self.switch_page(page)
+
+    def refresh_page(self):
+        # Live values are not refreshed under a dark screen or the clock: the next push after waking sends them.
+        if not (self.dimmed or self.ambient_active):
             self.push_page()
-        elif kind == 'state':
-            self.set_button_state(job[1], job[2])
-        elif kind == 'grid':
-            self.choose_grid(job[1])
-        elif kind == 'feedback':
-            self.give_feedback(job[1], job[2])
-        elif kind == 'api-press':
+
+    def redraw_page(self):
+        self.push_page(force=True)
+
+    def set_variable(self, name, value):
+        # text cut in the middle of an emoji holds a lone surrogate, which no file or label can hold: it becomes ?
+        self.custom_vars[name] = str(value).encode('utf-8', 'replace').decode('utf-8')
+        self.push_page()
+
+    def resend_image(self, name):
+        """The panel dropped an image from its cache that the host thought it had: send it again, at most once a minute
+        per image, so an image that cannot be shown does not loop."""
+        now = time.monotonic()
+        if self.panel is not None and now - self.images_asked.get(name, float('-inf')) > 60:
+            self.images_asked[name] = now
+            self.panel.assets_sent.pop(name, None)
+            self.push_page(force=True)
+
+    def touch_wakes(self):
+        """Count a touch. True when it only woke a dimmed panel, as the first touch on a key does."""
+        self.last_activity = time.monotonic()
+        if self.dimmed:
             self.wake_display()
-            self.start_press(job[1])
-        elif kind == 'dim':
-            self.dim_display('by request')
-        elif kind == 'wake':
-            self.wake_display()
-        elif kind == 'notify':  # not a PANEL_JOB: without a panel it becomes a Windows notification
-            self.show_notice(job[1], job[2], job[3])
-        elif kind == 'screen-deck':
-            # A touch on the ambient screen already returned the panel to the deck.
-            self.last_activity = time.monotonic()
-            self.ambient_active = self.ambient_requested = False
-        elif kind == 'image-missing':
-            # the panel dropped an image from its cache that the host thought it had: send it again, at most
-            # once a minute per image, so an image that cannot be shown does not loop
-            asked = getattr(self, 'images_asked', {})
-            self.images_asked = asked
-            if self.panel is not None and time.monotonic() - asked.get(job[1], -1e9) > 60:
-                asked[job[1]] = time.monotonic()
-                self.panel.assets_sent.pop(job[1], None)
-                self.push_page(force=True)
-        elif kind == 'rail':
-            self.last_activity = time.monotonic()
-            if self.dimmed:  # the first touch on a dimmed panel only wakes it, like a key
-                self.wake_display()
-            else:
-                self.use_rail_shortcut(job[1])
-        elif kind == 'nav':  # a swipe or the Back button on the panel
-            self.last_activity = time.monotonic()
-            if self.dimmed:
-                self.wake_display()
-            else:
-                try:
-                    self.navigate(job[1], job[2])
-                except ValueError as exc:  # the panel refused the page (too large): it still shows the old one
-                    self.log(f'Could not move there: {exc}')
-        elif kind in ('fader', 'mute'):
-            self.last_activity = time.monotonic()
-            if kind == 'fader':
-                if remote_devices.is_fader(job[1]):
-                    remote_devices.set_volume(job[1], job[2])
-                else:
-                    control_audio(job[1], 'volume', job[2])
-            elif kind == 'mute':
-                if remote_devices.is_fader(job[1]):
-                    remote_devices.toggle_mute(job[1])
-                else:
-                    control_audio(job[1], 'toggle')
-                self.cockpit_at = 0.0  # show the new state on the panel at once
-        elif kind == 'panel-unlocked':
-            self.panel_locked = False  # unlocked on the panel by a hold on its lock badge
-            self.log('Panel unlocked by touch')
-        elif kind == 'quick':
-            from system_audio import quick_device
-            for device in ('output', 'input'):
-                if job[1] not in ('read', device):
-                    continue
-                try:
-                    name = quick_device(device == 'input', job[1] == device)
-                except (ImportError, OSError, ValueError, AttributeError) as exc:
-                    self.log(f'Audio {device}: {exc}')
-                    name = 'Unavailable'
-                if self.panel is not None:
-                    self.panel.send_line('AD_' + device.upper() + ' ' + ' '.join(name.split())[:60])
-            self.cockpit_at = 0.0
-        elif kind == 'panel-brightness':
-            self.save_panel_brightness(job[1])
-        elif kind == 'panel-woke':
-            # The panel already restored its backlight after a touch.
-            self.last_activity = time.monotonic()
-            self.leave_ambient()
-            if self.dimmed:
-                self.log('Panel woke by touch')
-            self.dimmed = False
+            return True
+        return False
+
+    def touch_rail(self, index):
+        if not self.touch_wakes():
+            self.use_rail_shortcut(index)
+
+    def touch_nav(self, what, step):
+        """A swipe or the Back button on the panel."""
+        if not self.touch_wakes():
+            try:
+                self.navigate(what, step)
+            except ValueError as exc:  # the panel refused the page (too large): it still shows the old one
+                self.log(f'Could not move there: {exc}')
+
+    def move_fader(self, target, level):
+        self.last_activity = time.monotonic()
+        if remote_devices.is_fader(target):
+            remote_devices.set_volume(target, level)
+        else:
+            control_audio(target, 'volume', level)
+
+    def touch_mute(self, target):
+        self.last_activity = time.monotonic()
+        if remote_devices.is_fader(target):
+            remote_devices.toggle_mute(target)
+        else:
+            control_audio(target, 'toggle')
+        self.cockpit_at = 0.0  # show the new state on the panel at once
+
+    def quick_audio(self, what):
+        """Quick settings: name both default sound devices ('read'), or move one ('output', 'input') to the next."""
+        from system_audio import quick_device
+        for device in ('output', 'input'):
+            if what not in ('read', device):
+                continue
+            try:
+                name = quick_device(device == 'input', what == device)
+            except (ImportError, OSError, ValueError, AttributeError) as exc:
+                self.log(f'Audio {device}: {exc}')
+                name = 'Unavailable'
+            if self.panel is not None:
+                self.panel.send_line(f'AD_{device.upper()} ' + ' '.join(name.split())[:60])
+        self.cockpit_at = 0.0
+
+    def note_panel_woke(self):
+        """The panel already restored its backlight after a touch."""
+        self.last_activity = time.monotonic()
+        self.leave_ambient()
+        if self.dimmed:
+            self.log('Panel woke by touch')
+        self.dimmed = False
+
+    def note_ambient_left(self):
+        """A touch on the ambient screen already returned the panel to the deck."""
+        self.last_activity = time.monotonic()
+        self.ambient_active = self.ambient_requested = False
+
+    def note_panel_unlocked(self):
+        self.panel_locked = False  # by a hold on its lock badge
+        self.log('Panel unlocked by touch')
 
     def worker_loop(self):
         self.worker_ident = threading.get_ident()  # input_turn refuses to wait for the keyboard on this thread
@@ -1204,8 +1251,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                 continue
             try:
                 with self.state_lock:
-                    offline = self.connection_failed.is_set() or self.panel is None
-                    if offline and job[0] in PANEL_JOBS:
+                    if job[0] in PANEL_JOBS and not self.panel_online:
                         self.dropped_jobs += 1
                         self.log(f'The panel is not connected; dropped {job[0]}')
                     else:
@@ -1218,8 +1264,11 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
     def focus_tick(self):
         if self.profile_locked or self.args.no_focus or not self.config.get('auto_profiles', True):
             return
-        context = foreground_context()
+        with self.state_lock.suspended():  # on Linux this can wait for the desktop to answer
+            context = foreground_context()
         self.foreground = context
+        if self.profile_locked:  # locked in the meantime
+            return
         if not context.get('exe') or is_neutral_window(context):
             return
         if self.manual_focus_exe:
@@ -1246,8 +1295,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
             self.auto_profile = None
             before, self.profile_before_auto = self.profile_before_auto, None
             self.resume_view, self.view_before_auto = self.view_before_auto, None
-            fallback = self.config.get('default_profile', next(iter(self.config['profiles'])))
-            self.enqueue(('focus-profile', before if before in self.config['profiles'] else fallback))
+            self.enqueue(('focus-profile', before if before in self.config['profiles'] else home_profile(self.config)))
 
     def note_panel_restart(self, previous_boot):
         # A new bootId on reconnect means the panel itself restarted; a crash or power dip is worth telling the user.
@@ -1262,8 +1310,10 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
         taken = path.with_name('deck-command.taken.local.json')
         try:
             os.replace(path, taken)  # a command written while this one is read gets its own turn
-        except OSError:
-            return  # held open by a scanner or the writer: tried again next second
+        except OSError as exc:  # held open by a scanner or the writer: tried again next second
+            self.log_problem('command', f'The command file could not be taken; trying again: {exc}')
+            return
+        self.log_problem('command')
         try:
             command = json.loads(taken.read_text(encoding='utf-8'))
             if 'grid' in command:  # the editor's grid choice
@@ -1278,16 +1328,15 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                     if type(command.get('press')) is int and 1 <= command['press'] <= self.grid.keys \
                             and abs(time.time() - float(command.get('at', 0))) < 10:
                         self.enqueue(('api-press', command['press']))
-        except (OSError, ValueError, AttributeError, TypeError, KeyError):
-            pass  # an unreadable command is dropped, not retried forever
-        try:
+        except (OSError, ValueError, AttributeError, TypeError, KeyError) as exc:  # dropped, not retried forever
+            self.log(f'Dropped a command that could not be read: {exc!r}')
+        with contextlib.suppress(OSError):  # one that stays is replaced by the next command
             taken.unlink(missing_ok=True)
-        except OSError:
-            pass  # the next command replaces it
 
     def take_link(self, panel, port):
-        """Make `panel` the connected one. Under link_lock, so a thread of the old link cannot fail this one."""
-        with self.link_lock:
+        """Make `panel` the connected one. Under link_lock, so a thread of the old link cannot fail this one, and under
+        state_lock (always the outer of the two), so nobody sees the new panel with the old one's port or grid."""
+        with self.state_lock, self.link_lock:
             self.connection_failed.set()  # also on the first link: the API refuses presses until the old ones are dropped
             self.panel, self.port = panel, port
             previous_boot = self.device_info.get('bootId')
@@ -1301,35 +1350,30 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
             self.drop_queued_presses()
             self.connection_failed.clear()
 
+    def panel_services(self):
+        """The services that write their screen's lines themselves, and the get_info field of firmware with that screen."""
+        return ((self.t3, 't3Max'), (self.todo, 'todoMax'), (self.spotify, 'spotifyRows'))
+
     def attach_t3(self):
-        """Give the T3, to-do and Spotify screens the panel's line, if its firmware has them (t3Max, todoMax, spotifyRows)."""
-        if self.panel is not None and self.device_info.get('t3Max'):
-            self.t3.attach(self.panel.send_line)
-        else:
-            self.t3.detach()
-        if self.panel is not None and self.device_info.get('todoMax'):
-            self.todo.attach(self.panel.send_line)
-        else:
-            self.todo.detach()
-        if self.panel is not None and self.device_info.get('spotifyRows'):
-            self.spotify.attach(self.panel.send_line)
-        else:
-            self.spotify.detach()
+        """Give the T3, to-do and Spotify screens the panel's line, if its firmware has them."""
+        for service, field in self.panel_services():
+            if self.panel is not None and self.device_info.get(field):
+                service.attach(self.panel.send_line)
+            else:
+                service.detach()
 
     def t3_status(self):
         state = self.t3.state
-        return {'url': self.t3.url(), 'signed_in': self.t3.signed_in(), 'connected': state['connected'],
-                'problem': state['problem'], 'waiting': state['waiting'], 'working': state['working'],
-                'lanes': state['lanes']}
+        return {'url': self.t3.url(), 'signed_in': self.t3.signed_in(),
+                **{key: state[key] for key in ('connected', 'problem', 'waiting', 'working', 'lanes')}}
 
     def fail_link(self, panel):
         """Mark the link down if `panel` is still the connected one; the check and the flag cannot be split by a reconnect."""
         with self.link_lock:
             if panel is self.panel:
                 self.connection_failed.set()
-                self.t3.detach()
-                self.todo.detach()
-                self.spotify.detach()
+                for service, _ in self.panel_services():
+                    service.detach()
                 return True
         return False
 
@@ -1342,7 +1386,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
         """Each second while no panel is connected: the wait between attempts grows to 10 s, and a replug inside it
         must still count. Listing the ports opens none of them. A replug quicker than a second can be missed: pyserial
         gives no id per connection, and a reset (also a flasher's) keeps the port in the list."""
-        if self.passed_over and (self.panel is None or self.connection_failed.is_set()):
+        if self.passed_over and not self.panel_online:
             with contextlib.suppress(ImportError, OSError):
                 self.forget_unplugged(_installed_ports())
         self.usb_tick()
@@ -1350,20 +1394,20 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
     def usb_tick(self):
         """On Wi-Fi, a panel's USB port that appears (the cable was plugged in) moves the host to USB: the Wi-Fi link is
         let go and the reconnect tries USB first. A port that was already there, or that failed before, does not."""
-        if not self.on_wifi_link() or self.panel is None or self.connection_failed.is_set():
+        if not self.on_wifi_link() or not self.panel_online:
             self.usb_ports_seen = None
             return
         if pinned_port(self.device_state_path.parent) or self.args.port:
             return
         now = time.monotonic()
-        if now - getattr(self, 'usb_checked_at', float('-inf')) < USB_CHECK_SECONDS:
+        if now - self.usb_checked_at < USB_CHECK_SECONDS:
             return
         self.usb_checked_at = now
         try:
             ports = set(_espressif_ports()) - set(self.passed_over)
         except (ImportError, OSError):
             return
-        seen, self.usb_ports_seen = getattr(self, 'usb_ports_seen', None), ports
+        seen, self.usb_ports_seen = self.usb_ports_seen, ports
         if seen is not None and ports - seen:
             self.log(f'USB cable plugged in ({", ".join(sorted(ports - seen))}): moving the panel to USB')
             self.fail_link(self.panel)
@@ -1414,118 +1458,142 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
             failures.append(f'Tessera is set to use only {pinned}')
         raise OSError('; '.join(failures) or 'No USB port found')
 
-    def run(self):
+    def start_services(self):
         threading.Thread(target=self.worker_loop, daemon=True).start()
         self.api = ControlServer(self, Path(self.args.profiles).with_name('deck-api.local.json'))
         self.api.start()
         self.plugins = PluginManager(Path(__file__).resolve().parents[1] / 'plugins', Path(__file__).with_name('plugins'),
                                      lambda: f'http://127.0.0.1:{self.api.server.server_port}', self.api.add_grant,
                                      self.api.remove_grant, log=self.log)
-        self.pc.start()
-        self.t3.start()
-        self.discord.start()
-        self.todo.start()
-        self.spotify.start()
-        # Standalone Deck host: the USB owner only handles buttons and assets.
-        startup_fired = False
-        retry_at, connect_error = 0.0, None  # triggers, timers and plugins keep running while no panel is connected
+        for service in (self.pc, self.t3, self.discord, self.todo, self.spotify):
+            service.start()
+
+    def stop_services(self):
+        self.stop.set()
+        if self.plugins is not None:
+            self.plugins.stop_all()
+        self.api.stop()
+        self.t3.stop(wait=2)
+        self.discord.stop.set()
+        self.todo.stop(wait=2)
+        self.spotify.stop(wait=2)
+        self.pc.stop()
+        self.live.flush()
+        self.publish_runtime(False, 'The host has stopped', force=True)
+        if self.panel:
+            self.panel.close()
+
+    def stop_requested(self):
+        """Whether the stop file (deck_control.Controller.stop) names this process."""
+        path = Path(__file__).with_name('deck-stop.local.json')
+        if path.exists():
+            with contextlib.suppress(ValueError, OSError, AttributeError):
+                return json.loads(path.read_text(encoding='utf-8')).get('pid') == os.getpid()
+        return False
+
+    def set_up_link(self):
+        """Open the panel and bring it up to date: its threads, brightness, lock and page."""
+        self.take_link(*self.open_panel())
+        self.attach_t3()
+        self.connect_error = None
+        threading.Thread(target=self.reader_loop, args=(self.panel,), daemon=True).start()
+        self.clock_sent_at, self.night_sent, self.rotation_sent = float('-inf'), None, None
+        threading.Thread(target=self.heartbeat_loop, args=(self.panel,), daemon=True).start()
+        self.ambient_active, self.ambient_requested, self.ambient_sent = False, False, ''
+        with self.state_lock:
+            self.last_activity = time.monotonic()
+            self.apply_brightness()
+            self.locked = False  # the panel is lit again: lock_tick dims it once more if the PC is locked
+            if self.panel_locked:  # a restarted panel boots unlocked
+                self.panel.send_line('AD_PANEL_LOCK 1')
+            self.push_first_page()
+            self.panel.send_line('AD_SCREEN deck')  # a restarted host may find the ambient clock showing
+        self.publish_runtime(True, force=True)
+        missed = self.reconnect.recovered()
+        self.log(f'{"Wi-Fi" if self.on_wifi_link() else "USB"} ready on {self.port}'
+                 + (f' after {missed} failed attempts' if missed > 1 else ''))
+
+    def drop_panel(self):
+        """Let go of the panel, if there is one: its services stop writing to it and its port is closed."""
+        with self.state_lock:  # the worker and the control API read self.panel under this lock
+            self.fail_link(self.panel)
+            old, self.panel = self.panel, None
+        if old:
+            with contextlib.suppress(Exception):  # a port that is gone can fail to close, with any error
+                old.close()
+
+    def connect(self):
+        """One attempt to connect; when it fails, retry_at says when to try again."""
+        self.drop_panel()
         try:
+            self.set_up_link()
+        except Exception as exc:  # whatever went wrong, try again: an error here used to end the host
+            reason = str(exc) if isinstance(exc, (OSError, ValueError)) else f'{type(exc).__name__}: {exc}'
+            wait, show = self.reconnect.failed(reason)
+            if show:
+                self.log(f'USB: {reason}; retrying in {wait} seconds')
+            self.drop_panel()  # it may have opened before something else failed: the next attempt needs its port
+            self.retry_at, self.connect_error = time.monotonic() + wait, exc
+            try:  # after the retry is set: what failed above can fail again here, and must not end the loop
+                self.publish_runtime(False, exc, force=True)
+            except Exception as report:
+                self.log(f'USB: the state could not be published: {report!r}')
+
+    @contextlib.contextmanager
+    def background_task(self, locked=False):
+        """A part of the main loop that may fail without ending it, under state_lock when `locked`."""
+        try:
+            with self.state_lock if locked else contextlib.nullcontext():
+                yield
+        except Exception as exc:  # e.g. the cable was pulled while dimming, a full disk, a locked file
+            self.log(f'Background task failed: {exc!r}')
+
+    def run_ticks(self):
+        now = time.monotonic()
+        # Ticks that change what the worker also changes (profile, ambient screen, rail, panel) run under
+        # state_lock; their slow parts (sound sessions) let go of it. The others only read or keep their own.
+        for tick, arguments, locked in ((self.agent_tick, (now,), False), (self.stats_tick, (now,), False),
+                                        (self.ambient_tick, (now,), True), (self.plugin_tick, (now,), False),
+                                        (self.cockpit_tick, (now,), True), (self.live_tick, (), False),
+                                        (self.brightness_tick, (), True), (self.focus_tick, (), True),
+                                        (self.port_tick, (), False), (self.reload_profiles, (), False)):
+            with self.background_task(locked):
+                tick(*arguments)
+        command_path = Path(__file__).with_name('deck-command.local.json')
+        if command_path.exists():
+            self.take_command(command_path)
+        locked = None
+        with self.background_task():  # not under the state lock: Linux asks other programs, which may be slow
+            locked = session_locked()
+        with self.background_task(locked=True):
+            self.trigger_tick(time.monotonic())
+            if locked is not None:
+                self.lock_tick(locked)
+            self.idle_tick(time.monotonic())
+
+    def run(self):
+        self.start_services()
+        startup_fired = False
+        try:  # triggers, timers and plugins keep running while no panel is connected
             while not self.stop.is_set():
-                stop_path = Path(__file__).with_name('deck-stop.local.json')
-                if stop_path.exists():
-                    try:
-                        if json.loads(stop_path.read_text(encoding='utf-8')).get('pid') == os.getpid():
-                            self.stop.set()
-                            continue
-                    except (ValueError, OSError, AttributeError):
-                        pass
-                if (self.panel is None or self.connection_failed.is_set()) and time.monotonic() >= retry_at:
-                    with self.state_lock:  # the worker and the control API read self.panel under this lock
-                        old, self.panel = self.panel, None
-                    if old:
-                        with contextlib.suppress(OSError):  # a port that is gone can fail to close
-                            old.close()
-                    try:
-                        self.take_link(*self.open_panel())
-                        self.attach_t3()
-                        connect_error = None
-                        threading.Thread(target=self.reader_loop, args=(self.panel,), daemon=True).start()
-                        self.clock_sent_at, self.night_sent, self.rotation_sent = float('-inf'), None, None
-                        threading.Thread(target=self.heartbeat_loop, args=(self.panel,), daemon=True).start()
-                        self.ambient_active, self.ambient_requested, self.ambient_sent = False, False, ''
-                        with self.state_lock:
-                            self.last_activity = time.monotonic()
-                            self.apply_brightness()
-                            self.locked = False  # the panel is lit again: lock_tick dims it once more if the PC is locked
-                            if self.panel_locked:  # a restarted panel boots unlocked
-                                self.panel.send_line('AD_PANEL_LOCK 1')
-                            self.push_first_page()
-                            self.panel.send_line('AD_SCREEN deck')  # a restarted host may find the ambient clock showing
-                        self.publish_runtime(True, force=True)
-                        missed = self.reconnect.recovered()
-                        self.log(f'{"Wi-Fi" if self.on_wifi_link() else "USB"} ready on {self.port}'
-                                 + (f' after {missed} failed attempts' if missed > 1 else ''))
-                    except Exception as exc:  # whatever went wrong, try again: an error here used to end the host
-                        reason = str(exc) if isinstance(exc, (OSError, ValueError)) else f'{type(exc).__name__}: {exc}'
-                        wait, show = self.reconnect.failed(reason)
-                        if show:
-                            self.log(f'USB: {reason}; retrying in {wait} seconds')
-                        self.connection_failed.set()
-                        retry_at, connect_error = time.monotonic() + wait, exc
-                        try:  # after the retry is set: what failed above can fail again here, and must not end the loop
-                            self.publish_runtime(False, exc, force=True)
-                        except Exception as report:
-                            self.log(f'USB: the state could not be published: {report!r}')
+                if self.stop_requested():
+                    break
+                if not self.panel_online and time.monotonic() >= self.retry_at:
+                    self.connect()
                 if not startup_fired:  # after the first try to connect, with or without a panel
                     self.fire_trigger({'type': 'startup'})
                     startup_fired = True
-                now = time.monotonic()
-                # Ticks that change what the worker also changes (profile, ambient screen, rail, panel) run under
-                # state_lock; their slow parts (sound sessions) let go of it. The others only read or keep their own.
-                for tick, arguments, locked in ((self.agent_tick, (now,), False), (self.stats_tick, (now,), False),
-                                                (self.ambient_tick, (now,), True), (self.plugin_tick, (now,), False),
-                                                (self.cockpit_tick, (now,), True), (self.live_tick, (), False),
-                                                (self.brightness_tick, (), True), (self.focus_tick, (), True),
-                                                (self.port_tick, (), False), (self.reload_profiles, (), False)):
-                    try:
-                        with self.state_lock if locked else contextlib.nullcontext():
-                            tick(*arguments)
-                    except Exception as exc:
-                        self.log(f'Background task failed: {exc!r}')
-                command_path = Path(__file__).with_name('deck-command.local.json')
-                if command_path.exists():
-                    self.take_command(command_path)
-                try:
-                    with self.state_lock:
-                        self.trigger_tick(time.monotonic())
-                        self.lock_tick(session_locked())
-                        self.idle_tick(time.monotonic())
-                except Exception as exc:  # e.g. the cable was pulled while dimming: the reader loop reconnects
-                    self.log(f'Background task failed: {exc!r}')
-                online = self.panel is not None and not self.connection_failed.is_set()
-                try:
-                    self.publish_runtime(online, None if online else connect_error)
-                except Exception as exc:  # a full disk or a locked file must not end the host
-                    self.log(f'Background task failed: {exc!r}')
+                self.run_ticks()
+                online = self.panel_online
+                with self.background_task():
+                    self.publish_runtime(online, None if online else self.connect_error)
                 if online:
                     self.enqueue(('push',))
                 self.stop.wait(1)
         except KeyboardInterrupt:
             pass
         finally:
-            self.stop.set()
-            if self.plugins is not None:
-                self.plugins.stop_all()
-            self.api.stop()
-            self.t3.stop(wait=2)
-            self.discord.stop.set()
-            self.todo.stop(wait=2)
-            self.spotify.stop(wait=2)
-            self.pc.stop()
-            self.live.flush()
-            self.publish_runtime(False, 'The host has stopped', force=True)
-            if self.panel:
-                self.panel.close()
+            self.stop_services()
 
 
 def main():
