@@ -80,6 +80,7 @@ const DROP = {
   tile(held, x, y) {
     const { tile } = held,
       place = held.byKeyboard ? held.target.place : placeUnder(x, y);
+    if (tile.place < 0) return; // another window took it away
     tile.isDropped = true;
     if (place >= 0) moveKey(tile, place);
     else if (isOnMat(x, y)) turnKey(tile);

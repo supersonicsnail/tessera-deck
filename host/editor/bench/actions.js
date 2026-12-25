@@ -66,13 +66,20 @@ export function useKey(key, place = null, flight = null, aim = aimAt(place)) {
   if (bench.asking === asking) bench.asking = null;
   if (place === null && asking && asking.use !== 'place') return addToKey(key, asking);
   if (target !== undefined) return putKey(key, target, flight);
-  putInNextPlace(key, flight);
+  putInNextPlace(key, flight, aim.page);
 }
 
-function putInNextPlace(key, flight) {
+/* The next empty place of a page. That may not be the page that is shown now, when finding the key took a while. */
+function putInNextPlace(key, flight, page) {
   const existing = model.find(bench.config, key);
   if (existing) return pointOut(key, existing);
-  const empty = model.firstEmpty(bench.config, bench.page, key.span);
+  const names = model.pages(bench.config);
+  if (!names.includes(page)) page = bench.page; // it was taken away
+  const empty = model.firstEmpty(bench.config, page, key.span);
+  if (empty && page !== bench.page) {
+    const config = model.put(bench.config, page, empty, key);
+    return commit({ config }, `${key.label} is on Page ${names.indexOf(page) + 1}, where you chose it`);
+  }
   if (empty) {
     if (bench.asking?.place === empty - 1) bench.asking = null; // that place was chosen for another key, but is taken now
     return putKey(key, empty - 1, flight);
@@ -206,7 +213,7 @@ export function takeOff(tile) {
   commit({ config }, `${nameOf(tile)} is off your panel. Undo brings it back`);
 }
 
-export const tryKey = (tile) => attempt(async () => say((await pc.tryKey(keyOf(tile))).message));
+export const tryKey = (key) => attempt(async () => say((await pc.tryKey(key)).message));
 
 /* ---- pages and screens ---- */
 export function showPage(page) {

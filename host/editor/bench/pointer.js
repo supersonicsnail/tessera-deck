@@ -70,7 +70,9 @@ canvas.addEventListener('pointermove', (event) => {
 
 canvas.addEventListener('pointerup', () => {
   if (!pressed) return;
-  const { thing, isDrag } = pressed,
+  const { x, y, isDrag } = pressed,
+    now = thingAt(x, y),
+    thing = now?.id === pressed.thing?.id ? now : null, // undo may have taken it away since
     isMoving = performance.now() - last.time < 60;
   pressed = null;
   if (bench.held) drop(...(isMoving ? speed : []));

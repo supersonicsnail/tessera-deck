@@ -18,12 +18,32 @@ export function make(tag, props = {}, ...children) {
 export const button = (text, onclick) => make('button', { type: 'button', textContent: text, onclick });
 const note = (text) => make('p', { textContent: text });
 
-/* Leaving the name box saves the name. When a click on a button did that, the button has to stay until it is clicked. */
+/* What the buttons were made for. */
+const situation = () => [bench.config, bench.page, bench.turned, bench.asking];
+const isStill = (before) => situation().every((value, i) => value === before[i]);
+
+/* The buttons stay as they are while one is pressed. Leaving the name box saves the name, for example, and the button
+   that was pressed then still has to be there. If anything else changed meanwhile, the click no longer counts. */
 let isPressed = false,
-  isOutdated = false;
+  isOutdated = false,
+  pressedIn = [];
 const paper = document.getElementById('paper');
-paper.addEventListener('pointerdown', () => (isPressed = true), true);
-paper.addEventListener('click', (event) => event.detail && isSecondClick() && event.stopPropagation(), true);
+paper.addEventListener(
+  'pointerdown',
+  () => {
+    isPressed = true;
+    pressedIn = situation();
+  },
+  true,
+);
+paper.addEventListener(
+  'click',
+  (event) => {
+    const isByMouse = event.detail > 0;
+    if (isByMouse && (isSecondClick() || !isStill(pressedIn))) event.stopPropagation();
+  },
+  true,
+);
 for (const type of ['pointerdown', 'keydown']) tools.addEventListener(type, keepTurned);
 for (const end of ['pointerup', 'pointercancel'])
   addEventListener(end, () =>
@@ -34,8 +54,7 @@ for (const end of ['pointerup', 'pointercancel'])
   );
 
 /* Something that takes the place of the tools, such as a question, until it is answered or something changes. */
-let shownInstead = null; // what the bench was like then
-const situation = () => [bench.config, bench.page, bench.turned, bench.asking];
+let shownInstead = null; // the situation it is for
 function showInstead(...elements) {
   shownInstead = situation();
   tools.replaceChildren(...elements);
@@ -59,7 +78,7 @@ export function drawPaper() {
     ),
     button('Add a page', addPage),
   );
-  if (shownInstead && situation().every((value, i) => value === shownInstead[i])) return;
+  if (shownInstead && isStill(shownInstead)) return;
   shownInstead = null;
   const { turned, asking } = bench;
   tools.replaceChildren(...(!turned ? waysToAdd() : asking ? question(turned, asking) : keyTools(turned)));
@@ -82,7 +101,7 @@ function keyTools(tile) {
     steps = key.actions || [],
     hasHold = key.hold_actions?.length > 0;
   const buttons = [
-    button('Try it', () => (key.confirm ? askToTry(tile) : tryKey(tile))),
+    button('Try it', () => tryOrAsk(keyOf(tile))),
     button('Take off', () => takeOff(tile)),
     button('Also do…', () => askFor('step', tile.place)),
   ];
@@ -103,13 +122,13 @@ function keyTools(tile) {
   return [nameBox(tile, key), ...buttons];
 }
 
-/* On the panel this key has to be held, so one click must not run it here either. */
-function askToTry(tile) {
-  const key = keyOf(tile), // its name may just have changed
-    cancel = button('Cancel', backToTools);
+/* A key that has to be held on the panel must not run after one click here either. What runs is the key that was shown. */
+function tryOrAsk(key) {
+  if (!key.confirm) return tryKey(key);
+  const cancel = button('Cancel', backToTools);
   const run = button('Run it now', () => {
     backToTools();
-    tryKey(tile);
+    tryKey(key);
   });
   const question = make('p', { className: 'question', textContent: `Run ${key.label} on this PC now?` });
   showInstead(question, cancel, run, make('p', { className: 'steps', textContent: describe(key) }));
@@ -128,6 +147,7 @@ function nameBox(tile, key) {
     const label = box.value.trim();
     if (label) editKey(tile, { label }, 'Renamed');
     else box.value = key.label || '';
+    pressedIn = situation();
   };
   return box;
 }

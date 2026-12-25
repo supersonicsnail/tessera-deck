@@ -274,6 +274,15 @@ class BenchTest(unittest.TestCase):
         self.assertIn('Doc was not added', got[6][1])
         self.assertEqual(got[7], {'1': 'Chrome', '3': 'Files', '9': 'Doc', '28': 'Home'})
 
+    def test_a_key_found_late_goes_on_the_page_where_it_was_chosen(self):
+        got = self.bench('''await start(make([key(1,'Chrome')]));
+            const {fetch}=globalThis;
+            globalThis.fetch=async(path,options)=>{if(!path.endsWith('pick-to-open'))return fetch(path,options);
+              await new Promise(done=>setTimeout(done,20));return {ok:true,json:async()=>({path:'C:/Doc.txt'})};};
+            const found=A.useFile();A.showPage('other');await found;await settle();
+            return [labels(disk),labels(disk,'other'),bench.page,said()];''')
+        self.assertEqual(got, [{'1': 'Chrome', '2': 'Doc', '28': 'Home'}, {'28': 'Home'}, 'other', 'Doc is on Page 1, where you chose it'])
+
     def test_a_new_page_says_which_keys_it_shares(self):
         got = self.bench('''await start(make([key(1,'A')]));A.addPage();const shared=said();
             await settle();await start(make([key(1,'A'),key(22,'Own')]));A.addPage();return [shared,said()];''')
