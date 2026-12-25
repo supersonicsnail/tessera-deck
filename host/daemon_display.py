@@ -6,7 +6,7 @@ import time
 
 from config_check import in_quiet_hours
 from control_api import NOTIFY_MAX_TEXT
-from host_runtime import pc_idle_seconds
+from host_runtime import pc_idle_seconds, saving
 from platform_support import load
 
 DEFAULT_DIM_AFTER = 300  # seconds of no presses before the panel dims
@@ -75,15 +75,16 @@ class DisplayMixin:
         hours), so the host does not send the old level back on the next connect."""
         from deck_control import save_profiles  # deck_control imports this daemon
         path = Path(self.args.profiles)
-        config = json.loads(path.read_bytes())  # bytes: a BOM or UTF-16 file reads too
-        display = dict(config.get('display', {}))
-        night = display.get('night')
-        if in_quiet_hours(night, self.minute_of_day()):
-            display['night'] = dict(night, brightness=level)
-        else:
-            display['brightness'] = level
-        config['display'] = display
-        save_profiles(config, path)
+        with saving(path):
+            config = json.loads(path.read_bytes())  # bytes: a BOM or UTF-16 file reads too
+            display = dict(config.get('display', {}))
+            night = display.get('night')
+            if in_quiet_hours(night, self.minute_of_day()):
+                display['night'] = dict(night, brightness=level)
+            else:
+                display['brightness'] = level
+            config['display'] = display
+            save_profiles(config, path)
         self.sent_brightness = level
 
     def clock_format(self):

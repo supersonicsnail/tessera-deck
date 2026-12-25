@@ -1,4 +1,6 @@
 /* Flat pictures and words, painted once at the screen's own sharpness and then laid on the shapes. */
+import { iconAddress } from './pc.js';
+import { animate } from './state.js';
 import { view } from './view.js';
 import { gl } from './webgl.js';
 
@@ -25,9 +27,11 @@ export function picture(name, w, h, detail, paint) {
   return texture;
 }
 
-/* After the window changed size: everything is painted again at the new sharpness. */
-export function dropPictures() {
+/* The pictures with this text in their name are painted again when they are needed; without it all of them, for when the
+   window changed size. */
+export function forgetPictures(text = '') {
   for (const name in textures) {
+    if (!name.includes(text)) continue;
     gl.deleteTexture(textures[name]);
     delete textures[name];
   }
@@ -35,14 +39,34 @@ export function dropPictures() {
 
 const font = (size, weight) => `${weight} ${size}px Rubik,"Segoe UI",sans-serif`;
 
-export function drawIcon(g, path, x, y, size, ink, lineWidth = 2) {
+/* The image of an icon. What shows it is painted again when it has arrived. */
+const images = {}; // icon id -> image
+function imageOf(id) {
+  if (images[id]) return images[id];
+  const image = (images[id] = new Image());
+  image.onload = image.onerror = () => {
+    forgetPictures(id); // the names of these pictures have the whole key in them
+    animate();
+  };
+  image.src = iconAddress(id);
+  return image;
+}
+
+/* `icon` is as parts.js has it. */
+export function drawIcon(g, icon, x, y, size, ink, lineWidth = 2) {
+  if (typeof icon !== 'string') {
+    const image = imageOf(icon.image);
+    if (image.naturalWidth) g.drawImage(image, x - size / 2, y - size / 2, size, size);
+    else if (image.complete) drawIcon(g, icon.outline, x, y, size, ink, lineWidth);
+    return;
+  }
   g.save();
   g.translate(x - size / 2, y - size / 2);
   g.scale(size / 24, size / 24);
   g.strokeStyle = ink;
   g.lineWidth = lineWidth;
   g.lineCap = g.lineJoin = 'round';
-  g.stroke(new Path2D(path));
+  g.stroke(new Path2D(icon));
   g.restore();
 }
 

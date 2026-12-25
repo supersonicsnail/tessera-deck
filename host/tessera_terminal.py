@@ -13,6 +13,7 @@ import config_store
 import import_review
 import key_grid
 from deck_control import ROOT, Controller, save_profiles
+from host_runtime import saving
 from config_check import HTTP_METHODS
 from tesserad import Daemon, validate_config
 from deck_forms import ActionForm
@@ -384,13 +385,14 @@ class DeckPane(TabPane):
         since the file was read, that file is loaded instead."""
         try:
             validate_config(draft)
-            if self.path.read_bytes() != self.raw:
-                self.reload()
-                self.show(self.profile, self.page)
-                show_status(self, 'Not saved: the profiles were changed in another window. They are loaded again; make the change once more.')
-                return False
-            config_store.backup(self.path, force=force_backup)  # the same safety copy the graphical editor keeps
-            save_profiles(draft, self.path)
+            with saving(self.path):
+                if self.path.read_bytes() != self.raw:
+                    self.reload()
+                    self.show(self.profile, self.page)
+                    show_status(self, 'Not saved: the profiles were changed in another window. They are loaded again; make the change once more.')
+                    return False
+                config_store.backup(self.path, force=force_backup)  # the same safety copy the graphical editor keeps
+                save_profiles(draft, self.path)
             self.reload()
             self.show(*(select or (self.profile, self.page)))
             show_status(self, 'Saved. The active page updates automatically.')

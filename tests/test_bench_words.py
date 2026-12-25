@@ -1,5 +1,6 @@
 """The Workbench's keys, typed words and saving (host/editor/bench), run in node."""
 import json
+import random
 import shutil
 import subprocess
 import sys
@@ -9,13 +10,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'host'))
 import config_check  # noqa: E402
+import key_grid  # noqa: E402
+from test_key_grid import random_page  # noqa: E402
 
 HARNESS = r'''
 import fs from 'node:fs';
 import {pathToFileURL} from 'node:url';
 const load=name=>import(pathToFileURL(`${process.argv[1]}/host/editor/bench/${name}.js`));
 globalThis.location={hash:''};
-const M=await load('model'),D=await load('describe'),C=await load('catalogue'),S=await load('shortcuts'),W=await load('words'),PC=await load('pc'),X=await load('steps');
+const M=await load('model'),D=await load('describe'),C=await load('catalogue'),G=await load('merge'),S=await load('shortcuts'),W=await load('words'),PC=await load('pc'),X=await load('steps');
 const key=(id,label,more={})=>({id,label,icon:'ok',color:'#64B5F6',actions:[{type:'open',target:label+'.exe'}],...more});
 const make=(main,pinned=[key(28,'Home')],other=[])=>({default_profile:'main',profiles:{main:{match:[],pinned,pinned_grid:[7,4],grids:{main:[7,4],other:[7,4]},pages:{main,other}}}});
 const labels=(config,page='main')=>Object.fromEntries(M.at(config,page).flatMap((p,i)=>p&&!p.covered?[[i+1,p.key.label]]:[]));
@@ -113,6 +116,10 @@ class BenchTest(unittest.TestCase):
         self.assertEqual(got, ['Hello!', 'Really?', 'a. b.', 'Yes!', 'ctrl+period', 'ctrl+period', 'ctrl+period', 'https://youtube.com',
                                'https://youtube.com', 'ctrl+c', 'Go!', 'Web', 'Screenshot'])
 
+    def test_an_address_that_can_not_exist(self):
+        got = self.node("return ['localhost:99999','make A open localhost:99999','https://a.b:99999/x'].map(t=>W.read(t,{config:make([key(1,'A')]),page:'main'}).map(x=>x.do.kind));")
+        self.assertEqual(got, [['file', 'shortcut']] * 3)
+
     def test_mute_one_program(self):
         got = self.node('''const programs=[{name:'Spotify',target:'C:\\\\s\\\\Spotify.exe'},{name:'Discord',target:'C:/d/Update.exe'},{name:'Steam',target:'C:/Steam.lnk'}];
             return ['mute my spotify please','mute discord','mute steam','mute my pc']
@@ -136,6 +143,11 @@ class BenchTest(unittest.TestCase):
               e('ArrowUp','ArrowUp','c'),e('7','Numpad7'),e('Dead','IntlRo')];''')
         self.assertEqual(got, ['ctrl+shift+m', None, 'shift+1', 'f5', 'win+period', 'alt+space', 'ctrl+up', 'numpad7', None])
 
+    def test_shortcuts_from_other_keyboards(self):
+        got = self.node('''const e=(key,code)=>S.pressedShortcut({key,code,ctrlKey:true});
+            return [e('z','KeyY'),e('a','KeyQ'),e('m','Semicolon'),e('-','Slash'),e('+','BracketRight'),e('\u03b6','KeyZ'),e('&','Digit1'),e('-','NumpadSubtract')];''')
+        self.assertEqual(got, ['ctrl+z', 'ctrl+a', 'ctrl+m', 'ctrl+minus', 'ctrl+equals', 'ctrl+z', 'ctrl+1', None])
+
     def test_every_catalogue_key_is_valid(self):
         items = self.node("return C.catalogue().concat(['3 min timer','type hi','a.com','ctrl+k'].map(t=>({key:W.read(t)[0].do.key})));")
         icons = {icon['id'] for icon in json.loads((ROOT / 'vendor/lucide/catalog.json').read_text(encoding='utf-8'))['icons']}
@@ -144,6 +156,13 @@ class BenchTest(unittest.TestCase):
             with self.subTest(item['key']['label']):
                 config_check._check_button({**item['key'], 'id': 1}, {'main': []}, {})
                 self.assertTrue(item['key']['icon'] in icons)
+
+    def test_undo_after_another_window_deleted_the_page(self):
+        got = self.bench("""await start(make([key(1,'A')],undefined,[key(1,'B')]));A.showPage('other');A.setScreen('todo',true);await settle();
+            const {other,...pages}=disk.profiles.main.pages,{other:_,...grids}=disk.profiles.main.grids;
+            disk={...disk,profiles:{main:{...disk.profiles.main,pages,grids}}};revision++;A.setScreen('mixer',false);await settle();const seen=[bench.page];
+            for(const step of [H.undo,H.undo,H.redo]){step();await settle();seen.push(bench.page);}return [seen,Object.keys(disk.profiles.main.pages),disk.panel.screens];""")
+        self.assertEqual(got, [['main'] * 4, ['main'], ['keys', 't3', 'mixer', 'status', 'todo']])
 
     def test_a_page_for_an_older_panel(self):
         got = self.node('''const old=grid=>({default_profile:'p',profiles:{p:{match:[],pages:{main:[key(7,'Row 2',{actions:[{type:'press',id:18}]})]},...(grid&&{grids:{main:grid}})}}});
@@ -154,9 +173,50 @@ class BenchTest(unittest.TestCase):
 
     def test_the_bottom_row_is_on_every_page(self):
         got = self.node('''const c=make([key(1,'A')],[]),put=M.put(c,'main',22,key(0,'B')),moved=M.move(c,'main',1,23);
-            const old=make([key(1,'A')],[],[key(25,'Own')]);
-            return [labels(put,'other'),labels(moved),labels(moved,'other'),M.isBottomRowShared(put),M.isBottomRowShared(old),labels(M.put(old,'main',22,key(0,'B')),'other')];''')
-        self.assertEqual(got, [{'22': 'B'}, {'23': 'A'}, {'23': 'A'}, True, False, {'25': 'Own'}])
+            const old=make([key(1,'A')],[],[key(25,'Own')]),clash=make([key(24,'Mine',{span:2})],[],[key(25,'Own'),key(28,'Free')]);
+            return [labels(put,'other'),labels(moved),labels(moved,'other'),M.isBottomRowShared(put),labels(old),labels(M.put(old,'main',22,key(0,'B')),'other'),M.isBottomRowShared(clash),labels(clash),labels(clash,'other')];''')
+        self.assertEqual(got, [{'22': 'B'}, {'23': 'A'}, {'23': 'A'}, True, {'1': 'A', '25': 'Own'}, {'22': 'B', '25': 'Own'},
+                               False, {'24': 'Mine', '28': 'Free'}, {'25': 'Own', '28': 'Free'}])
+
+    def test_every_key_is_where_the_panel_shows_it(self):
+        rng, profiles = random.Random(7), []
+        for _ in range(250):
+            grids = {name: rng.choice([key_grid.DEFAULT, key_grid.PANEL_DEFAULT]) for name in ('main', 'other', 'pinned')}
+            lists = {name: random_page(rng, grid, .15 if name == 'pinned' else .5) for name, grid in grids.items()}
+            for name, keys in lists.items():
+                for button in keys:
+                    button.update(label=f'{name}{button["id"]}', actions=[{'type': 'open', 'target': 'a.exe'}])
+                    if button.pop('live', None):
+                        button['live'] = 'clock'
+            profile = {'match': [], 'pages': {name: lists[name] for name in ('main', 'other')}, 'pinned': lists['pinned'],
+                       'grids': {name: key_grid.stamp(grids[name]) for name in ('main', 'other')}, 'pinned_grid': key_grid.stamp(grids['pinned'])}
+            try:
+                config_check.validate_config({'default_profile': 'p', 'profiles': {'p': profile}})
+            except ValueError:
+                continue  # a pinned key and a wide one on the same grid
+            profiles.append(profile)
+        self.assertGreater(len(profiles), 100)
+        got = self.node('''return ''' + json.dumps(profiles) + '''.map(p=>{const c={default_profile:'p',profiles:{p}},all=c=>[...Object.values(c.profiles.p.pages).flat(),...c.profiles.p.pinned].map(k=>k.label).sort();
+              try{const next=M.forPanel(c),id=M.firstEmpty(c,'main');
+                return {next,kept:JSON.stringify(all(next))===JSON.stringify(all(c)),shown:['main','other'].map(page=>M.at(c,page).flatMap(s=>s&&!s.covered?[[s.id,s.key.span||1,s.key.label]]:[])),
+                  more:id&&M.put(c,'main',id,key(0,'New')),again:JSON.stringify(M.forPanel(next))===JSON.stringify(next)};}catch(e){return {problem:e.message};}});''')
+        full, moved = 0, 0
+        for profile, result in zip(profiles, got, strict=True):
+            if 'problem' in result:
+                self.assertIn('no room for', result['problem'])
+                full += 1
+                continue
+            self.assertTrue(result['kept'] and result['again'])
+            for config in filter(None, (result['next'], result['more'])):
+                config_check.validate_config({**config, 'version': 3})
+            for page, shown in zip(('main', 'other'), result['shown'], strict=True):
+                panel = [[b['id'], key_grid.span_of(b), b['label']]
+                         for b in key_grid.place_profile_page(key_grid.shared_row(profile), page, key_grid.PANEL_DEFAULT).buttons]
+                extra = [key for key in shown if key not in panel]
+                self.assertEqual([key for key in shown if key not in extra], panel)
+                moved += len(extra)  # the panel hides these
+        self.assertGreater(moved, 0)
+        self.assertLess(full, len(profiles) * .1, 'too many full pages')
 
     def test_a_pinned_key_keeps_working_on_the_same_keys(self):
         got = self.node('''const pin=key(28,'Pin',{actions:[{type:'press',id:1}]}),at=c=>c.profiles.main.pinned.find(k=>k.label==='Pin').actions[0].id;
@@ -198,12 +258,61 @@ class BenchTest(unittest.TestCase):
             const saved=await PC.save(M.edit(mine,'main',1,{label:'B'}),1),both=[keys(disk),shown(disk),shown(saved.config)];
             const next=await PC.save(M.edit(saved.config,'main',1,{label:'C'}),saved.revision),after=[keys(disk),shown(disk),shown(next.config)];
             disk=M.edit(disk,'main',1,{label:'Theirs'});revision++;
-            const clash=await PC.save(M.edit(saved.config,'main',1,{label:'Mine'}),next.revision).catch(e=>e.message);
+            const clash=await PC.save(M.edit(next.config,'main',1,{label:'Mine'}),next.revision).catch(e=>e.message+keys(e.current.config));
             return [both,after,clash,keys(disk)];''')
         screens = 'keys,t3,mixer,status,todo'
         self.assertEqual(got[:2], [['B', screens, screens], ['C', screens, screens]])
-        self.assertIn('another window', got[2])
+        self.assertRegex(got[2], 'another window too.*Theirs$')
         self.assertEqual(got[3], 'Theirs')
+
+    def test_changes_of_two_windows_go_together_key_by_key(self):
+        got = self.node('''const base=M.forPanel(make([key(1,'A'),key(2,'B'),key(3,'C')],[key(28,'Home')],[key(1,'X')])),seen={};
+            const edit=(id,label,page='main')=>c=>M.edit(c,page,id,{label}),put=(id,label,more={},page='main')=>c=>M.put(c,page,id,key(0,label,more));
+            const move=(a,b)=>c=>M.move(c,'main',a,b),off=id=>c=>M.remove(c,'main',id),addPage=c=>M.addPage(c).config,press={actions:[{type:'press',id:1}]};
+            const cases={edits:[edit(1,'Mine'),edit(2,'Theirs')],adds:[put(4,'Mine'),put(5,'Theirs')],away:[off(1),edit(2,'Theirs')],same:[off(1),off(1)],
+              pages:[edit(1,'Mine'),edit(1,'Theirs','other')],pinned:[edit(28,'Mine'),put(4,'Theirs')],page:[addPage,edit(1,'Theirs')],moved:[move(1,9),edit(2,'Theirs')],
+              one:[edit(1,'Mine'),edit(1,'Theirs')],place:[put(4,'Mine'),put(4,'Theirs')],gone:[edit(1,'Mine'),off(1)],twice:[move(1,9),move(1,10)],
+              wide:[put(4,'Mine',{span:2}),put(5,'Theirs')],bottom:[put(23,'Mine'),put(23,'Theirs',{},'other')],presses:[put(4,'Mine',press),move(1,9)],twoPages:[c=>put(5,'P',{},'page3')(addPage(c)),addPage]};
+            for(const [name,[mine,theirs]] of Object.entries(cases))for(const [side,a,b] of [['',mine,theirs],[' turned',theirs,mine]]){
+              try{const c=G.merge(base,a(base),b(base));seen[name+side]=[labels(c),labels(c,'other'),c];}catch(e){seen[name+side]=e.message;}}
+            return seen;''')
+        rest = {'2': 'B', '3': 'C', '28': 'Home'}
+        together = {
+            'edits': {**rest, '1': 'Mine', '2': 'Theirs'}, 'adds': {**rest, '1': 'A', '4': 'Mine', '5': 'Theirs'}, 'away': {**rest, '2': 'Theirs'},
+            'same': rest, 'pages': {**rest, '1': 'Mine'}, 'pinned': {**rest, '1': 'A', '4': 'Theirs', '28': 'Mine'}, 'page': {**rest, '1': 'Theirs'},
+            'moved': {**rest, '2': 'Theirs', '9': 'A'}}
+        for name, result in got.items():
+            with self.subTest(name):
+                if (kind := name.removesuffix(' turned')) in together:
+                    self.assertEqual(result[0], together[kind])
+                    self.assertEqual(result[1]['1'], 'Theirs' if kind == 'pages' else 'X')
+                    config_check.validate_config(result[2])
+                else:
+                    self.assertIn('another window', result)
+
+    def test_a_change_in_another_window_stays_after_undo(self):
+        got = self.bench('''await start(make([key(1,'A'),key(2,'B')]));const theirs=change=>{disk=change(disk);revision++;};
+            const name=label=>{A.editKey(T.tileAt[0],{label},label);return settle();},now=()=>[labels(disk),same()],same=()=>JSON.stringify(labels(disk))===JSON.stringify(labels(bench.config));
+            await name('Mine');theirs(c=>M.edit(c,'main',2,{label:'Theirs'}));await name('Mine 2');const seen=[now()];
+            H.undo();await settle();seen.push(now());H.undo();await settle();seen.push(now());
+            theirs(c=>M.edit(c,'main',1,{label:'Theirs 1'}));await name('Lost');seen.push([...now(),said(),H.canUndo()]);
+            await name('Again');seen.push(now());return seen;''')
+        two = {'2': 'Theirs', '28': 'Home'}
+        self.assertEqual([seen[:2] for seen in got], [[{'1': name, **two}, True] for name in ('Mine 2', 'Mine', 'A', 'Theirs 1', 'Again')])
+        self.assertRegex(got[3][2], '^Not saved: .*another window')
+        self.assertFalse(got[3][3])
+
+    def test_a_conflict_only_drops_the_change_that_both_made(self):
+        for wait in (0, 7):  # the later changes are made before the first save, and while it is under way
+            with self.subTest(wait=wait):
+                got = self.bench('''await start(make([key(1,'Files'),key(2,'Terminal'),key(3,'Chrome')]));disk=M.edit(disk,'main',1,{label:'Theirs'});revision++;
+                    A.takeOff(T.tileAt[0]);await new Promise(done=>setTimeout(done,%d));A.takeOff(T.tileAt[1]);A.editKey(T.tileAt[2],{label:'Browser'},'');await settle();
+                    const seen=[labels(disk),labels(bench.config),said(),bench.revision===revision];H.undo();H.undo();await settle();return [...seen,labels(disk)];''' % wait)
+                self.assertEqual(got[0], {'1': 'Theirs', '3': 'Browser', '28': 'Home'})
+                self.assertEqual(got[1], got[0])
+                self.assertRegex(got[2], 'another window')
+                self.assertTrue(got[3])
+                self.assertEqual(got[4], {'1': 'Theirs', '2': 'Terminal', '3': 'Chrome', '28': 'Home'})
 
     def bench(self, script):
         """Runs the page's own files with a stand-in for the page and the host. `disk` is the file; `refuse` picks what is turned down."""
@@ -296,11 +405,13 @@ class BenchTest(unittest.TestCase):
         self.assertEqual(got, {'page': 'main', 'id': 4})
 
     def test_a_key_replaced_while_turned_goes_back_by_itself(self):
-        got = self.bench('''await start(make([key(1,'Chrome')]));const mute=C.catalogue().find(x=>x.key.label==='Mute sound').key;
+        got = self.bench('''await start(make([key(1,'Chrome')]));const use=name=>A.useKey(C.catalogue().find(x=>x.key.label===name).key);
             const later=ms=>new Promise(done=>setTimeout(done,ms)),seen=[];
-            A.turnKey(T.tileAt[0]);A.useKey(mute);seen.push(!!bench.turned);await later(600);seen.push(!!bench.turned,labels(disk)[1]);
-            A.turnKey(T.tileAt[0]);A.useKey(C.catalogue().find(x=>x.key.label==='Lock PC').key);A.keepTurned();await later(600);return [...seen,!!bench.turned];''')
-        self.assertEqual(got, [True, False, 'Mute sound', True])
+            A.turnKey(T.tileAt[0]);use('Mute sound');seen.push(!!bench.turned);await later(600);seen.push(!!bench.turned);
+            A.turnKey(T.tileAt[0]);use('Volume up');use('Volume down');seen.push(!!bench.turned);await settle();seen.push(labels(disk));
+            A.turnKey(T.tileAt[0]);use('Lock PC');A.keepTurned();await later(600);seen.push(!!bench.turned);use('Paste');await settle();return [...seen,labels(disk)];''')
+        self.assertEqual(got, [True, False, False, {'1': 'Volume up', '2': 'Volume down', '28': 'Home'}, True,
+                               {'1': 'Paste', '2': 'Volume down', '28': 'Home'}])
 
     def test_a_short_description_keeps_the_last_step(self):
         got = self.node('''const open=name=>({type:'open',target:name+'.exe'}),sleep=C.catalogue().find(x=>x.key.label==='Sleep').key.actions[0];
@@ -351,7 +462,7 @@ class BenchTest(unittest.TestCase):
 
     def test_a_new_page_says_which_keys_it_shares(self):
         got = self.bench('''await start(make([key(1,'A')]));A.addPage();const shared=said();
-            await settle();await start(make([key(1,'A'),key(22,'Own')]));A.addPage();return [shared,said()];''')
+            await settle();await start(make([key(1,'A'),key(22,'Own')],undefined,[key(22,'Other')]));A.addPage();return [shared,said()];''')
         self.assertEqual(got, ['New page. The bottom row stays on every page', 'New page. Keys with a pin stay on every page'])
 
 

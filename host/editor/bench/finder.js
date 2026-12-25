@@ -1,6 +1,6 @@
 /* The line at the top: finds a program or action, and understands requests like "swap Steam and Discord". */
 import {
-  keepTurned,
+  finishTurn,
   moveKey,
   renameKey,
   setScreen,
@@ -28,7 +28,7 @@ function titleOf({ title, do: job }) {
   if (!/^(add|program|file|shortcut)$/.test(job.kind)) return title;
   if (asking?.use === 'hold') return title.replace(/^Add/, 'When held:');
   if (asking?.use === 'step') return title.replace(/^Add/, 'Then:');
-  if (asking || !turned) return title;
+  if (!turned) return title;
   const replace = `Replace ${nameOf(turned)}${turned.isShared ? ' on every page' : ''}`;
   return title.startsWith('Add ')
     ? `${replace} with ${title.slice(4)}`
@@ -78,7 +78,8 @@ function choose({ do: job }) {
 }
 
 line.oninput = () => {
-  keepTurned(); // the answers say what happens to that key
+  finishTurn();
+  answers = []; // should reading fail, Enter must not do what the old text said
   answers = line.value.trim() ? read(line.value, bench) : [];
   chosen = 0;
   drawAnswers();

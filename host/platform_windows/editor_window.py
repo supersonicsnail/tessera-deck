@@ -113,7 +113,7 @@ def make_closing():
             window.evaluate_js('flushBeforeClose()', lambda result: (answer.append(result), got.set()))
             got.wait(8)
             if answer and answer[0] is True and not window.create_confirmation_dialog(
-                    'Tessera', 'Some changes are not saved. Close the editor and lose them?'):
+                    'Tessera', 'Some changes are not saved. Close Tessera and lose them?'):
                 return
             leaving.set()
             window.destroy()
@@ -175,6 +175,8 @@ def open_page_window(url, opened, size, root):
         window = webview.create_window('Tessera', url, width=min(size[0], screen.width), height=min(size[1], screen.height),
                                        background_color='#0A0E10', text_select=True)
         opened(window)
+        closing = make_closing()
+        window.events.closing += lambda: closing(window, {}, lambda geometry: None)  # its size is not remembered
         window.events.shown += lambda: activate_window(os.getpid())
         webview.start(private_mode=True, storage_path=str(root / 'host/.webview-bench'), icon=str(root / 'host/tessera.ico'))
         return True

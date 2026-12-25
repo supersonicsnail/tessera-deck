@@ -113,6 +113,19 @@ $env:PYTHON = "..\..\host\.venv\Scripts\python.exe"
 node smoke.mjs
 ```
 
+## Workbench test
+
+`tests/bench_smoke/` uses the Workbench page in Chromium: with the mouse, with only the keyboard, with double clicks and slow answers, and with the default keys. `pretend_pc.js` answers in place of the host, so no Python is needed. The editor smoke test opens the same page from the real host.
+
+CI runs it in four parts at once (`bench-smoke.yml`). To run it yourself you need Node 22:
+
+```powershell
+cd tests\bench_smoke
+npm install
+npx playwright install --only-shell chromium
+npx playwright test
+```
+
 ## Hardware smoke test
 
 ```powershell

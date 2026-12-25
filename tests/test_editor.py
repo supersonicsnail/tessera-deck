@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 from repo import ROOT
 from host_support import idle_editor
+import host_runtime
 import tessera_app
 from tessera_app import Editor, make_server
 
@@ -257,6 +258,43 @@ class EditorTests(unittest.TestCase):
         self.assertEqual(error.exception.code, 409)
         error.exception.close()
         self.assertEqual(self.path.read_bytes(), changed)
+
+    def test_programs_that_save_at_once_wait_for_each_other(self):
+        """Two editors and the tray, each a program of its own. An editor that comes second is told so and tries again."""
+        script = """if 1:
+            import sys
+            sys.path.insert(0, sys.argv[1])
+            import tessera_app, tessera_tray
+            path, name = sys.argv[2:]
+            editor, saved = tessera_app.Editor(path, dashboard=dict), 0
+            while saved < 8:
+                if name == 'tray':
+                    tessera_tray.set_brightness(20 + saved, tessera_tray.Path(path))
+                    saved += 1
+                    continue
+                state = editor.read()
+                state['config']['profiles'][f'{name}{saved}'] = {'match': [], 'pages': {'main': []}}
+                try:
+                    editor.save(state)
+                    saved += 1
+                except tessera_app.Conflict:
+                    pass
+        """
+        programs = [subprocess.Popen([sys.executable, '-c', script, str(ROOT / 'host'), str(self.path), name], stderr=subprocess.PIPE, text=True)
+                    for name in ('a', 'b', 'tray')]
+        for program in programs:
+            _, problem = program.communicate(timeout=60)
+            self.assertEqual(program.returncode, 0, problem)
+        saved = json.loads(self.path.read_bytes())
+        self.assertGreaterEqual(set(saved['profiles']), {f'{name}{number}' for name in 'ab' for number in range(8)})
+        self.assertEqual(saved['display']['brightness'], 27)
+
+    def test_a_save_that_waits_too_long_says_so(self):
+        with host_runtime.saving(self.path), self.assertRaisesRegex(ValueError, 'still saving'):
+            with host_runtime.saving(self.path, wait=.05):
+                self.fail('two at once')
+        with host_runtime.saving(self.path):
+            pass  # free again
 
     def test_invalid_action_never_changes_disk(self):
         self.login()

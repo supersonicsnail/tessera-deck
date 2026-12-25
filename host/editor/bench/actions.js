@@ -17,7 +17,7 @@ let backTimer = 0; // puts a key back by itself after it was changed
 
 /* ---- the mat ---- */
 export function turnKey(tile) {
-  clearTimeout(backTimer);
+  keepTurned();
   if (bench.turned) bench.turned.isWaiting = false;
   bench.asking = null;
   bench.turned = tile;
@@ -26,9 +26,14 @@ export function turnKey(tile) {
 }
 /* Puts the turned key back in its place. Also forgets the question that was asked. */
 export const putBack = () => turnKey(null);
+/* After it was changed it goes back by itself. Whoever does something else before that is done with it. */
+export const finishTurn = () => backTimer && putBack();
 
 /* A key that just changed goes back by itself, but not from someone who is using its buttons. */
-export const keepTurned = () => clearTimeout(backTimer);
+export function keepTurned() {
+  clearTimeout(backTimer);
+  backTimer = 0;
+}
 
 /* The next part is for something: a chosen place, or the turned key's next step or hold. Null: never mind. */
 export function askFor(use, place) {
@@ -46,6 +51,8 @@ export function choosePlace(place) {
 /* Where the next key goes: the given place, else the one of the question that was asked, else the turned key's. No `target`
    means the next empty place. `part` is what is there now. */
 function aimAt(place) {
+  finishTurn();
+  if (bench.asking?.use === 'move') bench.asking = null; // a part is no place: it replaces the turned key as usual
   const { page, asking, turned } = bench,
     target = place ?? asking?.place ?? turned?.place;
   return { page, asking, turned, place, target, part: tileAt[target]?.part };
@@ -64,9 +71,8 @@ export function useKey(key, place = null, flight = null, aim = aimAt(place)) {
   if (hasMoved(aim))
     throw new Error(`${key.label} was not added, because you clicked something else. Choose it again.`);
   const { asking, target } = aim;
-  if (bench.asking === asking) bench.asking = null;
   if (place === null && asking && asking.use !== 'place') return addToKey(key, asking);
-  if (target !== undefined) return putKey(key, target, flight);
+  if (target !== undefined) return putKey(key, target, flight, asking);
   putInNextPlace(key, flight, aim.page);
 }
 
@@ -95,6 +101,7 @@ function putInNextPlace(key, flight, page) {
 
 function addToKey(key, asking) {
   const { use, place } = asking;
+  bench.asking = null;
   if (!key.actions?.length) {
     bench.asking = asking; // still waiting for a part that does something
     changed();
@@ -127,9 +134,11 @@ function pointOut(key, { page, id }) {
   say(`${key.label} is already on your panel`);
 }
 
-function putKey(key, place, flight) {
+/* `asking` is the question this answers. It stays when the key does not fit, so that another part can go there. */
+function putKey(key, place, flight, asking) {
   const old = tileAt[place],
     config = model.put(bench.config, bench.page, idOf(place), key);
+  if (bench.asking === asking) bench.asking = null;
   if (old && flight) old.isWaiting = true;
   const isShared = model.at(config, bench.page)[place].pinned,
     note = old ? `${nameOf(old)} is now ${key.label}` : `${key.label} is on your panel`;
@@ -213,6 +222,13 @@ export function moveKey(tile, place) {
     commit({ config }, other ? `${nameOf(tile)} and ${nameOf(other)} swapped places` : `${nameOf(tile)} moved`);
     tile.isSwapping = true;
   });
+}
+
+/* The turned key goes to the place that was clicked after "Move". When it does not fit, another place can be clicked. */
+export function moveTurnedTo(place) {
+  const { config, turned } = bench;
+  moveKey(turned, place);
+  if (bench.config !== config || turned === tileAt[place]) putBack();
 }
 
 export function takeOff(tile) {

@@ -1,5 +1,14 @@
 /* Everything that can be clicked or reached with the keyboard, and what a click does. */
-import { choosePlace, explainConnection, flipScreen, putBack, switchSound, turnKey, usePart } from './actions.js';
+import {
+  choosePlace,
+  explainConnection,
+  flipScreen,
+  moveTurnedTo,
+  putBack,
+  switchSound,
+  turnKey,
+  usePart,
+} from './actions.js';
 import { undo } from './history.js';
 import {
   AERIAL,
@@ -38,6 +47,12 @@ function placeThings() {
     const tile = tileAt[place],
       span = tile ? spanOf(tile) : 1,
       isTurned = !!tile && tile === bench.turned;
+    const use = () => {
+      if (bench.asking?.use === 'move') moveTurnedTo(place);
+      else if (isTurned) putBack();
+      else if (tile) turnKey(tile);
+      else choosePlace(place);
+    };
     const where = `row ${Math.floor(place / COLUMNS) + 1}, column ${(place % COLUMNS) + 1}`;
     return {
       id: placeId(place),
@@ -45,7 +60,7 @@ function placeThings() {
       place,
       area: seenAt(...tileCentre(place, span), tile ? 35 : 8, tileWidth(span), TILE.height),
       name: `${tile ? nameOf(tile) : 'Empty place'}, ${where}${tile?.isShared ? ', on every page' : ''}${isTurned ? ', turned over' : ''}`,
-      use: () => (isTurned ? putBack() : tile ? turnKey(tile) : choosePlace(place)),
+      use,
     };
   });
 }
