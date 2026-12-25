@@ -1134,7 +1134,8 @@ GRAB_FILES = ('index.html', 'grab.css', 'model.js', 'words.js', 'desktop-api.js'
 SHARED_FILES = ('model.js', 'words.js', 'desktop-api.js')  # the Workbench uses these from the grab folder
 # The pages with a folder of their own: the address -> {file name: its folder in WEB}
 PAGES = {'grab': dict.fromkeys(GRAB_FILES, 'grab'),
-         'bench': {**dict.fromkeys(('index.html', 'bench.css', 'data.js', 'gl.js', 'bench.js', 'rubik.woff2'), 'bench'),
+         'bench': {**dict.fromkeys(('index.html', 'bench.css', 'data.js', 'gl.js', 'state.js', 'motion.js', 'scene.js', 'jobs.js',
+                                    'input.js', 'frame.js', 'paper.js', 'bench.js', 'rubik.woff2'), 'bench'),
                    **dict.fromkeys(SHARED_FILES, 'grab')}}
 # The accounts whose sign-in ends in the browser: the name on the page, what the panel then shows, the account's own error
 ACCOUNTS = {'todo': ('Google Tasks', 'tasks', google_tasks.GoogleError),

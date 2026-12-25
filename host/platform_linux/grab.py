@@ -9,3 +9,7 @@ def scan() -> dict:
 
 def press(action: dict) -> None:
     raise ValueError(NEEDS_WINDOWS)
+
+
+def listen_for_shortcut(pressed):
+    """There is no desktop grabbing here, so there is no shortcut for it either."""

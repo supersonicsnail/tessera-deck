@@ -250,16 +250,7 @@ class TrayApp:
 
     def listen_for_shortcut(self):
         """Ctrl+Alt+K opens "Make keys from Windows". Another program may own the shortcut; the menu entry still works."""
-        import ctypes
-        from ctypes import wintypes
-        user32 = ctypes.WinDLL('user32', use_last_error=True)
-        if not user32.RegisterHotKey(None, 1, 0x4003, ord('K')):  # MOD_NOREPEAT | MOD_CONTROL | MOD_ALT
-            return
-        message = wintypes.MSG()
-        # Windows sends the shortcut to the thread that registered it
-        while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
-            if message.message == 0x0312:  # WM_HOTKEY
-                self.background(self.make_keys)
+        load('grab').listen_for_shortcut(lambda: self.background(self.make_keys))
 
     def open_editor(self, *_):
         now = time.monotonic()

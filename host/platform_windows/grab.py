@@ -280,3 +280,15 @@ def _press(action):
 def press(action: dict) -> None:
     """Press the button an action of type `button` names; ValueError says plainly why it could not."""
     _on_thread(lambda: _press(action), 6)
+
+
+def listen_for_shortcut(pressed):
+    """Calls `pressed` for every Ctrl+Alt+K, until the program ends. Returns at once when another program owns it."""
+    user32 = ctypes.WinDLL('user32', use_last_error=True)
+    if not user32.RegisterHotKey(None, 1, 0x4003, ord('K')):  # MOD_NOREPEAT | MOD_CONTROL | MOD_ALT
+        return
+    message = wintypes.MSG()
+    # Windows sends the shortcut to the thread that registered it
+    while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
+        if message.message == 0x0312:  # WM_HOTKEY
+            pressed()

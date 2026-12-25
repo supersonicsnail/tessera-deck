@@ -1,34 +1,251 @@
-@font-face{font-family:Rubik;font-weight:300 900;src:url(rubik.woff2) format('woff2')}
-*{box-sizing:border-box}html,body{margin:0;height:100%;overflow:hidden;background:#3c7a63;font-family:Rubik,"Segoe UI",sans-serif}
-canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
-#hands{position:fixed;inset:0;pointer-events:none;overflow:hidden}
-#hands>div{display:contents}
-#hands button{position:absolute;margin:0;padding:0;border:0;background:none;pointer-events:none;border-radius:12px;color:transparent;font-size:12px;overflow:hidden;outline:none}
-.kb #hands button:focus{outline:4px solid #fff;outline-offset:2px;box-shadow:0 0 0 9px #1b1b2b}
-.kb.carry #hands button:focus{outline:none;box-shadow:none}
-#tag{position:fixed;left:0;top:0;background:#fff3d1;color:#231a14;font-size:14px;line-height:1.5;font-weight:500;padding:7px 12px 7px 24px;border-radius:4px 9px 9px 4px;pointer-events:none;white-space:pre;visibility:hidden;box-shadow:3px 5px 8px #0b221a66;clip-path:none}
-#tag:before{content:"";position:absolute;left:8px;top:50%;width:8px;height:8px;margin-top:-4px;border-radius:50%;background:#3c5a4c;box-shadow:inset 1px 1px 2px #0008}
-.kb #tag.on{visibility:visible}
-#tag b{font-weight:700;color:#7c2414}
-.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-#fail{position:fixed;inset:0;display:none;place-content:center;color:#fff;font-size:18px;text-align:center}
+@font-face {
+  font-family: Rubik;
+  font-weight: 300 900;
+  src: url(rubik.woff2) format('woff2');
+}
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #3c7a63;
+  font-family: Rubik, 'Segoe UI', sans-serif;
+}
+canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+}
+#hands {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+#hands > div {
+  display: contents;
+}
+#hands button {
+  position: absolute;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  pointer-events: none;
+  border-radius: 12px;
+  color: transparent;
+  font-size: 12px;
+  overflow: hidden;
+  outline: none;
+}
+.kb #hands button:focus {
+  outline: 4px solid #fff;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 9px #1b1b2b;
+}
+.kb.carry #hands button:focus {
+  outline: none;
+  box-shadow: none;
+}
+#tag {
+  position: fixed;
+  left: 0;
+  top: 0;
+  background: #fff3d1;
+  color: #231a14;
+  font-size: 14px;
+  line-height: 1.5;
+  font-weight: 500;
+  padding: 7px 12px 7px 24px;
+  border-radius: 4px 9px 9px 4px;
+  pointer-events: none;
+  white-space: pre;
+  visibility: hidden;
+  box-shadow: 3px 5px 8px #0b221a66;
+  clip-path: none;
+}
+#tag:before {
+  content: '';
+  position: absolute;
+  left: 8px;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  margin-top: -4px;
+  border-radius: 50%;
+  background: #3c5a4c;
+  box-shadow: inset 1px 1px 2px #0008;
+}
+.kb #tag.on {
+  visibility: visible;
+}
+#tag b {
+  font-weight: 700;
+  color: #7c2414;
+}
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+#fail {
+  position: fixed;
+  inset: 0;
+  display: none;
+  place-content: center;
+  color: #fff;
+  font-size: 18px;
+  text-align: center;
+}
 /* The paper on the bench. Its size is the drawing's own (1366 x 768); bench.js scales it with the picture. */
-#paper{position:fixed;left:0;top:0;width:1366px;height:768px;transform-origin:0 0;pointer-events:none;color:#fff;font-size:15px}
-#paper>*{position:absolute;pointer-events:auto}
-#paper button,#paper input{font:500 15px Rubik,"Segoe UI",sans-serif}
-#paper button{border:0;border-radius:8px;padding:8px 13px;background:#fff3d1;color:#231a14;cursor:pointer;box-shadow:0 3px 0 #0b221a55}
-#paper button:hover{background:#fff}#paper button:active{transform:translateY(2px);box-shadow:none}
-#paper :focus-visible{outline:3px solid #fff;outline-offset:2px}
-#paper input{width:100%;border:0;border-radius:8px;padding:9px 13px;background:#fff8e6;color:#231a14;box-shadow:inset 0 2px 3px #0003}
-#paper input::placeholder{color:#6b5c4a}
-#find{left:440px;top:16px;width:360px;z-index:3}
-#answers{margin-top:6px;border-radius:10px;padding:6px;background:#fff8e6;box-shadow:0 14px 34px #0b221a88}
-#paper #answers button{display:block;width:100%;text-align:left;box-shadow:none;background:none}
-#paper #answers button[aria-selected=true]{background:#231a14;color:#fff8e6}
-#answers small{font-size:13px;opacity:.8;margin-left:8px}
-#pages{right:360px;top:81px;display:flex;gap:4px}
-#paper #pages button{padding:6px 11px;font-size:14px;background:none;box-shadow:none;color:#26222e}
-#paper #pages button:hover{background:#0001}#paper #pages [aria-current]{background:#26222e;color:#fff}
-#more,#tools{left:1032px;top:452px;width:314px;display:flex;flex-wrap:wrap;gap:9px}
-#more[hidden],#tools[hidden],#answers[hidden]{display:none}
-#more p,#tools p{margin:0;width:100%;line-height:1.35}
+#paper {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 1366px;
+  height: 768px;
+  transform-origin: 0 0;
+  pointer-events: none;
+  color: #fff;
+  font-size: 15px;
+}
+#paper > * {
+  position: absolute;
+  pointer-events: auto;
+}
+#paper button,
+#paper input {
+  font:
+    500 15px Rubik,
+    'Segoe UI',
+    sans-serif;
+}
+#paper button {
+  border: 0;
+  border-radius: 8px;
+  padding: 8px 13px;
+  background: #fff3d1;
+  color: #231a14;
+  cursor: pointer;
+  box-shadow: 0 3px 0 #0b221a55;
+}
+#paper button:hover {
+  background: #fff;
+}
+#paper button:active {
+  transform: translateY(2px);
+  box-shadow: none;
+}
+#paper :focus-visible {
+  outline: 3px solid #fff;
+  outline-offset: 2px;
+}
+#paper input {
+  width: 100%;
+  border: 0;
+  border-radius: 8px;
+  padding: 9px 13px;
+  background: #fff8e6;
+  color: #231a14;
+  box-shadow: inset 0 2px 3px #0003;
+}
+#paper input::placeholder {
+  color: #6b5c4a;
+}
+#find {
+  left: 440px;
+  top: 16px;
+  width: 360px;
+  z-index: 3;
+}
+#answers {
+  margin-top: 6px;
+  border-radius: 10px;
+  padding: 6px;
+  background: #fff8e6;
+  box-shadow: 0 14px 34px #0b221a88;
+}
+#paper #answers button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  box-shadow: none;
+  background: none;
+}
+#paper #answers button[aria-selected='true'] {
+  background: #231a14;
+  color: #fff8e6;
+}
+#answers small {
+  font-size: 13px;
+  opacity: 0.8;
+  margin-left: 8px;
+}
+#pages {
+  right: 360px;
+  top: 81px;
+  display: flex;
+  gap: 4px;
+}
+#paper #pages button {
+  padding: 6px 11px;
+  font-size: 14px;
+  background: none;
+  box-shadow: none;
+  color: #26222e;
+}
+#paper #pages button:hover {
+  background: #0001;
+}
+#paper #pages [aria-current] {
+  background: #26222e;
+  color: #fff;
+}
+#more,
+#tools {
+  left: 1032px;
+  top: 452px;
+  width: 314px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+#more[hidden],
+#tools[hidden],
+#answers[hidden] {
+  display: none;
+}
+#more p,
+#tools p {
+  margin: 0;
+  width: 100%;
+  line-height: 1.35;
+}
+#message {
+  left: 592px;
+  top: 572px;
+  transform: translateX(-50%);
+  z-index: 2;
+  white-space: nowrap;
+}
+#paper #message {
+  background: #231a14;
+  color: #fff3d1;
+  font-size: 17px;
+  padding: 10px 20px;
+}
+#paper #message.problem {
+  background: #a82a14;
+  color: #fff;
+}
+#message[hidden] {
+  display: none;
+}
