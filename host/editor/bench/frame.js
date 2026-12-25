@@ -1,7 +1,7 @@
 /* Fits the bench to the window, and draws it only while something moves. */
 import { drawHands } from './hands.js';
 import { simulate } from './motion.js';
-import { dropPictures } from './pictures.js';
+import { forgetPictures } from './pictures.js';
 import { paint } from './renderer.js';
 import { drawBench } from './scene.js';
 import { animate, bench, calm } from './state.js';
@@ -28,7 +28,7 @@ export function fitWindow() {
   view.width = innerWidth / view.scale;
   view.height = innerHeight / view.scale;
   paper.style.transform = `translate(${view.left}px,${view.top}px) scale(${view.scale})`;
-  dropPictures();
+  forgetPictures();
   drawHands();
   animate();
 }

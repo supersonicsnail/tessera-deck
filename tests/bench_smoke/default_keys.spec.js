@@ -28,7 +28,7 @@ for (const { id, label } of pages.main.filter(({ states }) => states)) {
     await bench.choose(bench.part('pc Lock PC'));
     await expect(bench.said).toContainText('Then: ');
     await expect.poll(() => bench.pc.saved('main')[place].states.map(({ actions }) => actions.length)).toEqual([2, 2]);
-    await bench.click(bench.tool('Remove last step'));
+    await bench.click(bench.tool('Remove step'));
     await expect.poll(() => bench.pc.saved('main')[place].states.map(({ actions }) => actions.length)).toEqual([1, 1]);
 
     await bench.rename('Mine');

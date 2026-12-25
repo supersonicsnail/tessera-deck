@@ -8,8 +8,8 @@ test('a double click on a part adds one step', async ({ bench }) => {
   await bench.turn(1);
   await bench.click(bench.tool('Also do'));
   await bench.doubleClick(bench.part('sound Mute'));
-  await bench.click(bench.tool('Remove last step'));
-  await expect(bench.tool('Remove last step')).toBeHidden();
+  await bench.click(bench.tool('Remove step'));
+  await expect(bench.tool('Remove step')).toBeHidden();
   await expect(bench.place(1)).toHaveText(/^Terminal/);
 });
 

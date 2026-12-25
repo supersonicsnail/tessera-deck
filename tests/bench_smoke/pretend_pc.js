@@ -11,10 +11,16 @@ const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/cs
 export const ADDRESS = 'http://localhost/bench/'; // never reached: PretendPc answers for it
 
 const PROGRAMS = [
-  { name: 'Blender', target: 'C:\\Apps\\blender.exe', process: 'blender.exe' },
+  { name: 'Blender', target: 'C:\\Apps\\blender.exe', process: 'blender.exe', icon: 'im:0123456789ab' },
   { name: 'Discord', target: 'C:\\Apps\\discord.exe', process: 'discord.exe' },
   { name: 'Spotify', target: 'C:\\Apps\\spotify.exe', process: 'spotify.exe' },
 ];
+
+/* One red pixel: Blender's own icon. */
+const RED_DOT = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==',
+  'base64',
+);
 
 /* ---- keys to start with: one full row and a bit, so that there are empty places ---- */
 const program = (label) => ({
@@ -74,6 +80,7 @@ export class PretendPc {
     await page.route('**/*', async (route) => {
       const { pathname } = new URL(route.request().url());
       if (pathname.startsWith('/bench/')) return this.sendFile(route, pathname.slice('/bench/'.length) || 'index.html');
+      if (pathname === '/api/image/im:0123456789ab') return route.fulfill({ body: RED_DOT, contentType: 'image/png' });
       if (!pathname.startsWith('/api/')) return route.abort();
       const { status = 200, ...json } = await this.answer(
         pathname.slice('/api/'.length),

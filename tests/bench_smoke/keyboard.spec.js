@@ -49,6 +49,15 @@ test('Move works with the keyboard', async ({ bench }) => {
   await expect(bench.place(LAST)).toHaveText(/^Empty place/);
 });
 
+test('the arrows start at the key that was clicked', async ({ bench }) => {
+  await bench.click(bench.place(LAST));
+  await bench.click(bench.tool('Move'));
+  await expect(bench.tools).toContainText('Where should Edge go?');
+  await bench.press('ArrowLeft', 'Enter');
+  await expect(bench.place(LAST - 1)).toHaveText(/^Edge/);
+  await expect(bench.place(LAST)).toHaveText(/^Steam/);
+});
+
 test('enter turns a key over, and a part changes it', async ({ bench }) => {
   await goToLast(bench);
   await bench.press('Enter');

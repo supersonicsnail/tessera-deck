@@ -89,7 +89,11 @@ const PROGRAM_ICONS = [
 ];
 
 export const parts = {}; // id -> part
-const iconPath = (id) => outlineOf(bench.icons[id] || bench.icons[NO_ICON]);
+/* An icon is an outline; one that is an image, such as a program's own, is {image, outline}, in case the image is gone. */
+const iconOf = (id) => {
+  const outline = outlineOf(bench.icons[id] || bench.icons[NO_ICON]);
+  return id?.startsWith('im:') ? { image: id, outline } : outline;
+};
 
 function kindOf(key) {
   const first = stepsOf(key)?.[0];
@@ -110,7 +114,7 @@ export function partOf({ id: _place, ...key }) {
     kind: kindOf(key),
     does: describe(key),
     brief: describeShortly(key),
-    icon: iconPath(key.icon),
+    icon: iconOf(key.icon),
     span: key.span || 1,
     key,
   };
@@ -127,7 +131,7 @@ export function trayParts() {
       kind,
       does: describe(key),
       brief: describeShortly(key),
-      icon: iconPath(key.icon),
+      icon: iconOf(key.icon),
       span: 1,
       key,
     };
@@ -141,7 +145,7 @@ export function trayParts() {
       kind: 'open',
       does: `Opens ${name}`,
       brief: `Opens ${name}`,
-      icon: iconPath(icon),
+      icon: iconOf(icon),
       span: 1,
       program: target,
     };

@@ -136,19 +136,19 @@ function keyTools(tile) {
     button('Also do…', () => askFor('step', tile.place)),
   ];
   if (key.confirm) {
-    buttons.push(note('Hold this key for a moment to run it.'));
     // Not for commands: one of those may put the PC to sleep or shut it down
     if (!runsCommand(key))
-      buttons.push(button('Run with a tap', () => editKey(tile, { confirm: null }, 'A tap runs it now')));
+      buttons.push(button('Tap to run', () => editKey(tile, { confirm: null }, 'A tap runs it now')));
   } else if (hasHold)
     buttons.push(button('Stop hold', () => editKey(tile, { hold_actions: null }, 'Holding it does nothing extra now')));
   else buttons.push(button('When held…', () => askFor('hold', tile.place)));
   if (canRemoveLastStep(key))
-    buttons.push(button('Remove last step', () => editKey(tile, removeLastStep(key), 'Step removed')));
+    buttons.push(button('Remove step', () => editKey(tile, removeLastStep(key), 'Last step removed')));
   if (hasHold)
     buttons.push(
-      make('p', { className: 'steps', textContent: 'When held: ' + describe({ actions: key.hold_actions }) }),
+      make('p', { className: 'hold', textContent: 'When held: ' + describe({ actions: key.hold_actions }) }),
     );
+  if (key.confirm) buttons.push(make('p', { className: 'hold', textContent: 'Hold this key for a moment to run it.' }));
   return [nameBox(tile, key), ...buttons];
 }
 

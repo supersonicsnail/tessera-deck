@@ -73,14 +73,35 @@ function putBackSaved() {
   showKeys();
 }
 
+/* Makes the changes since `base` again, one by one, on what another window saved. One that both windows made something
+   else of is left out, so it does not take the others with it. */
+function replay(base, theirs) {
+  const now = { config: bench.config, page: bench.page },
+    first = past.findLastIndex(({ config }) => config === base),
+    states = first >= 0 ? [...past.slice(first), now] : [{ ...now, config: base }, now]; // undone since then
+  const steps = []; // what can be undone, as in `past`
+  let config = theirs;
+  for (let i = 1; i < states.length; i++) {
+    try {
+      const next = merge(states[i - 1].config, states[i].config, config);
+      steps.push({ config, page: states[i - 1].page });
+      config = next;
+    } catch {} // left out
+  }
+  return { config, steps, isComplete: steps.length === states.length - 1 };
+}
+
 /* Another window changed the same key. What is on the panel now counts, and nothing before it can be undone. */
 function startFrom({ config, revision }, problem) {
-  past.length = future.length = 0;
-  Object.assign(bench, { config, revision, asking: null, turned: null });
+  const mine = replay(savedConfig, config);
+  past.splice(0, past.length, ...mine.steps);
+  future.length = 0;
+  Object.assign(bench, { config: mine.config, revision, asking: null, turned: null });
   forgetFlights();
   savedConfig = config;
   showKeys();
   sayProblem('Not saved: ' + problem);
+  save(); // the changes that are left
 }
 
 /* Another window or the tray menu may have changed something too. That also goes into what can be undone, or the next
@@ -88,6 +109,7 @@ function startFrom({ config, revision }, problem) {
 function takeOver(saved, sent) {
   const newest = bench.config;
   if (!same(saved, sent)) {
+    const mine = replay(sent, saved);
     const withTheirs = (step) => {
       try {
         return [{ ...step, config: merge(sent, step.config, saved) }];
@@ -96,12 +118,11 @@ function takeOver(saved, sent) {
       }
     };
     for (const steps of [past, future]) steps.splice(0, steps.length, ...steps.flatMap(withTheirs));
-    const [mine] = withTheirs({ config: newest });
-    if (!mine) {
+    if (!mine.isComplete) {
       hasLost = true;
-      sayProblem('Your last change was lost: the keys were changed in another window.');
+      sayProblem('A change of yours was lost: the same key was changed in another window.');
     }
-    bench.config = mine?.config ?? saved;
+    bench.config = mine.config;
     showKeys();
   }
   savedConfig = newest === sent ? bench.config : saved;

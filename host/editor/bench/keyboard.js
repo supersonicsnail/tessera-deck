@@ -41,8 +41,13 @@ function nearest(from, things, [dx, dy]) {
     .filter(({ ahead, aside }) => ahead >= 8 && aside <= ahead * 2.5)
     .sort((a, b) => a.distance - b.distance)[0];
 }
+/* Without a focus the arrows start at the key that was clicked. */
+function chosenThing() {
+  const place = bench.turned?.place ?? bench.asking?.place;
+  return place === undefined ? undefined : allThings().find(({ id }) => id === placeId(place));
+}
 function go(direction) {
-  const from = focusedThing();
+  const from = focusedThing() || chosenThing();
   if (!from) return focusOn(placeId(0));
   const things = allThings().filter(({ id }) => id !== from.id),
     isSmallGroup = from.group !== 'keys' && from.group !== 'parts';

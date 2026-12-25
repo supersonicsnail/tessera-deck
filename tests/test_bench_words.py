@@ -302,6 +302,18 @@ class BenchTest(unittest.TestCase):
         self.assertRegex(got[3][2], '^Not saved: .*another window')
         self.assertFalse(got[3][3])
 
+    def test_a_conflict_only_drops_the_change_that_both_made(self):
+        for wait in (0, 7):  # the later changes are made before the first save, and while it is under way
+            with self.subTest(wait=wait):
+                got = self.bench('''await start(make([key(1,'Files'),key(2,'Terminal'),key(3,'Chrome')]));disk=M.edit(disk,'main',1,{label:'Theirs'});revision++;
+                    A.takeOff(T.tileAt[0]);await new Promise(done=>setTimeout(done,%d));A.takeOff(T.tileAt[1]);A.editKey(T.tileAt[2],{label:'Browser'},'');await settle();
+                    const seen=[labels(disk),labels(bench.config),said(),bench.revision===revision];H.undo();H.undo();await settle();return [...seen,labels(disk)];''' % wait)
+                self.assertEqual(got[0], {'1': 'Theirs', '3': 'Browser', '28': 'Home'})
+                self.assertEqual(got[1], got[0])
+                self.assertRegex(got[2], 'another window')
+                self.assertTrue(got[3])
+                self.assertEqual(got[4], {'1': 'Theirs', '2': 'Terminal', '3': 'Chrome', '28': 'Home'})
+
     def bench(self, script):
         """Runs the page's own files with a stand-in for the page and the host. `disk` is the file; `refuse` picks what is turned down."""
         return self.node('''const boxes={};

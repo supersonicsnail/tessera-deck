@@ -40,6 +40,7 @@ async function api(path, data) {
   if (!response.ok) throw Object.assign(new Error(result.error || 'That did not work.'), { status: response.status });
   return result;
 }
+export const iconAddress = (id) => '/api/image/' + id;
 const command = (name, data = {}) => api('command/' + name, data);
 
 /* How the panel is connected: 'usb', 'wifi' or 'off'. */
