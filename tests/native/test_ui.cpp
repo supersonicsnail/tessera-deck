@@ -420,6 +420,7 @@ static void test_t3_history_and_tiles(){
     press("Back");updates();assert(taken().empty()&&visible("Pick the scroll approach"));
 
     /* Open thread and send a valid 626x2 (1252 px) RLE picture in two chunks: 5 runs of 250 + 1 run of 2. */
+    keep_host(1000);while(!taken().empty()){}
     press("Pick the scroll approach");assert(taken()==R"({"type":"t3","do":"open","id":"0000000a","w":626})");
     assert(deck_model_t3_detail_from_json(T3Question));updates();
     /* Bad width, wrong id, out-of-order offset, or bad pixel count are refused. */
@@ -436,6 +437,7 @@ static void test_t3_history_and_tiles(){
     t3_back();while(!taken().empty()){}
 }
 static void test_discord(){
+    keep_host(1000);while(!taken().empty()){}
     assert(deck_model_rail_from_json(R"({"rail":[{"k":"keys"},{"k":"discord"}]})"));
     const uint32_t v0=deck_model_discord_version();
     assert(deck_model_discord_from_json(R"({"title":"Lobby","ready":true,"page":0,"pages":0,"channels":["Gaming"],"users":[{"id":"123","name":"Alex","level":180,"speaking":true}]})"));
