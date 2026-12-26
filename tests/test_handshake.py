@@ -177,32 +177,47 @@ class RestartOnTheSameLinkTests(unittest.TestCase):
         daemon = self.daemon_with_state()
         old, new = Mock(), Mock(info={'bootId': 9})
         daemon.panel, daemon.device_info = old, {'bootId': 7}
-        answered = []
 
         def read_lines():
-            if answered:
-                daemon.stop.wait(0.05)
-                return []
-            answered.append(True)
-            return ['{"type": "info", "bootId": 8}']  # the panel restarted: this reader fails its link
+            yield '{"type": "info", "bootId": 8}'
+            daemon.stop.wait(5)  # no more input while the new link takes over
+
         old.read_lines.side_effect = read_lines
-        setting, resume, real_set = threading.Event(), threading.Event(), daemon.connection_failed.set
+        setting, reconnecting = threading.Event(), threading.Event()
+        lock, real_set = daemon.link_lock, daemon.connection_failed.set
+
+        class ObservedLock:
+            def __enter__(self):
+                if threading.current_thread() is not reader:
+                    reconnecting.set()
+                lock.acquire()
+
+            def __exit__(self, *exc):
+                lock.release()
 
         def paused_set():
-            if not setting.is_set():  # the reader's call, after it checked that it owns the panel
+            if threading.current_thread() is reader:
                 setting.set()
-                resume.wait(2)
+                reconnecting.wait(5)
             real_set()
+
+        # Start the reconnect while the reader owns the link. Resume it as soon
+        # as take_link reaches the lock, independent of CPU or USB scan speed.
+        daemon.link_lock = ObservedLock()
         daemon.connection_failed.set = paused_set
         reader = threading.Thread(target=daemon.reader_loop, args=(old,), daemon=True)
         reader.start()
-        self.assertTrue(setting.wait(2))
-        link = threading.Thread(target=daemon.take_link, args=(new, 'COM9'), daemon=True)
-        link.start()
-        link.join(0.3)  # the host connects again before the old reader goes on
-        resume.set()
-        link.join(2)
-        reader.join(2)
+        try:
+            self.assertTrue(setting.wait(5))
+            self.assertTrue(lock.locked(), 'the ownership check and failure flag must be atomic')
+            with patch.object(deck, 'remember_port'):
+                daemon.take_link(new, 'COM9')
+            self.assertTrue(reconnecting.is_set())
+        finally:
+            reconnecting.set()
+            daemon.stop.set()
+            reader.join(5)
+        self.assertFalse(reader.is_alive())
         self.assertIs(daemon.panel, new)
         self.assertFalse(daemon.connection_failed.is_set(), 'the new link was failed by the old reader')
 
