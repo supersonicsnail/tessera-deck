@@ -1,4 +1,4 @@
-"""Images the panel has dropped from its 8 MiB cache are sent again when a page needs them."""
+"""Images the panel has dropped from its cache are sent again when a page needs them."""
 from collections import OrderedDict
 from pathlib import Path
 import sys
@@ -68,6 +68,35 @@ class ImageCacheTests(unittest.TestCase):
         with patch.object(panel_serial.time, 'sleep', sleep):
             panel.push_assets([{'icon': 'im:a'}], Mock(read=lambda name: raw))
         return sleep
+
+    def test_reconnect_and_native_cache_accounting(self):
+        panel = self.panel({'imgHas': 1, 'imgBpp': 3, 'imgSize': 112})
+        def hit(line):
+            self.assertEqual(line, 'AD_IMG_HAS im:a')
+            panel.asset_reply = 'AD_IMG_HAS OK'
+            panel.asset_done.set()
+        panel.send_line = hit
+        self.push(panel, b'ADI1' + bytes((112, 112, 4)))
+        self.assertEqual(panel.assets_sent, {'im:a': 112 * 112 * 3 * 4})
+        self.assertEqual(panel.uploads, [])
+
+    def test_grid_variants_preserve_master(self):
+        import base64
+        import io
+        from PIL import Image
+        from key_grid import Grid
+        with tempfile.TemporaryDirectory() as root:
+            assets = deck_assets.Assets(Path(root) / 'profile')
+            output = io.BytesIO()
+            Image.new('RGBA', (200, 200), (255, 0, 0, 129)).save(output, 'PNG')
+            master = assets.import_image(base64.b64encode(output.getvalue()))['id']
+            panel = self.panel({'imgBpp': 3})
+            for cols, rows, size in [(6, 3, 160), (7, 4, 112), (8, 4, 104)]:
+                panel._set_grid(Grid(cols, rows))
+                variant = assets.panel_icon(master, panel.image_size)
+                self.assertEqual(assets.read(variant)[4:7], bytes((size, size, 1)))
+            self.assertEqual(assets.read(master)[4], 160)
+            self.assertEqual(self.panel().image_size, 72)
 
     def test_over_wifi_an_image_goes_in_raw_16_kb_pieces_each_waited_for(self):
         panel, raw = self.panel({'imgAck': 1, 'bin': 16384}), image(12, 40000)

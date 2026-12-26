@@ -187,7 +187,8 @@ int main() {
             const deck_grid_t grid = deck_model_grid();
             say("{\"type\":\"info\",\"boardId\":\"tessera-p4-ws10\",\"firmwareVersion\":\"cache-bench\",\"protocol\":" +
                 std::to_string(TESSERA_PROTOCOL) + ",\"bootId\":1,\"cols\":" + std::to_string(grid.cols) + ",\"rows\":" +
-                std::to_string(grid.rows) + ",\"grids\":[[6,3],[7,4],[8,4]],\"imgAck\":1}");
+                std::to_string(grid.rows) + ",\"grids\":[[6,3],[7,4],[8,4]],\"imgAck\":1,\"imgHas\":1,\"imgBpp\":3,\"imgSize\":" +
+                std::to_string(deck_image_size(grid.cols)) + ",\"imgCache\":" + std::to_string(deck_image_cache_limit()) + "}");
         } else if (!line.compare(0, 8, "AD_GRID ")) {
             deck_grid_t grid{};
             if (deck_grid_parse(line.c_str() + 8, &grid) && deck_model_set_grid(grid))
