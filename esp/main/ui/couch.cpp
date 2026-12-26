@@ -1,6 +1,7 @@
 /* Couch controls the foreground Windows app. A drag lasts for one stroke only. */
 #include "screens.h"
 #include <cstdlib>
+#include <iterator>
 
 namespace ui {
 namespace {
@@ -66,22 +67,24 @@ void control(lv_event_t *event) {
     if (i == SymbolsKey) {
         pad.symbols_on = !pad.symbols_on;
         pad.modifier = 0;
-    } else if (i >= LetterBase || i == Space) {
+    } else if (i == Space || (i >= LetterBase && i - LetterBase < static_cast<int>(std::size(pad.letters)))) {
         int c = i == Space ? ' ' : lv_label_get_text(pad.letters[i - LetterBase])[0];
         const char *mod = pad.modifier < 3 && !pad.symbols_on ? Mods[pad.modifier] : "";
         send("{\"type\":\"couch\",\"do\":\"char\",\"v\":%d,\"mod\":\"%s\"}", c, mod);
         if (!pad.modifier) return;
         pad.modifier = 0;
-    } else if (i > ModBase) {
+    } else if (i > ModBase && i - ModBase < static_cast<int>(std::size(Mods))) {
         pad.modifier = pad.modifier == i - ModBase ? 0 : i - ModBase;
         pad.symbols_on = false;
     } else if (i == Left || i == Right) {
         send("{\"type\":\"couch\",\"do\":\"%s\"}", i == Left ? "left" : "right");
         return;
-    } else {
+    } else if (i >= 0 && i < static_cast<int>(std::size(Keys))) {
         send("{\"type\":\"couch\",\"do\":\"key\",\"v\":\"%s\",\"mod\":\"%s\"}", Keys[i], Mods[pad.modifier]);
         if (!pad.modifier) return;
         pad.modifier = 0;
+    } else {
+        return;
     }
     refresh_keys();
 }
