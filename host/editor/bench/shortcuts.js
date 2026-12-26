@@ -60,8 +60,14 @@ const MODIFIERS = ['ctrl', 'shift', 'alt', 'win'];
 const PLAIN = new Set([...Object.values(NAMED), ...Object.values(CODES)]);
 const isKey = (name) => PLAIN.has(name) || /^([a-z0-9]|numpad\d|f([1-9]|1\d|2[0-4]))$/.test(name);
 
-/* The place of the key counts, not the letter it makes: Shift+1 is "shift+1", not "!". */
+/* These have the same name in Windows wherever a keyboard has them. */
+const ON_ANY_KEYBOARD = { ',': 'comma', '.': 'period', '-': 'minus', '+': 'equals' };
+
+/* The letter on the key counts: a German keyboard has Z where an English one has Y. For the rest its place counts, not
+   what it makes: Shift+1 is "shift+1", not "!". The place also stands in for letters like the Greek ones. */
 function keyOf(event) {
+  if (/^[a-z]$/i.test(event.key)) return event.key.toLowerCase();
+  if (ON_ANY_KEYBOARD[event.key] && !event.code?.startsWith('Numpad')) return ON_ANY_KEYBOARD[event.key];
   const code = event.code || '',
     plain = /^(?:Key([A-Z])|Digit(\d)|Numpad(\d)|(F\d+))$/.exec(code);
   if (plain) return (plain[1] || plain[2] || (plain[3] && `numpad${plain[3]}`) || plain[4]).toLowerCase();

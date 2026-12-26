@@ -41,7 +41,7 @@ import iconify
 import plugins
 import updates
 import host_runtime
-from host_runtime import ESPRESSIF_VID, InstanceLock, device_name
+from host_runtime import ESPRESSIF_VID, InstanceLock, device_name, saving
 from action_preview import preview
 import html
 import t3_link
@@ -567,7 +567,7 @@ class Editor(PanelFirmware):
             return b''
 
     def read(self):
-        raw = self.path.read_bytes()
+        raw = config_store.read_settled(self.path)
         config = validate_config(config_store.migrate(json.loads(raw)))
         revision = hashlib.sha256(raw).hexdigest()
         with self.lock:  # GET handlers run on several server threads
@@ -619,32 +619,35 @@ class Editor(PanelFirmware):
                     'error': f'profiles.json could not be read ({str(exc)[:200]}). Restore a backup or fix the file.'}
 
     def save(self, data, force_backup=False):
-        with self.lock:
-            raw = self._raw()
-            if data.get('revision') != hashlib.sha256(raw).hexdigest():
-                data = self.rebase(data, raw)
-            try:
-                previous = self.read()
-            except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
-                # A broken (or newer) file may only be replaced by a restore, which keeps its bytes below.
-                if not force_backup:
-                    raise ValueError('profiles.json could not be read, so it is not overwritten. Restore a backup or fix the file.') from exc
-                previous = None
-            config = config_store.migrate(data['config'])
-            validate_config(config)
-            check_editor_fields(config)
-            config_store.backup(self.path, force=force_backup)
-            backup = self.path.with_name(self.path.stem + '-previous.local.json')
-            if previous is not None:
-                save_profiles(previous['config'], backup)
-            elif raw:
-                backup.write_bytes(raw)  # the unreadable file, kept byte for byte
-            if self._raw() not in (raw, b''):
-                # The tray, the host or the terminal saved during the checks above (the lock only holds this
-                # program back), so this save starts over against their file and keeps or refuses their change.
-                return self.save(data, force_backup)
-            save_profiles(config, self.path)
-            return self.read()
+        with self.lock, saving(self.path):
+            return self._save(data, force_backup)
+
+    def _save(self, data, force_backup):
+        raw = self._raw()
+        if data.get('revision') != hashlib.sha256(raw).hexdigest():
+            data = self.rebase(data, raw)
+        try:
+            previous = self.read()
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            # A broken (or newer) file may only be replaced by a restore, which keeps its bytes below.
+            if not force_backup:
+                raise ValueError('profiles.json could not be read, so it is not overwritten. Restore a backup or fix the file.') from exc
+            previous = None
+        config = config_store.migrate(data['config'])
+        validate_config(config)
+        check_editor_fields(config)
+        config_store.backup(self.path, force=force_backup)
+        backup = self.path.with_name(self.path.stem + '-previous.local.json')
+        if previous is not None:
+            save_profiles(previous['config'], backup)
+        elif raw:
+            backup.write_bytes(raw)  # the unreadable file, kept byte for byte
+        if self._raw() not in (raw, b''):
+            # A program that does not know our lock, such as a text editor, saved during the checks above, so this
+            # save starts over against its file and keeps or refuses its change.
+            return self._save(data, force_backup)
+        save_profiles(config, self.path)
+        return self.read()
 
     def status(self):
         result = self.dashboard() if self.dashboard else self.controller.status()

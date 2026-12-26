@@ -16,7 +16,7 @@ export const bench = {
 
   // What the person is doing
   turned: 0, // the tile that lies turned over on the mat
-  asking: null, // what the next part is for: {use: 'place' | 'step' | 'hold', place}
+  asking: null, // what the next part is for: {use: 'place' | 'step' | 'hold', place}; or 'move': where the turned key goes
   held: null, // what is being carried, see carry.js
   hover: null, // the thing under the mouse, see things.js
   byKeyboard: false, // the keyboard was used last, not the mouse

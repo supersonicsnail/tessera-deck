@@ -1,6 +1,6 @@
 /* Talks to host/tessera_app.py: the saved keys, the programs on this PC, and trying a key. */
 import { forPanel } from './model.js';
-import { same } from './same.js';
+import { merge } from './merge.js';
 
 let session = '';
 let lastSeen = null; // the config as it was last read or saved, to tell which side changed a part
@@ -40,6 +40,7 @@ async function api(path, data) {
   if (!response.ok) throw Object.assign(new Error(result.error || 'That did not work.'), { status: response.status });
   return result;
 }
+export const iconAddress = (id) => '/api/image/' + id;
 const command = (name, data = {}) => api('command/' + name, data);
 
 /* How the panel is connected: 'usb', 'wifi' or 'off'. */
@@ -63,20 +64,16 @@ export async function load() {
   };
 }
 
-/* The file was changed elsewhere: keep both changes, unless both touched the same part. */
-async function merge(mine) {
+/* The file was changed elsewhere: keeps both changes. When that can't be done, the error has the file as `current`. */
+async function putTogether(mine) {
   const disk = await api('config'),
-    theirs = forPanel(disk.config),
-    merged = {};
-  for (const part of new Set([...Object.keys(theirs), ...Object.keys(mine)])) {
-    const iChanged = !same(mine[part], lastSeen[part]),
-      theyChanged = !same(theirs[part], lastSeen[part]);
-    if (iChanged && theyChanged && !same(mine[part], theirs[part]))
-      throw new Error('Your keys were changed in another window. Close this one and open it again.');
-    const value = iChanged ? mine[part] : theirs[part];
-    if (value !== undefined) merged[part] = value;
+    current = { config: forPanel(disk.config), revision: disk.revision };
+  try {
+    return { config: merge(lastSeen, mine, current.config), revision: current.revision };
+  } catch (error) {
+    lastSeen = current.config;
+    throw Object.assign(error, { current });
   }
-  return { config: merged, revision: disk.revision };
 }
 
 /* Saves the keys. Gives them back as they are on disk now, with what other windows and the tray menu changed. */
@@ -89,7 +86,7 @@ export async function save(config, revision) {
       return { config: lastSeen, revision: saved.revision };
     } catch (error) {
       if (error.status !== 409 || tries > 2) throw error;
-      sent = await merge(config);
+      sent = await putTogether(config);
     }
   }
 }

@@ -7,6 +7,7 @@ import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {chromium} from 'playwright';
 import * as axe from '@axe-core/playwright';
+import {checkBench} from './bench.mjs';
 
 const AxeBuilder = axe.AxeBuilder || axe.default?.default || axe.default;  // named or default export, CJS or ESM
 
@@ -30,7 +31,7 @@ const address = await new Promise((done, fail) => {
 
 const problems = [];
 const check = (ok, message) => { if (!ok) problems.push(message); console.log(`${ok ? 'ok  ' : 'FAIL'} ${message}`); };
-const browser = await chromium.launch();
+const browser = await chromium.launch({args: ['--enable-unsafe-swiftshader']});  // the Workbench needs WebGL, and CI has no graphics card
 try {
   // The editor's CSP forbids eval; Playwright's waitForFunction and axe need it, so the test context bypasses it.
   // axe needs a page from an explicit context, not browser.newPage().
@@ -327,6 +328,8 @@ try {
   await page.locator('#toast').filter({hasText: 'sidebar is full'}).waitFor();
   check(JSON.stringify(await page.evaluate(() => config.panel)) === JSON.stringify(fullRail),
         'To-do warns and preserves a full rail');
+
+  await checkBench(page, address, profiles, check);
 } finally {
   await browser.close();
   editor.kill();

@@ -1,4 +1,5 @@
 /* Starts the workbench: loads the keys, fills the tray, and keeps an eye on the connection. */
+import './closing.js';
 import './finder.js';
 import { fitWindow, wake } from './frame.js';
 import { drawHands } from './hands.js';
