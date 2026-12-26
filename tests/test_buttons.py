@@ -16,6 +16,7 @@ def free_slots(daemon, count):
 
 class ButtonTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch('daemon_display.windows_clock', return_value='24h'))  # Linux asks a program, and Popen is a Mock here
         patches = [patch.object(deck, name, Mock()) for name in ('send_hotkey', 'send_text', 'focus_existing_process')]
         patches += [patch.object(deck.os, 'startfile', Mock(), create=True), patch.object(deck.subprocess, 'Popen', Mock()),
                     patch.object(deck, 'run_command', Mock()),
@@ -34,6 +35,7 @@ class ButtonTests(unittest.TestCase):
     def test_every_bundled_button_runs_and_is_confirmed_green(self):
         daemon = mock_daemon()
         total = 0
+        daemon.stop.wait = Mock(return_value=False)  # the delay steps of the bundled macros add up to 12 s
         for name, page, button in self.every_button(daemon):
             with self.subTest(profile=name, page=page, id=button['id'], label=button['label']):
                 daemon.profile, daemon.page = name, page

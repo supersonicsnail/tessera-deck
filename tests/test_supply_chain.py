@@ -224,9 +224,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn('-r host/requirements.txt', smoke)
 
     def test_a_failed_test_run_fails_the_main_host_job(self):
-        # The run block is PowerShell: only the last command sets the result, so coverage report would hide a red run.
+        # The step is one command: in a PowerShell block of several, only the last one sets the result.
         ci = read('.github/workflows/ci.yml')
-        self.assertRegex(ci, r'-m unittest discover -s tests -v\n\s+if \(\$LASTEXITCODE\) \{ exit 1 \}')
+        self.assertRegex(ci, r'run: python tests/run_parallel\.py --coverage host [^\n]*--fail-under 73\n')
 
     def test_the_release_waits_for_the_ci_checks(self):
         self.assertIn('workflow_call:', read('.github/workflows/ci.yml'))

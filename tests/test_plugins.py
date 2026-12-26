@@ -536,10 +536,11 @@ class ProcessTreeTests(unittest.TestCase):
                 time.sleep(0.05)
             time.sleep(0.2)  # the plugin has finished writing the number
             child = psutil.Process(int((folder / 'child.pid').read_text()))
+            plugin = psutil.Process(manager.running['tree']['process'].pid)
         finally:
             manager.stop('tree')
-        _, alive = psutil.wait_procs([child], timeout=5)
-        self.assertEqual(alive, [], 'the program the plugin started is still running')
+        _, alive = psutil.wait_procs([child, plugin], timeout=5)  # both keep the log open, which Windows then won't delete
+        self.assertEqual(alive, [], 'the plugin or the program it started is still running')
 
 
 @unittest.skipUnless(os.name == 'nt', 'DPAPI is Windows only')

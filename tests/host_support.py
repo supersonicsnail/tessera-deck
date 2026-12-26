@@ -60,6 +60,7 @@ def test_daemon(path=PROFILES, port='TEST', no_focus=True):
         (FOLDER / 'deck-grid.local.json').unlink(missing_ok=True)
         path.with_suffix('.place.local.json').unlink(missing_ok=True)
     daemon = deck.Daemon(args(path, port=port, no_focus=no_focus))
+    daemon.pc._media = dict  # reads nothing: the player on this PC is not the test's, and its open WinRT session crashes Python's exit
     daemon.pc_idle = lambda: float('inf')  # the PC running the tests is not idle; tests that need it set their own
     return daemon
 
