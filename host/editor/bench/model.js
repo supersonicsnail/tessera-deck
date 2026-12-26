@@ -15,6 +15,7 @@ export const SCREENS = [
   { id: 'discord', name: 'Discord' },
   { id: 'todo', name: 'To-do' },
   { id: 'status', name: 'PC' },
+  { id: 'couch', name: 'Couch' },
 ];
 const DEFAULT_SCREENS = ['keys', 't3', 'mixer', 'status'];
 

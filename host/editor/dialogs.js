@@ -804,6 +804,7 @@ const RAIL = [
   ['mixer', 'Mixer', '<line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/>'],
   ['status', 'Status', '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>'],
   ['discord', 'Discord', '<path d="M3 17v-5a9 9 0 0 1 18 0v5M3 13h4v7H3zM17 13h4v7h-4z"/>'],
+  ['couch', 'Couch', '<path d="M5 12V6Q5 4 7 4H17Q19 4 19 6V12M5 14V12A2 2 0 0 0 1 12V18H23V12A2 2 0 0 0 19 12V14ZM5 18V20M19 18V20"/>'],
   ['spotify', 'Spotify', '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>'],
   ['todo', 'To-do', '<rect x="3" y="5" width="6" height="6" rx="1"/><path d="m3 17 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/>']
 ];
@@ -1162,6 +1163,8 @@ function renderScreen() {
     body = t3Screen(head);
   } else if (editorView === 'discord') {
     body = discordScreen(head);
+  } else if (editorView === 'couch') {
+    body = head('Couch', 'On the panel, slide to move the pointer, tap to click, or open the keyboard to type into the active Windows app.');
   } else if (editorView === 'spotify') {
     body = spotifyScreen(head);
   } else if (editorView === 'todo') {
@@ -1225,7 +1228,7 @@ $('#rail-open').onclick = railSettings;
 renderRail();
 
 /* The rail dialog: a live preview of the rail beside the screens (on/off, order) and the shortcuts (page and icon). */
-const SCREEN_INFO = {spotify: ['Spotify', 'Your playlists, search and devices'], discord: ['Discord', 'Voice controls and individual volumes'], keys: ['Keys', 'Your pages and keys'], t3: ['T3 Code', 'Your T3 Code threads, and answering their questions'], mixer: ['Mixer', 'Sound per program and the microphone'], status: ['Status', 'CPU, GPU, RAM, disk and network'], todo: ['To-do', 'Your Google Tasks, ticked off on the panel']};
+const SCREEN_INFO = {couch: ['Couch', 'Trackpad, keyboard and Windows shortcuts'], spotify: ['Spotify', 'Your playlists, search and devices'], discord: ['Discord', 'Voice controls and individual volumes'], keys: ['Keys', 'Your pages and keys'], t3: ['T3 Code', 'Your T3 Code threads, and answering their questions'], mixer: ['Mixer', 'Sound per program and the microphone'], status: ['Status', 'CPU, GPU, RAM, disk and network'], todo: ['To-do', 'Your Google Tasks, ticked off on the panel']};
 let railDraft = null;
 const railIcon = path => { const node = element('span', {class: 'rail-ic', 'aria-hidden': 'true'}); node.innerHTML = `<svg viewBox="0 0 24 24">${path}</svg>`; return node; };
 /* A shortcut's icon: one of the quick icons, or any icon from the library. */

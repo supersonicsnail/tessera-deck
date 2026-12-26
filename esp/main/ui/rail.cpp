@@ -9,12 +9,12 @@ constexpr uint8_t PageShortcut = 4, StepsShortcut = 5;
 constexpr int None = -1;
 static int view_of(uint8_t kind) {
     static constexpr int8_t Views[] = {ViewKeys, ViewT3,   ViewMixer, ViewStatus,  None,
-                                       None,     ViewTodo, None,      ViewDiscord, ViewSpotify};
+                                       None,     ViewTodo, None,      ViewDiscord, ViewSpotify, ViewCouch};
     return kind < sizeof(Views) ? Views[kind] : None;
 }
-const char *const ViewIcons[ViewCount] = {"lc:e0ff", "lc:e1bb", "lc:e162", "lc:e038", "lc:e4c3", "lc:e118", "lc:e122"};
-const char *const ViewNames[ViewCount] = {"keys", "t3", "mixer", "status", "todo", "discord", "spotify"};
-static const char *const Captions[ViewCount] = {"Keys", "T3", "Mixer", "PC", "To-do", "Discord", "Spotify"};
+const char *const ViewIcons[ViewCount] = {"lc:e0ff", "lc:e1bb", "lc:e162", "lc:e038", "lc:e4c3", "lc:e118", "lc:e122", "lc:e2c4"};
+const char *const ViewNames[ViewCount] = {"keys", "t3", "mixer", "status", "todo", "discord", "spotify", "couch"};
+static const char *const Captions[ViewCount] = {"Keys", "T3", "Mixer", "PC", "To-do", "Discord", "Spotify", "Couch"};
 
 lv_obj_t *screen = nullptr, *views[ViewCount]{}, *cards[ViewCount]{};
 int view = ViewKeys;

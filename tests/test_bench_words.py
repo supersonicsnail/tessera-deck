@@ -86,7 +86,7 @@ class BenchTest(unittest.TestCase):
             'lock': 'add:Lock PC', 'blender': 'program:Blender', 'open Blender': 'program:Blender', 'screenshot': 'add:Screenshot',
             'swap Steam and Discord': 'swap:1,2', 'switch steam with discord': 'swap:1,2', 'remove Steam': 'remove:1',
             'delete the Discord key': 'remove:2', 'hide the mixer': 'screen:mixer,false', 'show to-do': 'screen:todo,true',
-            'show the Spotify screen': 'screen:spotify,true', '25 minute timer': 'add:25 min timer', 'timer for 10 min': 'add:10 min timer',
+            'show the Spotify screen': 'screen:spotify,true', 'show couch': 'screen:couch,true', '25 minute timer': 'add:25 min timer', 'timer for 10 min': 'add:10 min timer',
             '90 seconds': 'add:90 sec timer', '1 hour timer': 'add:1 hour timer', 'make Chrome open youtube.com': 'replace:3,Youtube',
             'make Chrome open Blender': 'replace:3,Blender', 'rename Chrome to Web': 'rename:3,Web', 'youtube.com': 'add:Youtube',
             'https://www.bbc.co.uk/news': 'add:Bbc', 'ctrl+shift+m': 'add:Ctrl+Shift+M', 'control + c': 'add:Ctrl+C', 'F13': 'add:F13',

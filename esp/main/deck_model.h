@@ -330,7 +330,7 @@ uint32_t deck_model_stats_version(void);
 /* The rail (protocol 4): which screens have a button, and the shortcuts to a page of a profile. */
 #define DECK_RAIL_MAX 7
 typedef struct {
-    uint8_t kind;                      /* 0 keys, 1 T3, 2 mixer, 3 status, 4 page shortcut, 5 action shortcut, 6 to-do, 8 discord, 9 spotify */
+    uint8_t kind;                      /* 0 keys, 1 T3, 2 mixer, 3 status, 4 page shortcut, 5 action shortcut, 6 to-do, 8 discord, 9 spotify, 10 couch */
     char icon[DECK_ICON_NAME_MAX + 1]; /* shortcut icon, a Lucide name like lc:e0e8 */
     char profile[DECK_CONTEXT_TEXT_MAX + 1];
     char page[DECK_CONTEXT_TEXT_MAX + 1];

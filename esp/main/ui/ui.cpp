@@ -58,6 +58,7 @@ static void update(lv_timer_t *) {
     update_todo();
     animate_keys();
     update_link();
+    update_couch();
     update_lock();
     update_ambient();
     update_notice();
@@ -101,6 +102,7 @@ static void build_screen() {
     build_todo();
     build_discord();
     build_spotify();
+    build_couch();
     lv_display_t *display = lv_obj_get_display(screen);
     lv_display_register_vsync_event(display, idle_work, nullptr);
     lv_display_add_event_cb(display, picture_invalidated, LV_EVENT_INVALIDATE_AREA, nullptr);
