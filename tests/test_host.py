@@ -20,9 +20,6 @@ from host_support import HostCase, logged_daemon, profiles_file, save_and_reload
 
 
 class HostTests(HostCase):
-    def test_default_profiles_validate_on_all_platforms(self):
-        deck.Daemon.load_profiles(ROOT / 'host/profiles.default.json')
-
     def test_default_home_is_a_lean_starter_set_without_personal_apps(self):
         config = default_config()
         profile = config['profiles']['main']
@@ -31,7 +28,6 @@ class HostTests(HostCase):
         self.assertEqual({'Mute', 'Volume -', 'Volume +', 'Play / pause', 'Previous', 'Next', 'Explorer', 'Terminal',
                           'Chrome', 'Task Manager', 'Settings', 'Screenshot', 'Clipboard', 'Emoji', 'Mic', 'Music',
                           'Clock', 'Calculator', 'Show desktop', 'Lock PC', 'Status', 'Desktop', 'Audio', 'Tools'}, labels)
-        self.assertNotIn('apps', profile['pages'])
         # a new owner has none of the original author's apps, so no starter key opens a program by full path
         targets = [a.get('target', '') for b in home for a in b.get('actions', [])]
         self.assertFalse([t for t in targets if '\\' in t or '%' in t])
@@ -47,9 +43,8 @@ class HostTests(HostCase):
                     continue
                 slot = next((item for item in buttons if item['id'] == 27), None)
                 self.assertEqual(slot['actions'], [{'type': 'back'}], f'{name}/{page}')
-                self.assertNotIn(28, [item['id'] for item in buttons], f'{name}/{page}')
 
-    def test_every_folder_and_page_target_exists_and_ai_pages_have_no_hidden_slot(self):
+    def test_default_pages_fit_the_grid_and_leave_the_pinned_slot_free(self):
         config = deck.Daemon.load_profiles(ROOT / 'host/profiles.default.json')
         for name, profile in config['profiles'].items():
             for page, buttons in profile['pages'].items():

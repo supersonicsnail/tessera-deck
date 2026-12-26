@@ -281,7 +281,7 @@ jobs:
           name: firmware-build
           path: esp/build/idf6
       - run: chmod +x build/sim-asan/virtual_panel  # an artifact does not keep it
-      - name: Install the real firmware image over USB and Wi-Fi (at the speed of the board's cable, so mostly waiting)
+      - name: Install the real firmware image over USB and Wi-Fi (paced start, then full-speed USB windows)
         run: >
           python tests/run_parallel.py -j4 --fail-on-skip tests.test_virtual_panel.Ota
           tests.test_wifi_link.VirtualPanelWifi.test_a_firmware_update_goes_as_binary_pieces_over_wifi

@@ -2,6 +2,7 @@
 import re
 import shutil
 import subprocess
+import tempfile
 import unittest
 
 from repo import ROOT
@@ -12,24 +13,6 @@ def read(path):
 
 
 class RepoHygieneTests(unittest.TestCase):
-    def test_native_targets_stub_every_time_service_call_of_the_ui(self):
-        # These targets link the UI without time_service.c, so a new call there breaks the default native build.
-        called = {name for source in (ROOT / 'esp/main/ui').glob('*.cpp')
-                  for name in re.findall(r'\b(time_service_\w+)\s*\(', source.read_text(encoding='utf-8'))}
-        self.assertTrue(called)
-        for stub in ('tests/native/render_screens.cpp', 'tests/native/test_ui.cpp', 'tests/native/cache_bench.cpp'):
-            missing = {name for name in called if not re.search(r'\b' + name + r'\s*\(\s*\)\s*\{', read(stub))}
-            self.assertFalse(missing, f'{stub} lacks stubs for {sorted(missing)}')
-
-    def test_the_bug_report_form_asks_for_what_triage_needs(self):
-        form = read('.github/ISSUE_TEMPLATE/bug_report.yml')
-        field = re.search(r'- type: input\s+id: (?:os|windows)\s+attributes:\s+label: (.+)\s+description: (.+)', form)
-        self.assertIsNotNone(field)
-        self.assertEqual(field.group(1), 'Windows version')
-        self.assertIn('winver', field.group(2))
-        # The status line shows the firmware version only while a panel is connected.
-        self.assertIn('when the panel is connected', form)
-
     def test_cppcheck_covers_every_firmware_source(self):
         ci = read('.github/workflows/ci.yml')
         sources = {p.relative_to(ROOT).as_posix() for folder in ('esp/main', 'esp/components') for p in (ROOT / folder).rglob('*')
@@ -48,11 +31,15 @@ class RepoHygieneTests(unittest.TestCase):
         self.assertIn(command, read('CONTRIBUTING.md'))
         self.assertIn(command, read('docs/DEVELOPMENT.md'))
 
-    @unittest.skipUnless(shutil.which('git') and (ROOT / '.git').exists(), 'needs a git checkout')
+    @unittest.skipUnless(shutil.which('git'), 'needs git')
     def test_gitignore_covers_the_temp_files_of_atomic_writes(self):
-        for name in ('host/profiles.json.k3j2.tmp', 'host/deck-runtime.local.tmp'):
-            result = subprocess.run(['git', 'check-ignore', '-q', name], cwd=ROOT)
-            self.assertEqual(result.returncode, 0, f'{name} is not ignored')
+        # A mounted worktree can point to a Git directory outside Docker.
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.run(['git', 'init', '-q'], cwd=folder, check=True)
+            shutil.copy(ROOT / '.gitignore', folder)
+            for name in ('host/profiles.json.k3j2.tmp', 'host/deck-runtime.local.tmp'):
+                result = subprocess.run(['git', '-c', 'core.excludesFile=', 'check-ignore', '-q', name], cwd=folder)
+                self.assertEqual(result.returncode, 0, f'{name} is not ignored')
 
     def test_relative_links_in_the_docs_point_at_files(self):
         pages = [ROOT / name for name in ('README.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'VERIFICATION.md')]

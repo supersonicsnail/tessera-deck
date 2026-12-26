@@ -210,7 +210,6 @@ try {
     if (v.id === 'color-contrast') console.log(`warn ${v.id}: ${v.nodes.length} element(s), e.g. ${where}`);
     else check(false, `axe ${v.impact} ${v.id}: ${v.help} (${where})`);
   }
-  check(true, `axe ran (${violations.length} rule(s) with findings in total)`);
 
   // The Spotify page, with stand-in answers: the Client ID, the approval and the new button.
   const spotify = {signed_in: false, pending: false, redirect: 'http://127.0.0.1:8000/spotify-callback'};

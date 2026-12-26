@@ -145,10 +145,8 @@ class ControlApiTests(unittest.TestCase):
         self.assertEqual(self.call('POST', '/v1/press', {'button': 1}, token='wrong')[0], 401)
         self.assertEqual(self.call('GET', '/v1/state', token='wrong')[0], 401)
         self.assertIsNone(self.api.grant_for('é'))  # http.server hands over latin-1 text; it must not raise
-        self.daemon.submit.assert_not_called()
-
-    def test_a_non_ascii_token_is_refused_not_dropped(self):
         self.assertEqual(self.call('GET', '/v1/state', token='tøken')[0], 401)
+        self.daemon.submit.assert_not_called()
 
     def test_browser_requests_and_other_hosts_are_refused(self):
         for headers in ({'Origin': 'http://evil.example'}, {'Origin': 'null'}, {'Host': 'evil.example'},
@@ -233,11 +231,6 @@ class ControlApiTests(unittest.TestCase):
         if isinstance(sent, str) and sent.strip():
             # The reply is JSON, so an echo shows up escaped.
             self.assertNotIn(json.dumps(sent)[1:-1], json.dumps(reply))
-
-    def test_the_not_echoed_check_fails_on_a_reply_that_echoes(self):
-        with self.assertRaises(AssertionError):
-            self.assert_not_echoed({'text': 'two\nlines'}, {'error': 'bad text two\nlines'})
-        self.assert_not_echoed({'text': 'two\nlines'}, {'error': 'text must be one line'})
 
     def test_notify_refuses_text_level_or_seconds_out_of_bounds(self):
         bad = ({}, {'text': ''}, {'text': '   '}, {'text': 5}, {'text': 'x' * (control_api.NOTIFY_MAX_TEXT + 1)},

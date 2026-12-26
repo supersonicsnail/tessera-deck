@@ -55,6 +55,7 @@ std::vector<std::pair<int, int>> touch_points;
 int64_t touch_changed_at = -1;  // panel time of the last touch change not yet followed by a finished frame
 // Ends of scan, for the pacing statistics: how long after one a frame starts drawing.
 std::atomic<int64_t> last_scan_us{-1};
+std::atomic<int64_t> next_scan_us{-1};
 std::atomic<uint64_t> scans_total{0};
 
 int touch_model_address() {
@@ -224,12 +225,14 @@ extern "C" esp_err_t esp_lcd_new_panel_jd9365(esp_lcd_panel_io_handle_t io, cons
     std::thread([panel, hz] {
         const int64_t period = static_cast<int64_t>(1e6 / hz);
         for (;;) {
-            sim_sleep_us(period);
+            const int64_t deadline = sim_now_us() + period;
+            next_scan_us = deadline;
+            sim_sleep_until_us(deadline);
             esp_lcd_dpi_panel_frame_buf_complete_cb_t done;
             void *ctx;
             {
                 std::lock_guard<std::mutex> hold(fb_lock);
-                if (the_panel != panel) return;
+                if (the_panel != panel) { next_scan_us = -1; return; }
                 if (panel->next >= 0) { panel->shown = panel->next; panel->next = -1; }
                 last_scan_us = sim_now_us();
                 ++scans_total;
@@ -435,6 +438,12 @@ std::atomic<int64_t> lvgl_sleeps_until{-1};
 
 void lvgl_task(void *) {
     for (;;) {
+        // With a stepped clock the scan and LVGL can wake at the same instant.
+        // Deliver the due scan first, as the interrupt would on the board.
+        // Otherwise idle_work sees the previous scan as late and skips strips.
+        const int64_t tick = sim_now_us();
+        while (next_scan_us >= 0 && next_scan_us <= tick)
+            std::this_thread::sleep_for(std::chrono::microseconds(50));
         uint32_t wait_ms = 5;
         if (lvgl_mutex.try_lock_for(std::chrono::milliseconds(10))) {
             attach_stats();
@@ -803,7 +812,10 @@ bool sim_lvgl_settled(int timeout_ms) {
     const int64_t give_up = steady_us() + static_cast<int64_t>(timeout_ms) * 1000;
     while (steady_us() < give_up) {
         const int64_t until = lvgl_sleeps_until;
-        if (until >= 0 && until > sim_now_us()) return true;
+        // Both threads wake on a clock step. Let the scan callback finish
+        // handing over its buffer before the test advances time again.
+        const int64_t now = sim_now_us();
+        if (until > now && next_scan_us > now) return true;
         std::this_thread::sleep_for(std::chrono::microseconds(200));
     }
     return false;

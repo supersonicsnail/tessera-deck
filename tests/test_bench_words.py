@@ -24,7 +24,8 @@ const make=(main,pinned=[key(28,'Home')],other=[])=>({default_profile:'main',pro
 const labels=(config,page='main')=>Object.fromEntries(M.at(config,page).flatMap((p,i)=>p&&!p.covered?[[i+1,p.key.label]]:[]));
 const fails=run=>{try{run();return '';}catch(error){return error.message;}};
 const out=await eval(`(async()=>{${fs.readFileSync(0,'utf8')}})()`);
-process.stdout.write(JSON.stringify(out??null));
+// The script has awaited its result. UI dismissal timers can outlive it by 4.5 seconds.
+process.stdout.write(JSON.stringify(out??null), () => process.exit(process.exitCode ?? 0));
 '''
 
 
