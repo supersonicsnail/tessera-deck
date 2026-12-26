@@ -283,8 +283,7 @@ class StateTests(Case):
     def test_it_follows_the_first_connected_device_whatever_the_mixer_shows(self):
         """The same device a key's "device": "first" reaches, so the key and what it shows agree."""
         system = self.use(devices=(PHONE, LAPTOP))
-        with patch.object(remote, 'faders', wraps=remote.faders):
-            self.assertEqual([item['name'] for item in remote.faders({'mode': 'device', 'device': LAPTOP['id']})], ['A laptop with a'])
+        self.assertEqual([item['name'] for item in remote.faders({'mode': 'device', 'device': LAPTOP['id']})], ['A laptop with a'])
         self.assertEqual(remote.state()['remote:track'], 'Song of ce7')
         remote.control_media('playpause')
         self.assertEqual(system.actions, [(PHONE['id'], 'PlayPause')])

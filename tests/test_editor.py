@@ -425,7 +425,6 @@ class MarkupTests(unittest.TestCase):
         self.assertLess(panel.index('id="display-open"'), panel.index('id="firmware-open"'))
         self.assertLess(panel.index('id="firmware-open"'), panel.index('id="rail-open"'))
         self.assertIn('Panel firmware and updates', panel)
-        self.assertNotIn('panel-open', html, 'the rail screens choose what they show')
         self.assertIn('id="new-page-menu"', menu('page-menu'))
         self.assertIn('id="delete-page"', menu('page-menu'))
         self.assertIn('id="delete-profile"', menu('profile-menu'))

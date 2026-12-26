@@ -621,27 +621,26 @@ static std::string upload_image(unsigned n,int frames,uint8_t side=160){
     reply.clear();deck_image_command("AD_IMG_END",reply);return reply;}
 static void test_image_cache(){
     /* Image cache: animated frames are counted, the 16 MiB limit holds, least recently used images go first, referenced ones stay. */
-    auto upload=[](unsigned n,int frames){return upload_image(n,frames);};
     assert(deck_image_size(6)==160&&deck_image_size(7)==112&&deck_image_size(8)==104);
-    assert(upload(1,5)=="AD_IMG_END INVALID");
+    assert(upload_image(1,5)=="AD_IMG_END INVALID");
     auto id_of=[](unsigned n){static char buffer[4][32];static int slot=0;char* id=buffer[slot++&3];snprintf(id,32,"im:%012x",n);return static_cast<const char*>(id);};
     size_t bytes=0,cached=0;
     /* Each page shows one image: the layout trims the cache to 16 MiB, oldest first, as the host trims its record. */
-    for(unsigned n=1;n<=60;++n){assert(upload(n,4)==std::string("AD_IMG_END OK ")+id_of(n));deck_image_keep({id_of(n)});deck_image_cache_stats(&bytes,&cached);assert(bytes<=16u*1024*1024);}
+    for(unsigned n=1;n<=60;++n){assert(upload_image(n,4)==std::string("AD_IMG_END OK ")+id_of(n));deck_image_keep({id_of(n)});deck_image_cache_stats(&bytes,&cached);assert(bytes<=16u*1024*1024);}
     assert(cached==54&&deck_image_get(id_of(60))&&!deck_image_get(id_of(1)));
     {/* A page reusing an old image plus a new one: the upload evicts nothing, the layout drops the oldest other. */
     const unsigned oldest=61-cached;assert(deck_image_get(id_of(oldest))&&deck_image_get(id_of(oldest+1)));
-    assert(upload(70,4)==std::string("AD_IMG_END OK ")+id_of(70)&&deck_image_get(id_of(oldest)));
+    assert(upload_image(70,4)==std::string("AD_IMG_END OK ")+id_of(70)&&deck_image_get(id_of(oldest)));
     deck_image_keep({id_of(70),id_of(oldest)});deck_image_cache_stats(&bytes,&cached);
     assert(bytes<=16u*1024*1024&&deck_image_get(id_of(oldest))&&deck_image_get(id_of(70))&&!deck_image_get(id_of(oldest+1)));}
     {/* Uploads alone may pass 16 MiB by one page; past that, with every image on screen, the panel says FULL. */
     std::vector<std::shared_ptr<const DeckImage>> held;for(unsigned n=1;n<=70;++n)if(auto image=deck_image_get(id_of(n)))held.push_back(image);
-    std::string reply;unsigned n=100;while((reply=upload(n,4))!="AD_IMG_END FULL"){assert(reply==std::string("AD_IMG_END OK ")+id_of(n)&&n<200);if(auto image=deck_image_get(id_of(n)))held.push_back(image);++n;}
+    std::string reply;unsigned n=100;while((reply=upload_image(n,4))!="AD_IMG_END FULL"){assert(reply==std::string("AD_IMG_END OK ")+id_of(n)&&n<200);if(auto image=deck_image_get(id_of(n)))held.push_back(image);++n;}
     deck_image_cache_stats(&bytes,&cached);assert(bytes>16u*1024*1024&&bytes<=16u*1024*1024+18u*160*160*3*4&&!deck_image_get(id_of(n)));
     held.clear();deck_image_keep({id_of(n-1)});deck_image_cache_stats(&bytes,&cached);assert(bytes<=16u*1024*1024&&deck_image_get(id_of(n-1)));
     /* Replacing a cached image keeps the size and count but still counts as a new image for a waiting key. */
-    const size_t stable=bytes;for(int round=0;round<5;++round){const uint32_t gen=deck_image_generation();const size_t was=cached;assert(upload(n-1,4).rfind("AD_IMG_END OK",0)==0);deck_image_cache_stats(&bytes,&cached);assert(bytes==stable&&cached==was&&deck_image_generation()!=gen);}}
-    assert(upload(41,1)==std::string("AD_IMG_END OK ")+id_of(41));
+    const size_t stable=bytes;for(int round=0;round<5;++round){const uint32_t gen=deck_image_generation();const size_t was=cached;assert(upload_image(n-1,4).rfind("AD_IMG_END OK",0)==0);deck_image_cache_stats(&bytes,&cached);assert(bytes==stable&&cached==was&&deck_image_generation()!=gen);}}
+    assert(upload_image(41,1)==std::string("AD_IMG_END OK ")+id_of(41));
 }
 static void test_image_upload_ack(){
     /* AD_IMG_BEGIN with a 4th token "ack": lines of up to 512 bytes, AD_IMG_DATA OK <bytes> every 2048 bytes and at

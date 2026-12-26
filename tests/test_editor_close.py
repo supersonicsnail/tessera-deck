@@ -123,12 +123,14 @@ class WindowCloseTests(unittest.TestCase):
         return window, outcome
 
     def test_the_window_asks_the_page_before_it_closes(self):
-        window, outcome = self.close_with(unsaved=False)
-        self.assertEqual(window.scripts, ['flushBeforeClose()'])
-        self.assertTrue(outcome['cancelled'])  # the close is held until the page has answered
-        self.assertTrue(outcome['closed'])
-        self.assertEqual(window.closes, 1)
-        self.assertEqual(window.asked, [])
+        for workbench in (False, True):
+            with self.subTest(workbench=workbench):
+                window, outcome = self.close_with(unsaved=False, workbench=workbench)
+                self.assertEqual(window.scripts, ['flushBeforeClose()'])
+                self.assertTrue(outcome['cancelled'])  # the close is held until the page has answered
+                self.assertTrue(outcome['closed'])
+                self.assertEqual(window.closes, 1)
+                self.assertEqual(window.asked, [])
 
     def test_unsaved_work_is_asked_about_and_the_window_stays_on_no(self):
         for workbench in (False, True):
@@ -137,13 +139,6 @@ class WindowCloseTests(unittest.TestCase):
                 self.assertEqual(len(window.asked), 1)
                 self.assertFalse(outcome['closed'])
                 self.assertEqual(window.closes, 0)
-
-    def test_the_workbench_saves_before_it_closes(self):
-        window, outcome = self.close_with(unsaved=False, workbench=True)
-        self.assertEqual(window.scripts, ['flushBeforeClose()'])
-        self.assertTrue(outcome['cancelled'])
-        self.assertTrue(outcome['closed'])
-        self.assertEqual(window.asked, [])
 
     def test_unsaved_work_is_dropped_only_on_yes(self):
         window, outcome = self.close_with(unsaved=True, answer=True)

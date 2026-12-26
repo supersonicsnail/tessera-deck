@@ -78,7 +78,6 @@ class SensorConnectionTests(unittest.TestCase):
     def test_no_server_reads_as_no_sensors(self):
         self.server.shutdown()
         self.server.server_close()
-        self.addCleanup(lambda: None)
         reader = LibreHardwareMonitorReader('http://127.0.0.1:9/data.json', timeout=.2)
         self.assertEqual(reader.read(), [])
         self.assertIsNone(reader.status)

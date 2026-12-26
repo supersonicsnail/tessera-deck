@@ -680,7 +680,6 @@ class Persistence(PanelCase):
     def test_a_layout_survives_a_restart(self):
         self.push_and_wait_saved(self.BUTTONS)
         self.reboot()
-        self.panel.wait_for(lambda s: True, 1)
         self.assertIsNotNone(self.panel.find('Alpha'), self.panel.texts())
 
     def test_a_layout_survives_a_power_cut(self):
@@ -756,8 +755,15 @@ class Ota(PanelCase):
         boots = len(self.panel.boots)
         self.link.close()
         port = panel_serial.PanelSerial(self.panel.port, log=lambda *a: None, baud=921600)
+
+        def progress(percent):
+            # Exercise UART pacing through the first 1%, then send whole windows
+            # at once. The real host still waits for each firmware acknowledgement.
+            if percent >= 1:
+                self.panel.baud = 0
+
         try:
-            port.ota_upload(data)
+            port.ota_upload(data, progress)
         finally:
             port.close()
             self.link = Link(self.panel)

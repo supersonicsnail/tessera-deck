@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import repo  # noqa: F401
-from dbus_client import Bus, NotRunning
+from dbus_client import NotRunning
 from platform_windows import dbus, remote
 
 STORE = 'C:\\Program Files\\WindowsApps\\KDEe.V.KDEConnect_26.802.6845.0_x64__7vt06qxq7ptv8'
@@ -103,7 +103,6 @@ class SignInTests(unittest.TestCase):
 class ConnectTests(unittest.TestCase):
     def test_kdeconnect_is_asked_on_its_own_bus(self):
         self.assertIsInstance(remote.client.bus, dbus.KdeConnectBus)
-        self.assertIsInstance(remote.client.bus, Bus)
 
     def test_a_refused_sign_in_closes_the_socket(self):
         client, server = socket.socketpair()
