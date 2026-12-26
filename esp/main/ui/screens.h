@@ -6,7 +6,7 @@
 
 namespace ui {
 /* ---- Frame: the rail and the screens beside it (rail.cpp) ---- */
-enum View { ViewKeys = 0, ViewT3, ViewMixer, ViewStatus, ViewTodo, ViewDiscord, ViewSpotify, ViewCount };
+enum View { ViewKeys = 0, ViewT3, ViewMixer, ViewStatus, ViewTodo, ViewDiscord, ViewSpotify, ViewCouch, ViewCount };
 extern const char *const ViewNames[ViewCount], *const ViewIcons[ViewCount];
 extern lv_obj_t *screen, *views[ViewCount];
 extern lv_obj_t *cards[ViewCount]; /* what holds a screen's cards: tiles are cut along them (update_tile_cuts) */
@@ -86,6 +86,8 @@ void set_todo_page(int page);
 void build_discord();
 void sync_discord();
 void update_discord();
+void build_couch();
+void update_couch();
 void build_spotify();
 void sync_spotify();
 void spotify_scan();

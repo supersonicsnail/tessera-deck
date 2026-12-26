@@ -109,6 +109,10 @@ def _mouse(flags, dx=0, dy=0, data=0):
     _send(value, 'mouse input')
 
 
+def set_drag(held):
+    _mouse(MOUSE_FLAGS['left'][0 if held else 1])
+
+
 def send_mouse(op, x=0, y=0, amount=0, press=None):
     # click: left, right, middle, double; scroll: `amount` notches (positive up); move: relative pixels;
     # moveto: absolute screen position in pixels.

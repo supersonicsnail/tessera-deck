@@ -53,6 +53,7 @@ static bool thread_open() { return t3_open_id()[0]; }
 static lv_obj_t *pictured(int i) {
     switch (i) {
         case ViewKeys:
+        case ViewCouch:
         case ViewStatus: return nullptr;
         case DrawerPicture: return drawer;
         case ThreadPicture: return views[ViewT3];

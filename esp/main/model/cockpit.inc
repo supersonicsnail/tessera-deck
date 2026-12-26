@@ -72,7 +72,7 @@ static bool read_rail(const cJSON *json)
 {
     enum { RAIL_T3 = 1, RAIL_PAGE = 4, RAIL_ACTION = 5, RAIL_AGENTS = 7 };  /* deck_rail_item_t.kind */
     static const char *const kinds[] = {"keys", "t3", "mixer", "status", "page",
-                                        "act", "todo", "agents", "discord", "spotify"};
+                                        "act", "todo", "agents", "discord", "spotify", "couch"};
     const cJSON *list = list_of(json, "rail", DECK_RAIL_MAX), *item;
     if (!list) return false;
     rail_list_t next;

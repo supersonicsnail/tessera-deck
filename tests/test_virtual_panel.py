@@ -1095,6 +1095,61 @@ class T3Screen(PanelCase):
 
 
 @needs_panel
+class CouchScreen(PanelCase):
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(self.link.info().get('couch'), 1)
+        self.link.heartbeat()
+        self.assertAnswer('AD_RAIL {"rail":[{"k":"keys"},{"k":"couch"}]}', 'OK')
+        self.panel.sleep(200)
+        self.panel.tap_text('Couch')
+        self.wait_view('couch')
+        self.panel.sleep(350)
+
+    def test_second_finger_cancels_motion_and_long_rest_does_not_click(self):
+        self.panel.swipe(400, 300, 620, 300, fingers=2)
+        self.panel.sleep(100)  # the touch controller groups contacts less than 60 ms apart
+        self.panel.tap(550, 400, hold_ms=550)
+        self.panel.tap_text('Right click')
+        self.assertEqual(self.link.json('couch')['do'], 'right')
+
+    def test_pointer(self):
+        self.link.heartbeat()
+        self.panel.tap(500, 330)
+        self.assertEqual(self.link.json('couch')['do'], 'left')
+        self.panel.swipe(400, 320, 620, 320)
+        self.assertGreater(self.link.json('couch')['x'], 0)
+        self.link.heartbeat()
+        self.panel.swipe(1180, 500, 1180, 230)
+        self.assertGreater(self.link.json('couch')['v'], 0)
+        self.link.heartbeat()
+        self.panel.tap_text('Drag')
+        self.panel.swipe(500, 300, 680, 420)
+        self.assertEqual(self.link.json('couch')['do'], 'drag')
+        self.link.wait(lambda line: '"do":"up"' in line, seconds=2)
+        self.panel.tap_text('Right click')
+        self.assertEqual(self.link.json('couch')['do'], 'right')
+
+    def test_keyboard(self):
+        self.panel.tap_text('Keyboard')
+        self.panel.sleep(350)
+        self.link.heartbeat()
+        self.panel.tap_text('Shift')
+        self.panel.tap_text('A')
+        self.assertEqual(self.link.json('couch')['v'], ord('A'))
+        self.panel.tap_text('Ctrl')
+        self.panel.tap_text('c')
+        self.assertEqual(self.link.json('couch')['mod'], 'ctrl')
+        self.panel.tap_text('Shift')
+        self.panel.tap_text('Enter')
+        self.assertEqual(self.link.json('couch')['mod'], 'shift')
+        self.panel.tap_text('Hide keys')
+        self.panel.sleep(350)
+        self.panel.tap_text('Desktop')
+        self.assertEqual(self.link.json('couch')['v'], 'win+d')
+
+
+@needs_panel
 class SpotifyScreen(PanelCase):
     NOW = {'t': 'Song', 'a': 'Band', 'd': 'Laptop', 'on': 1, 'sh': 0, 'lk': 0, 'vol': 40, 'pos': 10, 'len': 200, 'ok': 1}
 

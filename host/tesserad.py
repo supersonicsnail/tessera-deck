@@ -52,6 +52,7 @@ from input_common import CHILD_NAMES_SECONDS, IS_WINDOWS, child_names, dry_hotke
 from desktop import (bring_to_front, focus_existing_process, foreground_context, is_neutral_window,  # noqa: F401
                      matches_foreground, open_target, send_hotkey, send_mouse, send_text, set_clipboard, window_action)
 from config_check import _check_display, in_quiet_hours, validate_config  # noqa: F401
+from couch import CouchInput
 import daemon_messages
 from daemon_display import DisplayMixin
 from daemon_presses import DOUBLE_PRESS_SECONDS, PressMixin  # noqa: F401
@@ -1058,8 +1059,10 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
             self.log(f'Dropped {dropped} queued key press(es) from before the reconnect')
 
     def reader_loop(self, panel):
+        couch = CouchInput()
         try:
             while not self.stop.is_set() and panel is self.panel:
+                couch.expire()
                 for line in panel.read_lines():
                     if self.note_answer(panel, line):  # AD_WIFI_* and AD_LINK_*: for wifi_ask
                         continue
@@ -1072,7 +1075,10 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                         except ValueError:
                             continue
                         if isinstance(message, dict):
-                            daemon_messages.handle(self, panel, message)
+                            if message.get('type') == 'couch':
+                                couch.receive(self, panel, message)
+                            else:
+                                daemon_messages.handle(self, panel, message)
                     elif self.args.verbose and line:
                         self.log('Panel: ' + line[:200])
         except Exception as exc:
@@ -1082,6 +1088,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                 self.log(f'{link} disconnected: {exc if isinstance(exc, OSError) else repr(exc)}')
                 self.publish_runtime(False, exc, force=True)
         finally:
+            couch.release()
             self.fail_link(panel)
 
     JOBS = {  # the first item of a queued job -> the method that gets the rest of it

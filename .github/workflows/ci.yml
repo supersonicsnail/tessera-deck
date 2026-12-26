@@ -128,7 +128,7 @@ jobs:
           esp/main/ui/ambient.cpp esp/main/ui/board_defaults.cpp esp/main/ui/boot.cpp esp/main/ui/discord.cpp
           esp/main/ui/drawer.cpp esp/main/ui/fast_draw.cpp esp/main/ui/key_swipe.cpp esp/main/ui/keys.cpp
           esp/main/ui/logo.cpp esp/main/ui/mixer.cpp esp/main/ui/notice.cpp esp/main/ui/rail.cpp
-          esp/main/ui/spotify.cpp esp/main/ui/status.cpp esp/main/ui/t3_list.cpp esp/main/ui/t3_thread.cpp
+          esp/main/ui/couch.cpp esp/main/ui/spotify.cpp esp/main/ui/status.cpp esp/main/ui/t3_list.cpp esp/main/ui/t3_thread.cpp
           esp/main/ui/todo.cpp esp/main/ui/ui.cpp esp/main/ui/view_pictures.cpp esp/main/ui/widgets.cpp esp/main/ui/a8_font.c
       - name: Check the board's display and drawing sources
         run: >

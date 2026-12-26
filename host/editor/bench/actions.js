@@ -256,6 +256,10 @@ export function setScreen(id, shown) {
     say(`${name} always stays`);
     return animate();
   }
+  if (shown && !bench.shownScreens.has(id) && bench.shownScreens.size + (bench.config.panel?.shortcuts?.length || 0) >= 7) {
+    say('The sidebar is full. Hide a screen first.');
+    return animate();
+  }
   commit({ config: model.setScreen(bench.config, id, shown) }, `${name} is ${shown ? 'on your panel' : 'hidden'}`);
   click();
 }

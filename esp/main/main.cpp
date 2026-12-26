@@ -717,6 +717,7 @@ static void send_info(void)
     number("imgSize", deck_image_size(grid.cols));
     number("imgHas", 1);
     number("imgBpp", 3);
+    number("couch", 1);
     number("railMax", DECK_RAIL_MAX);
     number("fadersMax", DECK_FADERS_MAX);
     number("t3Max", DECK_T3_MAX);  /* the T3 screen; the host sends AD_T3 only to a panel that has it */
@@ -743,7 +744,7 @@ static void json_request(const char *line)
 
 static bool show_view(const char *wanted)
 {
-    static const char *const names[] = {"keys", "t3", "mixer", "status", "todo", "discord", "spotify"};
+    static const char *const names[] = {"keys", "t3", "mixer", "status", "todo", "discord", "spotify", "couch"};
     if (!strcmp(wanted, "agents")) wanted = "t3";  /* an older host's name for the T3 screen */
     for (int view = 0; view < static_cast<int>(std::size(names)); ++view) {
         if (strcmp(wanted, names[view])) continue;

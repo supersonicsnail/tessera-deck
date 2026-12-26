@@ -304,6 +304,8 @@ try {
   await page.getByRole('button', {name: 'Show it'}).click();
   check(await spot('Discord').count() === 1, 'Sidebar: a hidden screen can be shown from its page');
   await page.getByRole('button', {name: 'Customize the sidebar'}).click();
+  await page.getByRole('button', {name: 'Show Couch', exact: true}).click();
+  await page.getByRole('button', {name: 'Hide Couch', exact: true}).click();
   await page.getByRole('button', {name: 'Hide Discord', exact: true}).click();
   await page.getByRole('button', {name: 'Hide To-do', exact: true}).click();
   await page.getByRole('button', {name: 'Show Discord', exact: true}).waitFor();

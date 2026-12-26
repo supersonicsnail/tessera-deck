@@ -150,6 +150,19 @@ The rail on the left of the panel switches between your keys, your **T3 Code** t
 - A shortcut opens a page of any profile, or runs steps like a key without leaving the screen you are on (copy the steps from one of your keys and give it a name). It can use any icon from the library. After a page shortcut, a tap on Keys takes you back. Step shortcuts need panel firmware 0.6.3 or later.
 - To set what a screen shows, click that screen in the editor's rail.
 
+### Couch mode
+
+In Workbench, type **show couch** or move the **Couch** tile onto the panel. In the classic editor, open **Panel → Sidebar**, show **Couch** and press **Apply**. If all seven places are taken, hide another screen first. Update both the Windows app and panel firmware to a version with Couch support.
+
+Open **Couch** on the panel. Input goes directly to the active Windows window over the existing USB or paired Wi-Fi connection.
+
+- Slide one finger to move the pointer. Tap briefly to click. Tap the speed setting to cycle through Slow, Normal and Fast.
+- Swipe vertically in the **Scroll** strip. For a drag, point at the item, tap **Drag**, then slide one finger on the pad. Lift to drop. Tap **Drag** again to cancel before starting.
+- Tap **Keyboard** for typing. **Shift**, **Ctrl** and **Alt** apply to the next key, one modifier at a time. **#+=** switches to symbols. Hold Backspace, Delete, arrows or volume buttons to repeat.
+- **Alt+Tab** switches windows. **Desktop** toggles the desktop. **Play** toggles playback. The top row stays available when typing.
+
+The panel ignores multi-finger strokes. A lost connection releases a drag. While a macro is typing, Couch input is discarded so it cannot redirect the macro. Some games and elevated apps may ignore simulated Windows input.
+
 ### Fixed keys and quick settings
 
 On the 7 × 4 grid, swipe left or right over the top three rows. The bottom seven slots stay in place across the profile.

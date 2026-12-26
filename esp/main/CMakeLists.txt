@@ -29,6 +29,7 @@ idf_component_register(
         "ui/todo.cpp"
         "ui/discord.cpp"
         "ui/spotify.cpp"
+        "ui/couch.cpp"
         "ui/ambient.cpp"
         "ui/boot.cpp"
         "ui/notice.cpp"
