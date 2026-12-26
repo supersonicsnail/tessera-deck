@@ -1,6 +1,5 @@
 """The bundled Chrome screen: shown when Chrome is in front, complete and consistent."""
 import json
-import shutil
 import unittest
 from unittest.mock import patch
 
@@ -54,19 +53,6 @@ class ChromeProfileTests(unittest.TestCase):
         daemon = host_support.mock_daemon(no_focus=False)
         shown = {'exe': 'chrome.exe', 'title': 'new tab - google chrome', 'processes': ['chrome.exe']}
         with patch.object(deck, 'foreground_context', return_value=shown):
-            daemon.focus_tick()
-        self.assertEqual(daemon.jobs.get_nowait(), ('focus-profile', 'Chrome'))
-
-    def test_on_linux_chrome_with_a_claude_tab_and_a_claude_child_stays_on_chrome(self):
-        """Linux names programs without .exe: the window's own program must still win over a title or a child."""
-        from platform_linux import input as linux_input
-        path = host_support.FOLDER / 'profiles.default.linux.json'
-        shutil.copyfile(ROOT / 'host/profiles.default.linux.json', path)
-        daemon = host_support.mock_daemon(path, no_focus=False)
-        shown = {'exe': 'chrome', 'title': 'claude - google chrome', 'processes': ['chrome', 'claude']}
-        with patch.object(deck, 'foreground_context', return_value=shown), \
-                patch.object(deck, 'matches_foreground', linux_input.matches_foreground), \
-                patch.object(deck, 'is_neutral_window', linux_input.is_neutral_window):
             daemon.focus_tick()
         self.assertEqual(daemon.jobs.get_nowait(), ('focus-profile', 'Chrome'))
 

@@ -3,7 +3,7 @@ slow or unreachable Google never holds up a key press.
 
 Settings live next to profiles.json in todo.local.json, readable by this user only:
   {"client_id": "...apps.googleusercontent.com", "client_secret": "<sealed>", "token": "<sealed refresh token>"}
-Secrets are sealed with the system's secret store (Windows DPAPI, Linux keyring), like the T3 sign-in, and never go into
+Secrets are sealed with the system's secret store (DPAPI), like the T3 sign-in, and never go into
 profiles.json.
 
 To the panel (protocol in esp/main/deck_model.h):

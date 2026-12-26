@@ -1,10 +1,8 @@
-"""The script types a script step can run, and how a script path is written. Shared by every system; what runs each type
-is platform_windows/programs.py (py launcher, cmd, AutoHotkey ...) or platform_linux/scripts.py (python3, bash, node ...)."""
+"""The script types a script step can run, and how a script path is written. What runs each type
+is in platform_windows/programs.py (py launcher, cmd, AutoHotkey ...)."""
 import re
 
-from platform_support import load
-
-SCRIPT_SUFFIXES = ('.py', '.pyw', '.ps1', '.bat', '.cmd', '.ahk', '.js') + load('labels').SCRIPT_EXTRA_SUFFIXES
+SCRIPT_SUFFIXES = ('.py', '.pyw', '.ps1', '.bat', '.cmd', '.ahk', '.js')
 BATCH_SUFFIXES = ('.bat', '.cmd')
 SCRIPT_VARIABLE = re.compile(r'%([^%\s]+)%')  # %NAME% only: $NAME is a legal folder name, so expandvars is not used
 

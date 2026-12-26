@@ -1,5 +1,4 @@
 """PC state binding: mic/speaker/media flags, label variables and the audio action; no audio hardware."""
-import os
 import copy
 import importlib.util
 import sys
@@ -136,14 +135,10 @@ class AudioControlTests(unittest.TestCase):
             win_audio.control_audio('app:Discord.exe', 'toggle')
         self.assertFalse(first_state['muted'] or second_state['muted'])
 
-    def test_a_program_name_needs_exe_on_windows_only(self):
-        action = {'target': 'app:firefox'}
-        if os.name == 'nt':
-            with self.assertRaises(ValueError):
-                pc_state.check_audio(action)
-        else:
-            pc_state.check_audio(action)
-            pc_state.check_audio({'target': 'app:Firefox.exe'})  # a Windows profile still validates
+    def test_a_program_name_needs_exe(self):
+        pc_state.check_audio({'target': 'app:Firefox.exe'})
+        with self.assertRaises(ValueError):
+            pc_state.check_audio({'target': 'app:firefox'})
 
     def test_audio_actions_are_validated(self):
         for good in ({'target': 'mic'}, {'target': 'speaker', 'op': 'volume', 'value': 30},

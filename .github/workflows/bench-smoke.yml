@@ -4,8 +4,7 @@ on:
   push:
     branches: [main]
     paths: &paths
-      - 'host/editor/bench/**'
-      - 'host/profiles.default.json'
+      - 'host/**'  # the page, and the PC's side of it
       - 'vendor/lucide/**'
       - 'tests/bench_smoke/**'
       - '.github/workflows/bench-smoke.yml'

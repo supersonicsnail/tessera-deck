@@ -17,7 +17,6 @@ import firmware_update as fw
 import panel_serial
 from tessera_app import Editor
 from panel_serial import DeviceRejected
-import platform_marks
 
 SUPPORTED = (5,)
 
@@ -330,7 +329,7 @@ class EditorFirmwareTests(unittest.TestCase):
                 asked.append(port)
                 return {'boardId': 'x'} if port == 'COM9' else None
         self.assertEqual(self.port_with(installed, ['COM7', 'COM9'], Answers(), {'TESSERA_PORT': 'COM8'}), 'COM8')
-        name = '/dev/ttyACM3' if host_runtime.IS_LINUX else 'COM3'
+        name = 'COM3'
         host_runtime.pin_port(self.folder, name)
         self.assertEqual(self.port_with(installed, ['COM7', 'COM9'], Answers()), name)
         self.assertEqual(asked, [])
@@ -340,30 +339,9 @@ class EditorFirmwareTests(unittest.TestCase):
         host_runtime.pin_port(self.folder, '')
         self.assertEqual(self.port_with(installed, ['COM7', 'COM9'], Answers()), 'COM9')
 
-    @platform_marks.linux_only
-    def test_the_port_list_has_usb_devices_and_the_links_to_them_but_not_the_other_serial_ports(self):
-        links = self.folder / 'dev'
-        (links / 'serial/by-id').mkdir(parents=True)
-        (links / 'ttyTesseraDeck').symlink_to('/dev/ttyUSB0')
-        (links / 'serial/by-id/usb-1a86_USB_Serial-if00-port0').symlink_to('/dev/ttyUSB0')
-        (links / 'modem').symlink_to('/dev/ttyS0')  # a link to a port that is not a USB device
-        (links / 'ttyUSB0').write_text('')  # a file, not a link
-        listed = [SimpleNamespace(device='/dev/ttyS0', vid=None, description='n/a'),
-                  SimpleNamespace(device='/dev/ttyUSB0', vid=0x1A86, description='USB Serial')]
-        real = Path
-
-        def moved(*parts):  # /dev is the folder made above
-            path = real(*parts)
-            return links / path.relative_to('/dev') if path.is_relative_to('/dev') else path
-        with patch('serial.tools.list_ports.comports', return_value=listed), patch('tessera_app.Path', moved):
-            ports = self.editor.usb_ports()['ports']
-        self.assertEqual([item['port'] for item in ports],
-                         ['/dev/ttyUSB0', str(links / 'ttyTesseraDeck'), str(links / 'serial/by-id/usb-1a86_USB_Serial-if00-port0')])
-        self.assertTrue(all(item['panel'] for item in ports))
-
     def test_a_port_chosen_while_the_variable_is_set_is_saved_and_said_not_to_count(self):
         import host_runtime
-        name = '/dev/ttyACM3' if host_runtime.IS_LINUX else 'COM3'
+        name = 'COM3'
         with patch('serial.tools.list_ports.comports', return_value=[]), patch.dict('os.environ', {'TESSERA_PORT': 'COM8'}):
             self.assertEqual(self.editor.command('usb-ports', {})['variable'], 'COM8')
             answer = self.editor.command('usb-port-pin', {'port': name})
@@ -375,7 +353,7 @@ class EditorFirmwareTests(unittest.TestCase):
 
     def test_a_pinned_port_that_does_not_open_is_named_as_the_pinned_one(self):
         import host_runtime
-        name = '/dev/ttyACM3' if host_runtime.IS_LINUX else 'COM3'
+        name = 'COM3'
 
         def gone(port):
             raise fw.InstallError(f'{port} could not be opened: no such port')
@@ -395,16 +373,16 @@ class EditorFirmwareTests(unittest.TestCase):
 
     def test_the_usb_port_dialog_pins_a_port_and_starts_the_host_again(self):
         import host_runtime
-        name = '/dev/ttyACM3' if host_runtime.IS_LINUX else 'COM3'
+        name = 'COM3'
         listed = [SimpleNamespace(device=name, vid=0x303A, description='USB JTAG/serial debug unit'),
                   SimpleNamespace(device=name[:-1] + '5', vid=0x0403, description='FT232R')]
         with patch('serial.tools.list_ports.comports', return_value=listed), patch.dict('os.environ'):
             os.environ.pop('TESSERA_PORT', None)
             state = self.editor.command('usb-ports', {})
             self.assertIsNone(state['pinned'])
-            self.assertEqual([(item['port'], item['panel']) for item in state['ports'] if '/by-id/' not in item['port']],
+            self.assertEqual([(item['port'], item['panel']) for item in state['ports']],
                              [(name, True), (name[:-1] + '5', False)])
-            answer = self.editor.command('usb-port-pin', {'port': f' {name} ' if host_runtime.IS_LINUX else name.lower()})
+            answer = self.editor.command('usb-port-pin', {'port': f' {name.lower()} '})
             self.assertEqual(answer['pinned'], name)
             self.assertIn(name, answer['message'])
             self.assertEqual(host_runtime.pinned_port(self.folder), name)

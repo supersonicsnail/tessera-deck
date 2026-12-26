@@ -21,13 +21,12 @@ class RepoHygieneTests(unittest.TestCase):
             missing = {name for name in called if not re.search(r'\b' + name + r'\s*\(\s*\)\s*\{', read(stub))}
             self.assertFalse(missing, f'{stub} lacks stubs for {sorted(missing)}')
 
-    def test_the_bug_report_form_asks_linux_users_for_what_triage_needs(self):
+    def test_the_bug_report_form_asks_for_what_triage_needs(self):
         form = read('.github/ISSUE_TEMPLATE/bug_report.yml')
         field = re.search(r'- type: input\s+id: (?:os|windows)\s+attributes:\s+label: (.+)\s+description: (.+)', form)
         self.assertIsNotNone(field)
-        self.assertEqual(field.group(1), 'Operating system')
-        for word in ('winver', 'distro', 'X11', 'Wayland'):
-            self.assertIn(word, field.group(2))
+        self.assertEqual(field.group(1), 'Windows version')
+        self.assertIn('winver', field.group(2))
         # The status line shows the firmware version only while a panel is connected.
         self.assertIn('when the panel is connected', form)
 

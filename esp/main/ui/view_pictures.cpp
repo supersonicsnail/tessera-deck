@@ -240,10 +240,19 @@ void pictures_open() {
     heal.strip = 0;
     heal.wait = 4;
 }
+/* The smallest object that holds both, on the same screen: `a` itself, or the nearest of its parents. */
+static lv_obj_t *holding_both(lv_obj_t *a, lv_obj_t *b) {
+    for (; lv_obj_get_parent(a); a = lv_obj_get_parent(a))
+        for (lv_obj_t *at = b; at; at = lv_obj_get_parent(at))
+            if (at == a) return a;
+    return a;
+}
 /* `obj`, on the glass and changed all over with nothing marked, drawn a strip a scan from the top: whole, it could take
- * longer than a scan. Anything not showing is only marked, as LVGL would. */
+ * longer than a scan. Anything not showing is only marked, as LVGL would. A sweep still under way has nothing else marked
+ * for what it has not reached: the new one covers both (a screen just opened, then a part of it built again). */
 void draw_in_strips(lv_obj_t *obj) {
     if (idle_running() && lv_obj_is_visible(obj)) {
+        if (sweep_over.obj && lv_obj_is_visible(sweep_over.obj)) obj = holding_both(obj, sweep_over.obj);
         sweep_over.obj = obj;
         sweep_over.strip = 0;
     } else

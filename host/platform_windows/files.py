@@ -1,4 +1,4 @@
-"""File permissions on Windows (the Linux counterpart is platform_linux/files.py with the same functions)."""
+"""File permissions on Windows."""
 import os
 import subprocess
 from pathlib import Path

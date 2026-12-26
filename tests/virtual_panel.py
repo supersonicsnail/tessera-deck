@@ -88,7 +88,7 @@ class VirtualPanel:
         self.dropped_to_panel = 0  # bytes the host sent while the panel was restarting
         env_vars = {
             'SIM_DIR': str(self.dir), 'SIM_CONTROL': self.control_name, 'SIM_SEED': str(seed),
-            'SIM_FORMAT_MS': str(format_ms),
+            'SIM_FORMAT_MS': str(format_ms), 'SIM_PARTITIONS': str(ROOT / 'esp' / 'partitions.csv'),
         }
         if speed:
             env_vars['SIM_SPEED'] = str(speed)
@@ -203,7 +203,8 @@ class VirtualPanel:
                 self.boots[-1]['crash'] = True
             recent = [b for b in self.boots if time.time() - b['started'] < 20]
             if len(recent) > self.max_restarts:
-                self.failed = f'restarted {len(recent)} times in 20 s (last exit {code})'
+                said = (self.dir / 'stderr.log').read_text(errors='replace').strip().splitlines()[-1:]
+                self.failed = f'restarted {len(recent)} times in 20 s (last exit {code}): {"".join(said)}'
                 return
             time.sleep(0.05)  # the chip's reset and boot, roughly
             with self._lock:  # stop must see the replacement process if a restart has begun

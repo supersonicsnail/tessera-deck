@@ -1,5 +1,4 @@
 """Dependency sync, shortcut and uninstall behaviour of the setup tool, without touching pip or the real Desktop."""
-import os
 import json
 from pathlib import Path
 import re
@@ -14,8 +13,8 @@ from repo import ROOT, temp_folder
 import setup_tool
 from platform_marks import windows_only
 
-AUTOSTART = 'start with Windows' if os.name == 'nt' else 'start with the desktop'  # what uninstall reports
-SHORTCUT = 'Desktop shortcut' if os.name == 'nt' else 'application menu entry'
+AUTOSTART = 'start with Windows'  # what uninstall reports
+SHORTCUT = 'Desktop shortcut'
 
 
 class EnsureTests(unittest.TestCase):
@@ -90,11 +89,9 @@ class EnsureTests(unittest.TestCase):
                 self.assertIn(reason, text)
                 self.assertNotIn('internet', text)
 
-    def test_x64_and_linux_pythons_install(self):
-        for windows, platform in ((True, 'win-amd64'), (False, 'linux-x86_64'), (False, 'linux-aarch64')):
-            with self.subTest(platform), patch.object(setup_tool, 'IS_WINDOWS', windows), \
-                    patch.object(setup_tool.sysconfig, 'get_platform', return_value=platform):
-                self.assertTrue(self.ensure(works=False))
+    def test_an_x64_python_installs(self):
+        with patch.object(setup_tool, 'IS_WINDOWS', True), patch.object(setup_tool.sysconfig, 'get_platform', return_value='win-amd64'):
+            self.assertTrue(self.ensure(works=False))
 
     def test_the_decision_function(self):
         self.assertIsNone(setup_tool.needs_install('a', 'a', True))
@@ -294,12 +291,6 @@ class SensorsTaskTests(unittest.TestCase):
 
     def test_no_schtasks_program_counts_as_no_task(self):
         self.assertFalse(self.ask(error=FileNotFoundError(2, 'The system cannot find the file specified'))[0])
-
-    def test_linux_runs_nothing(self):
-        from platform_linux import sensors
-        with patch('subprocess.run') as run:
-            self.assertFalse(sensors.sensors_task_exists())
-        run.assert_not_called()
 
 
 class DiagnosticsTests(unittest.TestCase):

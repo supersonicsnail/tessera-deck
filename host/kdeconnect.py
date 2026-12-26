@@ -1,9 +1,8 @@
 """Other devices of the user that KDE Connect has paired (a phone, a laptop): their media player and its volume.
 
-KDE Connect's daemon (`kdeconnectd`) is on a D-Bus as org.kde.kdeconnect: the session bus on Linux, a bus of its own on
+KDE Connect's daemon (`kdeconnectd`) is on a D-Bus as org.kde.kdeconnect: a bus of its own on
 Windows. A device that can be controlled has an `mprisremote` object with the player's `volume` (writable), `isPlaying`,
-`title` and `artist`, and a `sendAction` method. What is asked is the same on both systems; the platform modules
-(platform_linux/remote.py, platform_windows/remote.py) only bring the bus. Without KDE Connect the list is simply empty.
+`title` and `artist`, and a `sendAction` method. platform_windows/remote.py brings the bus. Without KDE Connect the list is simply empty.
 
 The four calls the shared code uses (host/remote_devices.py): list_devices, read_device, write_volume, send_action.
 """

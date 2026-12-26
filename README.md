@@ -13,7 +13,6 @@
   <img alt="60 fps on the board" src="https://img.shields.io/badge/display-60%20fps%20on%20the%20board-35D07F">
   <img alt="1280 x 800, 7 x 4 keys" src="https://img.shields.io/badge/screen-1280%C3%97800%20%C2%B7%207%C3%974%20keys-5AA9FF">
   <img alt="Windows 10/11" src="https://img.shields.io/badge/host-Windows%2010%2F11-0078D4?logo=windows&logoColor=white">
-  <img alt="Linux" src="https://img.shields.io/badge/host-Linux-FCC624?logo=linux&logoColor=black">
   <img alt="ESP-IDF 6.1" src="https://img.shields.io/badge/ESP--IDF-6.1-E7352C?logo=espressif&logoColor=white">
   <img alt="LVGL 9.6" src="https://img.shields.io/badge/LVGL-9.6-2C3E50">
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue">
@@ -23,7 +22,7 @@
   <img src="docs/images/hero.png" alt="The panel's main page: a clock, CPU and T3 Code widgets across the top, then 21 keys for apps, media, the microphone, lights and builds, with the side rail for Keys, T3, To-do, Mixer and PC" width="860">
 </p>
 
-This is a fork of [Tessera](https://github.com/catorendal-a11y/tessera-deck), rebuilt for one hardware setup: the **Waveshare ESP32-P4-WIFI6-DB** board with the **Waveshare 10.1-inch DSI touchscreen**, turned to landscape at 1280 × 800. Instead of scaling up the original 6 × 3 layout, every screen is laid out for the bigger glass: 28 keys per page (7 × 4), wide widget keys, and screens for your [T3 Code](https://github.com/pingdotgg/t3code) threads, a to-do list, Discord voice controls, a sound mixer and the PC's readings. You set it up in a drag-and-drop editor on Windows or Linux. No soldering, no account, no cloud.
+This is a fork of [Tessera](https://github.com/catorendal-a11y/tessera-deck), rebuilt for one hardware setup: the **Waveshare ESP32-P4-WIFI6-DB** board with the **Waveshare 10.1-inch DSI touchscreen**, turned to landscape at 1280 × 800. Instead of scaling up the original 6 × 3 layout, every screen is laid out for the bigger glass: 28 keys per page (7 × 4), wide widget keys, and screens for your [T3 Code](https://github.com/pingdotgg/t3code) threads, a to-do list, Discord voice controls, a sound mixer and the PC's readings. You set it up in a drag-and-drop editor on Windows. No soldering, no account, no cloud.
 
 ## Where it stands
 
@@ -70,10 +69,10 @@ The [roadmap](docs/ROADMAP.md) lists what is not done yet.
 | [Waveshare ESP32-P4-WIFI6-DB](https://docs.waveshare.com/ESP32-P4-WIFI6-DB) (the unsoldered `-U` variant works) | ESP32-P4 v3.x with 32 MB PSRAM and 32 MB flash. Its USB-C port is a CH343 USB-UART bridge; Tessera talks to the PC through it. The ESP32-C5 on the board is the Wi-Fi radio ([Wi-Fi link](docs/WIFI.md)). |
 | [Waveshare 10.1-DSI-TOUCH-A](https://www.waveshare.com/wiki/10.1-DSI-TOUCH-A) | 10.1-inch IPS, 800 × 1280 (JD9365, two MIPI-DSI lanes), shown turned to landscape as 1280 × 800. 10-point touch (GT9271). The backlight is set over I2C. |
 
-The screen connects to the board's MIPI-DSI connector with the flat cable that comes with it. You also need a USB-C cable that carries data, and a PC with Windows 10/11 or Linux (X11, or KDE Plasma or GNOME on Wayland). [The board guide](docs/WS10.md) has the pins and what was checked on the hardware.
+The screen connects to the board's MIPI-DSI connector with the flat cable that comes with it. You also need a USB-C cable that carries data, and a PC with Windows 10/11. [The board guide](docs/WS10.md) has the pins and what was checked on the hardware.
 
 > [!NOTE]
-> No other board or screen is supported in this fork. For the original 7-inch boards, use [upstream Tessera](https://github.com/catorendal-a11y/tessera-deck). macOS is not supported, and Wayland desktops other than Plasma and GNOME only partly ([Tessera on Linux](docs/LINUX.md)).
+> No other board or screen is supported in this fork. For the original 7-inch boards, use [upstream Tessera](https://github.com/catorendal-a11y/tessera-deck). The PC program runs on Windows only. The Linux version is no longer kept up; it is archived on the branch [`archive/linux-support`](https://github.com/supersonicsnail/tessera-deck/tree/archive/linux-support).
 
 ## Quick start
 
@@ -98,22 +97,6 @@ mkdir Tessera
 tar -xf tessera-host.zip -C Tessera --strip-components=1
 Tessera\Tessera.cmd
 ```
-
-### Quick start on Linux
-
-The host runs in an X11 session, or in a Wayland session on KDE Plasma or GNOME.
-
-Unpack the release zip and run `./Tessera.sh`. It needs Python 3.12 or newer with `venv`, `xdotool` and `xclip`. Click the tray icon to open the editor.
-
-  ```
-  curl -L -o tessera-host.zip https://github.com/supersonicsnail/tessera-deck/releases/latest/download/tessera-host.zip
-  unzip -q tessera-host.zip && mv tessera-v* Tessera
-  ./Tessera/Tessera.sh
-  ```
-
-Add your user to the group `uucp` (Arch) or `dialout` (Debian, Ubuntu) and log in again, so it may open serial ports. Then continue with step 2 above.
-
-A Wayland session needs other tools than `xdotool` and `xclip`. On GNOME, window actions and smart profiles also need Tessera's extension for GNOME Shell (marked for GNOME 51 only), which `./Tessera.sh --gnome-extension` or `tessera --gnome-extension` installs. [Tessera on Linux](docs/LINUX.md#wayland) has the full list, the tray menu and what differs from Windows.
 
 ### Updating
 
@@ -141,11 +124,11 @@ See [all features](docs/FEATURES.md).
 
 ```mermaid
 flowchart LR
-    subgraph PC["PC: Windows or Linux"]
+    subgraph PC["PC: Windows"]
         Editor["Editor (WebView2 or a browser tab)"] -->|profiles.json| Host
         Tray["Tray app"] --> Host
         CLI["deckctl / hooks"] -->|loopback API| Host
-        Sensors["Windows counters, Libre Hardware Monitor<br/>or hwmon on Linux"] --> Host
+        Sensors["Windows counters, Libre Hardware Monitor"] --> Host
         Host["tesserad: the host<br/>actions, profiles, sensors"]
     end
     Host <-->|"USB serial, or Wi-Fi<br/>(encrypted, paired)"| Panel["ESP32-P4 panel, 10.1-inch<br/>LVGL UI, touch, 60 fps"]
@@ -162,7 +145,6 @@ The host is the only owner of the USB port. It sends the page to the panel, rece
 |---|---|
 | [Features](docs/FEATURES.md) | Everything Tessera does |
 | [Install](docs/INSTALL.md) | Start options, flashing from source |
-| [Tessera on Linux](docs/LINUX.md) | The tools the Linux host needs and what differs from Windows |
 | [Using Tessera](docs/USING.md) | Actions, gauges, sensors, scripts, troubleshooting |
 | [Plugins](docs/PLUGINS.md) | Write your own integration |
 | [Serial protocol](docs/PROTOCOL.md) | What the host and the panel say to each other |

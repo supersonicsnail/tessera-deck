@@ -30,6 +30,8 @@ def host_label(text):
     return text.encode('utf-8')[:24].decode('utf-8', 'ignore')
 
 
+CLOCK = '2026-12-10T10:08:00'  # what the panel's clock shows: the same in every run, or no two pictures would match
+SETTLE_MS = 600  # of panel time before each picture: a fixed time, as a playing song never stops moving
 LONG = 'Extraordinarily long label that will not fit'
 WIDE_LAYOUT = {'grid': [7, 4], 'buttons': [
     {'id': i + 1, 'label': host_label(label), 'icon': icon, 'color': color}
@@ -68,24 +70,35 @@ def icon_page(label, offset=0):
          'color': '#35D07F' if (i + offset) % 2 else '#4DA3FF'} for i in range(1, 29)]}
 
 
+def box_of(panel, text):
+    """Where the clickable thing showing `text` is; the panel ends a title that is too long with "...". A scene whose
+    button is gone is an error: skipped, it would be missing from the pictures without a word."""
+    for _ in range(20):
+        tree = panel.ui_tree()
+        for item in tree:
+            shown = item.get('text') or ''
+            if shown == text or (len(shown) > 6 and shown.endswith('...') and text.startswith(shown[:-3].rstrip())):
+                return panel.find(shown, tree)
+        panel.sleep(100)
+    raise RuntimeError(f'nothing on the panel shows {text!r}')
+
+
 def scenes(panel, link):
     """(name, what it shows): each step sets the screen up; the photo is taken after it settles."""
     yield 'deck', 'the default page with no PC connected'
     send(link, vp.HEARTBEAT)
-    send(link, f'AD_TIME {time.strftime("%Y-%m-%dT%H:%M:%S")} 0')
+    send(link, f'AD_TIME {CLOCK} 0')
     send(link, 'AD_CONTEXT ' + json.dumps({'profile': 'Work', 'page': 'Main', 'canBack': True}), wait='AD_CONTEXT')
     yield 'deck-linked', 'a PC connected: clock, profile and page names, back key'
-    box = panel.find('Build')
-    if box:
-        panel.touch(vp.center(box))
-        panel.sleep(60)
-        yield 'key-held', 'a finger on Build (pressed state)'
-        panel.touch()
-        panel.sleep(100)
-        yield 'key-pending', 'Build pressed, waiting for the PC to answer'
-        send(link, 'AD_FEEDBACK ok 1')
-        panel.sleep(150)
-        yield 'key-ok', 'the PC answered OK'
+    panel.touch(vp.center(box_of(panel, 'Build')))
+    panel.sleep(60)
+    yield 'key-held', 'a finger on Build (pressed state)'
+    panel.touch()
+    panel.sleep(100)
+    yield 'key-pending', 'Build pressed, waiting for the PC to answer'
+    send(link, 'AD_FEEDBACK ok 1')
+    send(link, vp.HEARTBEAT, wait='{"type":"info"')  # the clock stands still until the answer is taken
+    yield 'key-ok', 'the PC answered OK'
     answer = layout(link, WIDE_LAYOUT)
     send(link, vp.HEARTBEAT)
     yield 'labels-hard', '28 keys with long, empty, two-line and non-ASCII labels' + (
@@ -105,7 +118,8 @@ def scenes(panel, link):
               {'id': 'firefox', 'name': 'Firefox', 'level': 100, 'muted': True, 'color': '#F2B94B'},
               {'id': 'discord', 'name': 'Discord with a long name', 'level': 0, 'color': '#7C8CF8'},
               {'id': 'mic', 'name': 'Microphone', 'level': 80, 'mic': True, 'color': '#FF7070'}]
-    send(link, 'AD_MIXER ' + cockpit.mixer_payload(faders))
+    send(link, 'AD_MIXER ' + cockpit.mixer_payload(faders), wait='AD_MIXER')
+    panel.sleep(SETTLE_MS)  # drawn ahead first: see LeftOver in tests/test_virtual_panel.py
     send(link, 'AD_VIEW mixer', wait='AD_VIEW')
     yield 'mixer', 'the mixer with five faders, one muted'
     raw = {'cpu_load': 37, 'cpu_temp': 91, 'ram': 62, 'disk': 95, 'gpu_load': 12, 'gpu_temp': 55, 'vram': 20,
@@ -131,7 +145,24 @@ def scenes(panel, link):
     send(link, 'AD_VIEW discord', wait='AD_VIEW')
     yield 'discord', 'Discord voice with six participants, two speaking, paging and quick-join channels'
     yield from spotify_scenes(panel, link)
-    send(link, 'AD_VIEW keys')
+    tasks = [{'id': '0000000a', 't': 'Water the plants'}, {'id': '0000000b', 't': 'Pay the bill', 's': 1, 'd': 20261209},
+             {'id': '0000000c', 't': 'Book the train to the coast and a room with a view for the long weekend', 'd': 20261210},
+             {'id': '0000000d', 't': 'Send the photos', 'x': 1}]
+    send(link, 'AD_TODO ' + json.dumps({'i': 0, 'n': 1, 'ack': 0, 'at': '10:05', 'items': tasks}, separators=(',', ':')), wait='AD_TODO')
+    send(link, 'AD_VIEW todo', wait='AD_VIEW')
+    yield 'todo', 'the to-do list: important, overdue, due today, one done'
+    send(link, 'AD_VIEW keys', wait='AD_VIEW')
+    send(link, vp.HEARTBEAT)
+    panel.sleep(300)
+    panel.swipe(650, 12, 650, 260)
+    panel.sleep(300)
+    send(link, 'AD_OUTPUT Headphones')
+    send(link, 'AD_INPUT Desk microphone')
+    panel.sleep(200)
+    box_of(panel, 'Quick settings')
+    yield 'quick-settings', 'the drawer pulled down: brightness, sound devices, past notices'
+    panel.tap(*vp.center(box_of(panel, 'Close')))
+    panel.sleep(300)
     send(link, 'AD_SCREEN ambient')
     yield 'ambient', 'the ambient clock'
     send(link, 'AD_SCREEN deck')
@@ -193,7 +224,7 @@ T3_THREADS = [
 T3_ACTIVITY = {'thread-run1': 'Running tests/test_touch.py (12 of 40 passed)',
                'thread-run2': 'Editing src/pages/index.astro', 'thread-done': 'Merged into main',
                'thread-fail': 'idf.py build: region dram0_0_seg overflowed by 312 bytes'}
-T3_QUESTION = {'questions': [{'header': 'Scrolling', 'question': 'How should long agent messages scroll on the panel?',
+T3_QUESTION = {'requestId': 'request-1', 'questions': [{'header': 'Scrolling', 'question': 'How should long agent messages scroll on the panel?',
                               'options': [{'label': 'Snapshot image (Recommended)'}, {'label': 'Plain label, redrawn'},
                                           {'label': 'Pages with arrows'}, {'label': 'Leave it for later'}]}]}
 T3_MESSAGE = """## Two ways to scroll long messages
@@ -256,45 +287,41 @@ def t3_scenes(panel, link):
     send(link, 'AD_VIEW t3', wait='AD_VIEW')
     send(link, vp.HEARTBEAT)
     panel.sleep(100)  # the clock is frozen: let the UI take the view request
-    box = panel.find(T3_THREADS[0]['title'])
-    if box:
-        panel.tap(*vp.center(box))
-        panel.sleep(60)
-        yield 't3-loading', 'the waiting thread just opened, before the host answered'
-        opened(T3_THREADS[0], T3_QUESTION, T3_MESSAGE)
-        yield 't3-question', 'its question with four options beside the latest message'
-        panel.swipe(420, 650, 420, 250, ms=300)
-        panel.sleep(600)  # let the throw settle
-        yield 't3-scrolled', 'the message scrolled up by a finger (an image moves, no text is drawn)'
-        send(link, vp.HEARTBEAT)
-        option = panel.find('Snapshot image (Recommended)')
-        if option:
-            panel.tap(*vp.center(option))
-            panel.sleep(60)
-        yield 't3-sent', 'the option tapped: the column says what was sent'
-        panel.tap(*_back_button(panel))
-        panel.sleep(60)
-    panel.sleep(100)
-    box = panel.find(T3_THREADS[1]['title'])
-    if box:
-        send(link, vp.HEARTBEAT)
-        panel.tap(*vp.center(box))
-        opened(T3_THREADS[1], None, 'Running the touch tests now. 12 of 40 pass; the rest wait for the GT9271 '
-               'register map, which I am reading from the Goodix datasheet.')
-        yield 't3-working', 'a working thread: nothing offered on the right, only Stop'
-        panel.tap(*_back_button(panel))
-        panel.sleep(60)
-    panel.sleep(100)
+    panel.tap(*vp.center(box_of(panel, T3_THREADS[0]['title'])))
+    panel.sleep(60)
+    yield 't3-loading', 'the waiting thread just opened, before the host answered'
+    opened(T3_THREADS[0], T3_QUESTION, T3_MESSAGE)
+    yield 't3-question', 'its question with four options beside the latest message'
+    panel.sleep(SETTLE_MS)
+    for y in range(650, 200, -50):  # a slow drag that stops before it lets go: a flick rolls on by how the finger was timed
+        panel.touch((420, y))
+        panel.sleep(100)
+    panel.sleep(300)
+    panel.touch()
+    yield 't3-scrolled', 'the message scrolled up by a finger (an image moves, no text is drawn)'
+    send(link, vp.HEARTBEAT)
+    panel.tap(*vp.center(box_of(panel, 'Snapshot image (Recommended)')))
+    panel.sleep(60)
+    yield 't3-sent', 'the option tapped: the column says what was sent'
+    panel.tap(*_back_button(panel))
+    panel.sleep(SETTLE_MS)
+    send(link, vp.HEARTBEAT)
+    panel.tap(*vp.center(box_of(panel, T3_THREADS[1]['title'])))
+    panel.sleep(60)
+    opened(T3_THREADS[1], None, 'Running the touch tests now. 12 of 40 pass; the rest wait for the GT9271 '
+           'register map, which I am reading from the Goodix datasheet.')
+    yield 't3-working', 'a working thread: nothing offered on the right, only Stop'
+    panel.tap(*_back_button(panel))
+    panel.sleep(SETTLE_MS)
     done = next(t for t in T3_THREADS if t['_state'] == 'done')
-    box = panel.find(done['title'])
-    if box:
-        send(link, vp.HEARTBEAT)
-        panel.tap(*vp.center(box))
-        opened(done, None, 'Merged the nightly build fix. CI is green on Windows and Linux.',
-               suggestion='Now tag a release candidate and run the release dry run')
-        yield 't3-suggested', "a finished thread: T3's suggested next message and Send"
-        panel.tap(*_back_button(panel))
-        panel.sleep(60)
+    send(link, vp.HEARTBEAT)
+    panel.tap(*vp.center(box_of(panel, done['title'])))
+    panel.sleep(60)
+    opened(done, None, 'Merged the nightly build fix. CI is green on Windows and Linux.',
+           suggestion='Now tag a release candidate and run the release dry run')
+    yield 't3-suggested', "a finished thread: T3's suggested next message and Send"
+    panel.tap(*_back_button(panel))
+    panel.sleep(SETTLE_MS)
 
 
 def _back_button(panel):
@@ -311,7 +338,8 @@ def diff(current, golden_path, out_path):
     golden = Image.open(golden_path).convert('RGB')
     if golden.size != current.size:
         return 1.0
-    delta = ImageChops.difference(current, golden).convert('L').point(lambda v: 255 if v > 8 else 0)
+    red, green, blue = ImageChops.difference(current, golden).split()  # each color by itself: as a gray, blue hardly counts
+    delta = ImageChops.lighter(ImageChops.lighter(red, green), blue).point(lambda v: 255 if v else 0)
     changed = sum(delta.histogram()[255:]) / (current.width * current.height)
     if changed:
         red = Image.new('RGB', current.size, (255, 0, 0))
@@ -356,27 +384,26 @@ def main(argv=None):
             parser.error('compare and save baselines in separate runs')
     out = prepare_output(output)
     rows, failed = [], []
-    with vp.VirtualPanel(frozen=True) as panel:  # a frozen clock: the same pictures every run
+    with vp.VirtualPanel(frozen=True) as panel:
         panel.wait_booted()
-        link = panel.serial(timeout=0.05)
-        for name, what in scenes(panel, link):
-            if not panel.settled():
-                what += ' (still animating)'
-            image = panel.screenshot(out / f'{name}.png')
-            row = {'name': name, 'what': what}
-            if args.golden:
-                golden = Path(args.golden) / f'{name}.png'
-                if golden.exists():
-                    row['changed'] = diff(image, golden, out / f'{name}-diff.png')
-                    if row['changed'] > args.threshold:
+        # The frozen clock moves on only when the frame before is drawn: the same pictures every run, on a slow PC too.
+        with panel.frame_steps(), panel.serial(timeout=0.05) as link:
+            for name, what in scenes(panel, link):
+                panel.sleep(SETTLE_MS)
+                image = panel.screenshot(out / f'{name}.png')
+                row = {'name': name, 'what': what}
+                if args.golden:
+                    golden = Path(args.golden) / f'{name}.png'
+                    if golden.exists():
+                        row['changed'] = diff(image, golden, out / f'{name}-diff.png')
+                        if row['changed'] > args.threshold:
+                            failed.append(name)
+                    else:
+                        row['changed'] = None
                         failed.append(name)
-                else:
-                    row['changed'] = None
-                    failed.append(name)
-                    print(f'Missing baseline: {golden}')
-            rows.append(row)
-            print(f'{name:18} {what}' + (f'  [{row["changed"]:.2%} changed]' if row.get('changed') is not None else ''))
-        link.close()
+                        print(f'Missing baseline: {golden}')
+                rows.append(row)
+                print(f'{name:18} {what}' + (f'  [{row["changed"]:.2%} changed]' if row.get('changed') is not None else ''))
     if args.golden:
         stale = {p.stem for p in Path(args.golden).glob('*.png')} - {row['name'] for row in rows}
         if stale:

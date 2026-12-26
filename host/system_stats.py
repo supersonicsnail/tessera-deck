@@ -158,10 +158,9 @@ class SystemStats:
         self.hwinfo = hwinfo or sensors.hwinfo_reader()
         self.lhm = lhm or LibreHardwareMonitorReader()
         frequency = psutil.cpu_freq()
-        self.native_sensors = counters is None and sensors.NATIVE_SENSORS  # Linux: hwmon, the amdgpu files and nvidia-smi
+        self.native_sensors = counters is None and sensors.NATIVE_SENSORS
         self.counters = counters or sensors.native_counters(frequency.max if frequency else None)
         # Tests that inject their own counters get no real graphics-driver readings unless they ask for them.
-        # The native Linux counters ask nvidia-smi themselves: a second reader would start it twice each time.
         own_gpu = counters is not None or self.native_sensors
         self.gpu = gpu if gpu is not None else GpuReaders([] if own_gpu else None)
         self.raw: dict[str, float] = {}

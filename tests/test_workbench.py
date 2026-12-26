@@ -3,7 +3,6 @@ import json
 from pathlib import Path
 import tempfile
 import threading
-import types
 import unittest
 import urllib.error
 import urllib.request
@@ -12,7 +11,6 @@ from unittest.mock import Mock, patch
 import repo  # noqa: F401  (puts host/ on the path)
 from host_support import idle_editor
 from control_api import ControlServer
-from platform_linux import editor_window
 import tessera_app
 import workbench
 
@@ -78,7 +76,7 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.get('/api/command/try-key', {'key': {'actions': COPY}})[0], 403)
 
     def test_a_key_never_types_into_the_page_itself(self):
-        self.editor.key_tester.window = None  # a browser tab, or Linux
+        self.editor.key_tester.window = None  # a browser tab
         steps = {'hotkey': {'keys': 'ctrl+z'}, 'text': {'text': 'hi'}, 'window': {'op': 'close'}, 'mouse': {'op': 'left'},
                  'clipboard': {'text': 'hi', 'paste': True}}
         with patch.object(self.editor, 'host_call') as call:
@@ -195,11 +193,6 @@ class StartTests(unittest.TestCase):
             tessera_app.main()
         run.assert_called_once_with(editor.return_value, tessera_app.make_server, tessera_app.ROOT)
 
-    def test_linux_centres_the_window(self):
-        with patch.object(editor_window, 'open_native_window', return_value=True) as opened:
-            self.assertTrue(editor_window.open_page_window('u', None, (1366, 768), Path('.')))
-        screen = types.SimpleNamespace(x=0, y=40, width=1920, height=1040)
-        self.assertEqual(opened.call_args[0][1](screen), (1366, 768, 277, 176))
 
 
 if __name__ == '__main__':

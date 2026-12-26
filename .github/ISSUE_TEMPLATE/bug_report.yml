@@ -37,8 +37,8 @@ body:
   - type: input
     id: os
     attributes:
-      label: Operating system
-      description: "On Windows, the output of winver (Win+R, type winver), for example Windows 11 24H2. On Linux, the distro and desktop, and whether the session is X11 or Wayland."
+      label: Windows version
+      description: The output of winver (Win+R, type winver), for example Windows 11 24H2.
     validations:
       required: true
   - type: textarea

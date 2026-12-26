@@ -25,7 +25,7 @@ RUN python /tmp/pick_requirements.py /tmp/requirements.lock cryptography cffi py
 COPY host/account_service.py host/config_store.py host/import_review.py host/key_grid.py host/noise_link.py host/panel_link.py \
      host/panel_serial.py host/platform_support.py host/program_name.py host/secrets_store.py host/substitution.py \
      host/t3_link.py host/t3_service.py /app/host/
-COPY host/platform_linux/__init__.py host/platform_linux/files.py host/platform_linux/labels.py /app/host/platform_linux/
+COPY host/platform_windows/__init__.py host/platform_windows/files.py host/platform_windows/labels.py /app/host/platform_windows/
 COPY docker/t3-bridge/bridge.py /app/bridge.py
 
 RUN useradd --system --uid 10001 --home-dir /data bridge && mkdir -p /data && chown bridge /data \

@@ -1,12 +1,7 @@
 """Plugin secrets at rest: settings named like a password are stored encrypted for the current user.
 
 Windows DPAPI (platform_windows/secrets.py) ties the value to this user's login, so profiles.json and its backups
-hold "$(dpapi:<base64>)" instead of the token. On Linux the value goes to the system keyring and the profile holds "$(keyring:<id>)"
-(platform_linux/secrets.py). The plain value exists only in the plugin's environment.
-
-A keyring that is still locked (auto-login, or a host that starts before the desktop unlocks it) gives no value.
-PluginManager then holds the plugin back as 'waiting' and reads again every minute, so the plugin never starts
-without a secret the user did enter. The read runs in a thread, because a locked keyring waits for its unlock prompt.
+hold "$(dpapi:<base64>)" instead of the token. The plain value exists only in the plugin's environment.
 """
 from __future__ import annotations
 
@@ -14,7 +9,7 @@ from import_review import SECRET_SETTING
 from platform_support import load
 
 PREFIX, SUFFIX = '$(dpapi:', ')'
-KEYRING_PREFIX = '$(keyring:'
+KEYRING_PREFIX = '$(keyring:'  # from the Linux version, in an old export: never opened, and never taken for the secret itself
 
 
 def is_secret(name) -> bool:
@@ -26,7 +21,7 @@ def is_sealed(value) -> bool:
 
 
 def protect(text: str) -> str:
-    """`text` in its sealed form for this system (Windows DPAPI, Linux keyring); an empty or sealed value stays as it is."""
+    """`text` in its sealed form for this system (DPAPI); an empty or sealed value stays as it is."""
     if not text or is_sealed(text):
         return text
     return load('secrets').seal(text)
@@ -35,12 +30,8 @@ def protect(text: str) -> str:
 def unprotect(value):
     """The plain value, or '' when it cannot be opened.
 
-    A DPAPI value opens only for the Windows user and PC that saved it. Anywhere else, Linux included, it gives '' and
-    the plugin starts without the secret, so it asks for it again.
-
-    A keyring value gives '' when the keyring is locked or has no entry for that id. It also gives '' on a Linux PC
-    without the keyring package or a running Secret Service, and always on Windows. In all these cases PluginManager
-    keeps the plugin waiting and tries again every minute instead of starting it with ''."""
+    A DPAPI value opens only for the Windows user and PC that saved it. Anywhere else it gives '' and
+    the plugin starts without the secret, so it asks for it again."""
     if not is_sealed(value):
         return value
     return load('secrets').unseal(value)

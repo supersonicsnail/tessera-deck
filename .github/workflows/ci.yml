@@ -27,20 +27,19 @@ jobs:
         id: diff
         shell: bash
         run: |
-          # A pull request that changes nothing the firmware is built or tested from skips the steps of the firmware
-          # jobs: host code, host tests, docs. The jobs still report, because the "Protect main" ruleset waits for
-          # their names. The host jobs always run in full.
+          # A pull request that changes nothing the firmware is built or tested from skips the firmware jobs: host code,
+          # host tests, docs. The host jobs always run in full.
           firmware=true
           paths=(
             '^esp/' '^vendor/' '^VERSION$' '^docker/t3-bridge/' '^\.github/workflows/'
-            '^tools/(fw_check|package_firmware)\.py$'
+            '^tools/(fw_check|package_firmware|vp_shots)\.py$'
             # the native tests, and the virtual panel with the tests that run on it
-            '^tests/(native|sim)/'
-            '^tests/(cache_bench|hardware_smoke|virtual_panel|fake_t3_server)\.py$'
+            '^tests/(native|sim|goldens)/'
+            '^tests/(cache_bench|hardware_smoke|virtual_panel|fake_t3_server|run_parallel)\.py$'
             '^tests/test_(virtual_panel|wifi_link|t3_bridge)\.py$'
             '^tests/(__init__|repo|fakes|host_support|test_t3_link)\.py$'  # what those tests share with the host tests
             # the host's half of the link to the panel
-            '^host/(panel_serial|host_runtime|panel_link|noise_link|account_service|t3_service|t3_link)\.py$'
+            '^host/(panel_serial|host_runtime|panel_link|noise_link|account_service|t3_service|t3_link|cockpit|firmware_update)\.py$'
           )
           if [ "${{ github.event_name }}" = pull_request ]; then
             files=$(git diff --name-only HEAD^1 HEAD)
@@ -66,35 +65,14 @@ jobs:
         run: python -m pip install -r host/requirements.txt ruff==0.17.2 pip-audit==2.10.1 coverage==7.17.0  # pinned: a new lint rule must not fail an unchanged commit
       - name: Lint (syntax errors, undefined names, unused imports, bug-prone patterns)
         run: python -m ruff check host tests tools plugins --select E9,F,B --exclude host/.venv
-      - name: Unit, editor, protocol and reliability tests (host coverage must stay at 73 %)
-        run: python tests/run_parallel.py --coverage host --omit "host/.venv/*,host/tessera_terminal.py" --fail-under 73
+      - name: Unit, editor, protocol and reliability tests (host coverage must stay at 85 %)
+        run: python tests/run_parallel.py --coverage host --omit "host/.venv/*,host/tessera_terminal.py" --fail-under 85
       - name: Editor syntax check (node --check reads only its first file, so one call per file)
         run: Get-ChildItem host/editor/*.js | ForEach-Object { node --check $_.FullName; if ($LASTEXITCODE) { exit 1 } }
       - name: Terminal self-check
         run: python host/tessera_terminal.py --check
       - name: Dependency audit
         run: python -m pip_audit --ignore-vuln CVE-2026-137940 -r host/requirements.txt  # temporary: no patched Pillow release yet; repo does not use ImageMath
-
-  host-linux:
-    name: "Linux host (Python ${{ matrix.python }}: tests that are not Windows-only)"
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python: ['3.11', '3.14']
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: ${{ matrix.python }}
-          cache: pip
-          cache-dependency-path: host/requirements.txt
-      - name: Install host dependencies
-        run: python -m pip install -r host/requirements.txt
-      - name: Install a virtual display (the tray tests start an X11 icon)
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb
-      - name: Platform-independent and Linux tests (Windows tests skip themselves; see tests/platform_marks.py)
-        run: xvfb-run -a python tests/run_parallel.py
 
   host-lock:
     name: "Windows host from the lock file (Python ${{ matrix.python }}, clean venv)"
@@ -115,35 +93,35 @@ jobs:
       - name: Unit, editor, protocol and reliability tests
         run: '& "$env:RUNNER_TEMP/venv/Scripts/python.exe" tests/run_parallel.py'
 
-  host-lock-linux:
-    name: "Linux host from the lock file (Python 3.12, clean venv)"
+  host-posix:
+    name: Host tests that Windows skips
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.12'  # the version the lock is made with, and the oldest Tessera.sh accepts
-      - name: Install host/requirements.lock with its hashes, as the first start does
-        run: |
-          python -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/python" -m pip install --require-hashes -r host/requirements.lock
-      - name: Install a virtual display (pystray connects to X11 when it is imported)
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb
-      - name: Import the packages the first start checks for (MODULE_PROBE in host/setup_tool.py)
-        run: xvfb-run -a "$RUNNER_TEMP/venv/bin/python" -c "import sys; sys.path.insert(0, 'host'); from setup_tool import MODULE_PROBE; exec(MODULE_PROBE)"
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: host/requirements.txt
+      - run: python -m pip install -r host/requirements.txt
+      - name: File permissions, ended processes, imports without the Windows libraries, the screenshot comparison
+        run: >
+          python tests/run_parallel.py --fail-on-skip
+          tests.test_claude_setup.SetupTests.test_backups_and_temp_files_are_private_and_settings_keep_their_mode
+          tests.test_deck_control_stop.ZombieTests
+          tests.test_platform_support.PlatformTests.test_the_modules_import_without_the_windows_libraries
+          tests.test_vp_shots
 
   firmware-analysis:
     name: Firmware static analysis (cppcheck)
     needs: changes
+    if: needs.changes.outputs.firmware == 'true'
     runs-on: ubuntu-latest  # not the ESP-IDF container: apt inside it could not reach the Ubuntu archive
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.changes.outputs.firmware == 'true'
       - name: Install cppcheck
-        if: needs.changes.outputs.firmware == 'true'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq cppcheck
       - name: Check the firmware sources (the generated fonts are left out)
-        if: needs.changes.outputs.firmware == 'true'
         run: >
           cppcheck --enable=warning,portability --inline-suppr --std=c++17 --error-exitcode=1 --quiet
           -I esp/main -I esp/main/ui esp/main/main.cpp esp/main/deck_model.c esp/main/deck_images.cpp esp/main/frame_bench.cpp esp/main/time_service.c esp/main/nvs_keep.c
@@ -153,13 +131,11 @@ jobs:
           esp/main/ui/spotify.cpp esp/main/ui/status.cpp esp/main/ui/t3_list.cpp esp/main/ui/t3_thread.cpp
           esp/main/ui/todo.cpp esp/main/ui/ui.cpp esp/main/ui/view_pictures.cpp esp/main/ui/widgets.cpp esp/main/ui/a8_font.c
       - name: Check the board's display and drawing sources
-        if: needs.changes.outputs.firmware == 'true'
         run: >
           cppcheck --enable=warning,portability --inline-suppr --std=c11 --error-exitcode=1 --quiet
           -I esp/components/tessera_ws10 -I esp/components/tessera_ws10/include
           esp/components/tessera_ws10/display_bench.c esp/components/tessera_ws10/frame_pipe.c esp/components/tessera_ws10/prof_sampler.c esp/components/tessera_ws10/tessera_ws10.c esp/components/tessera_ws10/turned_draw.c
       - name: Check the Wi-Fi link sources (Monocypher is vendored, checked as it is built)
-        if: needs.changes.outputs.firmware == 'true'
         run: >
           cppcheck --enable=warning,portability --inline-suppr --std=c11 --error-exitcode=1 --quiet
           -UMONOCYPHER_CPP_NAMESPACE -I esp/main -I esp/main/link
@@ -167,15 +143,14 @@ jobs:
           esp/main/link/link_store.c esp/main/link/link_watchdog.c esp/main/link/noise.c esp/main/link/monocypher.c esp/main/link/monocypher-ed25519.c
 
   firmware:
-    name: Firmware build and native LVGL tests
+    name: Firmware build
     needs: changes
+    if: needs.changes.outputs.firmware == 'true'
     runs-on: ubuntu-latest
-    container: ${{ needs.changes.outputs.firmware == 'true' && 'espressif/idf:v6.1.1' || '' }}  # no image to pull when the steps are skipped
+    container: espressif/idf:v6.1.1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.changes.outputs.firmware == 'true'
       - name: Build firmware
-        if: needs.changes.outputs.firmware == 'true'
         shell: bash
         run: |
           . $IDF_PATH/export.sh
@@ -183,23 +158,37 @@ jobs:
           idf.py -B build/idf6 build
           ls -l build/idf6/tessera.bin
       - name: Firmware checks (sizes, partition table, sdkconfig, constants shared with the host)
-        if: needs.changes.outputs.firmware == 'true'
-        shell: bash
         run: python3 tools/fw_check.py --build esp/build/idf6
       - name: Package firmware
-        if: needs.changes.outputs.firmware == 'true'
-        shell: bash
         run: python3 tools/package_firmware.py esp/build/idf6 dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: needs.changes.outputs.firmware == 'true'
         with:
           name: tessera-firmware
           path: dist/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: firmware-build  # what the update tests install; release.yml takes only tessera-firmware*
+          path: |
+            esp/build/idf6/*.bin
+            esp/build/idf6/flasher_args.json
+            esp/build/idf6/bootloader/bootloader.bin
+            esp/build/idf6/partition_table/partition-table.bin
+          if-no-files-found: error
+          retention-days: 3
+
+  native:
+    name: Native LVGL tests
+    needs: changes
+    if: needs.changes.outputs.firmware == 'true'
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.1.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Native LVGL render and model tests
-        if: needs.changes.outputs.firmware == 'true'
         shell: bash
         run: |
           . $IDF_PATH/export.sh
+          (cd esp && idf.py -B build/idf6 reconfigure >/dev/null)  # fetches LVGL
           cmake -S tests/native -B build/native -DCMAKE_BUILD_TYPE=Release
           cmake --build build/native --parallel
           build/native/test_ui build/native/out
@@ -207,8 +196,6 @@ jobs:
           TESSERA_ROTATION=90 build/native/test_ui build/native/out-r90
           TESSERA_ROTATION=270 build/native/test_ui build/native/out-r270
       - name: Image cache benchmark
-        if: needs.changes.outputs.firmware == 'true'
-        shell: bash
         run: |
           python3 -m venv /tmp/bench
           /tmp/bench/bin/pip install --quiet pyserial==3.5 psutil==7.2.2 Pillow==13.0.0  # the versions in host/requirements.lock
@@ -216,31 +203,113 @@ jobs:
           /tmp/bench/bin/python tests/cache_bench.py --exe build/native/cache_bench --grid 6x3 --check
           /tmp/bench/bin/python tests/cache_bench.py --exe build/native/cache_bench --grid 8x4 --check
 
-  virtual-panel:
-    name: Virtual panel (the firmware on Linux, under ASan and UBSan)
+  panel-build:
+    name: Virtual panel build (the firmware on Linux, with ASan and UBSan)
     needs: changes
+    if: needs.changes.outputs.firmware == 'true'
     runs-on: ubuntu-latest
-    container: ${{ needs.changes.outputs.firmware == 'true' && 'espressif/idf:v6.1.1' || '' }}
+    container: espressif/idf:v6.1.1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.changes.outputs.firmware == 'true'
       - name: Build the virtual panel
-        if: needs.changes.outputs.firmware == 'true'
         shell: bash
         run: |
           . $IDF_PATH/export.sh
-          # The firmware's sdkconfig.h and managed components (LVGL) come from esp/; the OTA tests upload the real image
-          (cd esp && idf.py -B build/idf6 build >/dev/null) && ls -l esp/build/idf6/tessera.bin
+          (cd esp && idf.py -B build/idf6 reconfigure >/dev/null)  # its sdkconfig.h and managed components (LVGL)
           cmake -S tests/sim -B build/sim-asan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSIM_SANITIZE=ON
           cmake --build build/sim-asan --parallel
           ls -l build/sim-asan/virtual_panel
-      - name: Protocol, persistence, restarts, OTA, tearing, Wi-Fi link and T3 bridge tests
-        if: needs.changes.outputs.firmware == 'true'
-        shell: bash
-        env:
-          TESSERA_SIM_EXE: build/sim-asan/virtual_panel  # without it every test would be skipped
-        run: |
-          python3 -m venv /tmp/vp
-          /tmp/vp/bin/pip install --quiet pyserial==3.5 psutil==7.2.2 Pillow==13.0.0 cryptography==50.0.2 websockets==17.4  # the versions in host/requirements.lock
-          /tmp/vp/bin/python -m unittest -v tests.test_virtual_panel tests.test_wifi_link tests.test_t3_bridge 2>&1 | tee vp.log
-          ! grep -q "skipped '" vp.log  # a missing panel or firmware image must fail here, not pass as skipped
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: virtual-panel
+          path: build/sim-asan/virtual_panel
+          if-no-files-found: error
+          retention-days: 3
+
+  # The jobs below run on ubuntu-24.04 instead of in the container, which is made from it and takes a minute to fetch.
+  virtual-panel:
+    name: "Virtual panel tests (${{ matrix.part }} of 3)"
+    needs: panel-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    env:
+      TESSERA_SIM_EXE: build/sim-asan/virtual_panel  # without it every test would be skipped
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install what the tests need, in the versions of host/requirements.lock
+        run: python -m pip install --quiet pyserial==3.5 psutil==7.2.2 Pillow==13.0.0 cryptography==50.0.2 websockets==17.4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: virtual-panel
+          path: build/sim-asan
+      - run: chmod +x build/sim-asan/virtual_panel  # an artifact does not keep it
+      - name: Protocol, persistence, restarts, tearing, Wi-Fi link and T3 bridge tests
+        run: >
+          python tests/run_parallel.py -j2 --fail-on-skip --shard ${{ matrix.part }}/3
+          --exclude tests.test_virtual_panel.Ota
+          --exclude tests.test_wifi_link.VirtualPanelWifi.test_a_firmware_update_goes_as_binary_pieces_over_wifi
+          --exclude tests.test_wifi_link.VirtualPanelWifi.test_the_editor_updates_the_panel_over_wifi_and_the_panel_keeps_the_new_firmware
+          tests.test_virtual_panel tests.test_wifi_link tests.test_t3_bridge
+
+  panel-updates:
+    name: Virtual panel firmware updates
+    needs: [panel-build, firmware]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TESSERA_SIM_EXE: build/sim-asan/virtual_panel  # without it every test would be skipped
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install what the tests need, in the versions of host/requirements.lock
+        run: python -m pip install --quiet pyserial==3.5 psutil==7.2.2 Pillow==13.0.0 cryptography==50.0.2 websockets==17.4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: virtual-panel
+          path: build/sim-asan
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: firmware-build
+          path: esp/build/idf6
+      - run: chmod +x build/sim-asan/virtual_panel  # an artifact does not keep it
+      - name: Install the real firmware image over USB and Wi-Fi (at the speed of the board's cable, so mostly waiting)
+        run: >
+          python tests/run_parallel.py -j4 --fail-on-skip tests.test_virtual_panel.Ota
+          tests.test_wifi_link.VirtualPanelWifi.test_a_firmware_update_goes_as_binary_pieces_over_wifi
+          tests.test_wifi_link.VirtualPanelWifi.test_the_editor_updates_the_panel_over_wifi_and_the_panel_keeps_the_new_firmware
+
+  screenshots:
+    name: Panel screenshots
+    needs: panel-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TESSERA_SIM_EXE: build/sim-asan/virtual_panel  # without it every test would be skipped
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install what the tests need, in the versions of host/requirements.lock
+        run: python -m pip install --quiet pyserial==3.5 psutil==7.2.2 Pillow==13.0.0 cryptography==50.0.2 websockets==17.4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: virtual-panel
+          path: build/sim-asan
+      - run: chmod +x build/sim-asan/virtual_panel  # an artifact does not keep it
+      - name: Every screen looks as in tests/goldens/panel (docs/TESTING.md says how to accept a change)
+        run: python tools/vp_shots.py build/vp-shots --golden tests/goldens/panel --threshold 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: panel-screenshots
+          path: build/vp-shots/

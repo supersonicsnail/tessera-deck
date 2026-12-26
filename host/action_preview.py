@@ -216,8 +216,6 @@ def _plugin_problem(plugin_id, plugins) -> str:
     # advice first: the panel banner takes 100 characters and a plugin name up to 60, so a long name is what it cuts
     if known.get('state') == 'failed':
         return f'Plugin stopped: turn it off and on in More → Plugins ({name})'
-    if known.get('state') == 'waiting':
-        return f'Unlock the keyring or type the secret again in the editor ({name})'
     return f'{name} has stopped' if known.get('state') == 'crashed' else ''
 
 

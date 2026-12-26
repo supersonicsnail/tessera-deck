@@ -365,7 +365,7 @@ class BenchTest(unittest.TestCase):
 
     def test_a_key_with_states(self):
         """Every Mic, Mute and Play / pause key the app comes with: their steps and names are in their states."""
-        for name in ('profiles.default.json', 'profiles.default.linux.json'):
+        for name in ('profiles.default.json',):
             config = json.loads((ROOT / 'host' / name).read_text(encoding='utf-8'))
             profile = config['profiles'][config['default_profile']]
             keys = [key for keys in [profile.get('pinned', []), *profile['pages'].values()] for key in keys if key.get('states')]

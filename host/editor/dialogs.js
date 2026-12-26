@@ -248,7 +248,7 @@ function displaySettings() {
     {name: 'nightTo', label: 'To', type: 'time', value: display.night?.to || '07:00'},
     {name: 'nightLevel', label: 'Brightness during quiet hours', options: displayChoices(nightLevelChoices, display.night?.brightness || 10, v => `${v}%`), value: String(display.night?.brightness || 10)},
     {name: 'rotation', label: 'Screen rotation', options: [['auto', 'Panel default'], ['90', '90° (cable on left)'], ['270', '270° (cable on right)']], value: display.rotation === 90 || display.rotation === 270 ? String(display.rotation) : 'auto', note: 'Matches how the panel sits in its stand. Applies immediately.'},
-    {name: 'clock', label: 'Clock format', options: [['auto', hostRules.platform === 'linux' ? 'Same as the system' : 'Same as Windows'], ['24h', '24-hour (14:32)'], ['12h', '12-hour (2:32 PM)']], value: display.clock || 'auto', note: 'For the idle clock and the clock on the rail.'},
+    {name: 'clock', label: 'Clock format', options: [['auto', 'Same as Windows'], ['24h', '24-hour (14:32)'], ['12h', '12-hour (2:32 PM)']], value: display.clock || 'auto', note: 'For the idle clock and the clock on the rail.'},
     {name: 'enabled', label: 'Show a big clock when the panel has been idle', type: 'checkbox', value: ambient.enabled, note: 'Touch the panel to get your keys back. Needs the firmware that ships with this version.'},
     {name: 'after', label: 'Show it after', options: afterChoices, value: String(ambient.after)},
     {name: 'city', label: 'Weather for (city, optional)', value: weather?.name || '', note: `${where}Weather comes from open-meteo.com every 15 minutes. Leave the city empty for no weather and no internet use.`},
@@ -550,7 +550,7 @@ async function renderPlugins() {
   const {plugins, problems} = await api('command/plugins', {}), list = $('#plugins-list');
   setPluginChoices(plugins);  // the Plugin field of a plugin step shows the same list, on or off
   list.replaceChildren();
-  if (!plugins.length) list.append(text('p', `No plugins installed. Put a plugin folder in the plugins folder next to ${hostRules.platform === 'linux' ? 'Tessera.sh' : 'Tessera.cmd'}.`, 'hint'));
+  if (!plugins.length) list.append(text('p', `No plugins installed. Put a plugin folder in the plugins folder next to Tessera.cmd.`, 'hint'));
   for (const plugin of plugins) {
     const box = element('div', {class: 'plugin-row'});
     const toggle = element('label', {class: 'check-option'}, element('input', {type: 'checkbox'}), element('span', {},

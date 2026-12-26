@@ -1172,6 +1172,69 @@ class SpotifyScreen(PanelCase):
 
 
 @needs_panel
+class LeftOver(PanelCase):
+    """A screen opened just after its content changed. The tick that opens it queues all of it for drawing in strips, and
+    the next tick builds a part of it again: that part must not take the place of the rest."""
+    panel_options = {'frozen': True}
+
+    @staticmethod
+    def faders(count):
+        return 'AD_MIXER ' + json.dumps({'faders': [{'id': f'f{i}', 'name': f'App {i}', 'level': 50, 'color': '#58E09B'}
+                                                    for i in range(count)]}, separators=(',', ':'))
+
+    def view(self, name, ms):
+        self.link.heartbeat()
+        self.assertAnswer('AD_VIEW ' + name, 'OK')
+        self.panel.sleep(ms)
+
+    def assertDrawnWhole(self):
+        shown = self.pixels(ScreensAhead.CONTENT)
+        self.panel.ctl('draw_path', turned=False)  # marks the whole screen
+        self.panel.ctl('draw_path', turned=True)
+        self.panel.sleep(300)
+        self.assertTrue(shown == self.pixels(ScreensAhead.CONTENT), 'something of the screen before is still on the glass')
+
+    def test_a_mixer_that_changed_just_before_it_opens_leaves_nothing_of_the_screen_before(self):
+        """The bottom of the thread list's "Settled threads" button used to stay under the faders."""
+        with self.panel.frame_steps():
+            self.link.heartbeat()
+            self.assertAnswer('AD_T3 ' + T3_LANES, 'OK')
+            self.assertAnswer(self.faders(5), 'OK')
+            self.view('keys', 2500)
+            self.view('t3', 600)
+            self.link.send(self.faders(4))
+            self.view('mixer', 1500)
+            self.assertEqual(len(self.panel.screenshot().crop((104, 782, 1280, 800)).getcolors(9999)), 1)
+            self.assertDrawnWhole()
+
+    def test_an_open_thread_whose_question_came_just_before_it_shows(self):
+        with self.panel.frame_steps():
+            self.link.heartbeat()
+            self.assertAnswer('AD_T3 ' + T3_LANES, 'OK')
+            self.assertAnswer(self.faders(5), 'OK')
+            self.view('t3', 600)
+            self.panel.tap_text('Pick the scroll approach')
+            self.panel.sleep(600)
+            self.view('mixer', 2500)
+            self.link.send('AD_T3_DETAIL ' + T3_QUESTION)
+            self.view('t3', 1500)
+            self.assertTrue(self.panel.find('Snapshot'))
+            self.assertDrawnWhole()
+
+    def test_a_spotify_search_that_came_just_before_it_shows(self):
+        with self.panel.frame_steps():
+            self.link.heartbeat()
+            self.assertAnswer('AD_SPOTIFY_NOW ' + json.dumps(dict(SpotifyScreen.NOW, on=0)), 'OK')  # paused: its clock stands
+            self.assertAnswer('AD_SPOTIFY_LIST ' + json.dumps({'tab': 0, 'rows': [{'t': 'A list'}]}), 'OK')
+            self.assertAnswer(self.faders(5), 'OK')
+            self.view('mixer', 2500)
+            self.link.send('AD_SPOTIFY_LIST ' + json.dumps({'tab': 4, 'q': '', 'rev': 2, 'rows': []}))
+            self.view('spotify', 1500)
+            self.assertTrue(self.panel.find('What do you want to hear?'))
+            self.assertDrawnWhole()
+
+
+@needs_panel
 class ScreensAhead(PanelCase):
     """Screens open from pictures drawn ahead in idle scans (view_pictures.cpp). What shows at once, and what stays after
     the widgets were drawn over it, must be what LVGL draws on its own."""

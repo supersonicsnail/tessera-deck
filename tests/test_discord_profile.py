@@ -16,8 +16,6 @@ class DiscordProfileTests(HostCase):
         self.assertEqual(list(profile['pages']), ['main'])
         catalog = json.loads((ROOT / 'host/action_packs.json').read_text(encoding='utf-8'))
         self.assertEqual(next(t['profile'] for t in catalog['templates'] if t['name'] == 'Discord'), profile)
-        linux = json.loads((ROOT / 'host/profiles.default.linux.json').read_text(encoding='utf-8'))
-        self.assertEqual(linux['profiles']['Discord'], profile)
 
     def test_buttons_dispatch_shortcuts_and_separate_audio_targets(self):
         with patch.object(deck, 'send_hotkey') as hotkey, patch.object(deck, 'control_audio') as audio:

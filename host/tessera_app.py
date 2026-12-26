@@ -1,8 +1,7 @@
 """Local graphical editor for the standalone Tessera."""
-from default_profile import seed_path
 from process_flags import DETACHED, NEW_CONSOLE, NO_WINDOW
 from desktop import open_path
-from platform_support import IS_LINUX, IS_WINDOWS, load
+from platform_support import IS_WINDOWS, load
 from venv_paths import venv_python
 import argparse
 import contextlib
@@ -16,7 +15,6 @@ import json
 import os
 from pathlib import Path
 import secrets
-import signal
 import subprocess
 import sys
 import threading
@@ -41,7 +39,7 @@ import iconify
 import plugins
 import updates
 import host_runtime
-from host_runtime import ESPRESSIF_VID, InstanceLock, device_name, saving
+from host_runtime import ESPRESSIF_VID, InstanceLock, saving
 from action_preview import preview
 import html
 import t3_link
@@ -115,7 +113,7 @@ def action_pack_catalog():
     # the host refuses whole.
     from input_common import KEY_NAMES
     from script_files import SCRIPT_SUFFIXES
-    catalog['rules'] = {'keys': list(KEY_NAMES), 'platform': 'win32' if IS_WINDOWS else 'linux', 'scripts': list(SCRIPT_SUFFIXES)}
+    catalog['rules'] = {'keys': list(KEY_NAMES), 'scripts': list(SCRIPT_SUFFIXES)}
     return catalog
 
 
@@ -187,7 +185,7 @@ def installed_programs():
 
 
 def scan_programs():
-    """Return the programs of the system's menu (Windows: Start menu and Store apps; Linux: .desktop entries)."""
+    """Return the programs of the system's menu (Start menu and Store apps)."""
     return load('shell').scan_programs()
 
 
@@ -358,19 +356,11 @@ class PanelFirmware:
 
     def usb_ports(self):
         """What Program settings shows for the USB port: the pinned port and the serial ports that are there. Opens none of them."""
-        listed = sorted((item for item in serial_ports() if item.vid is not None), key=lambda item: item.device)  # USB devices: not the PC's 32 ttyS names, not COM1
+        listed = sorted((item for item in serial_ports() if item.vid is not None), key=lambda item: item.device)  # USB devices, not COM1
         ports = [{'port': item.device, 'name': item.description or item.device,
                   'panel': item.vid in host_runtime.PANEL_VIDS} for item in listed]
-        if IS_LINUX:
-            # A ttyUSB number goes to whichever device is plugged in first. A link keeps its name: the one under
-            # by-id that the system makes, and one in /dev from a udev rule of the user's own (/dev/ttyTesseraDeck).
-            for link in sorted(Path('/dev').glob('*')) + sorted(Path('/dev/serial/by-id').glob('*')):
-                device = next((item for item in ports if link.is_symlink() and item['port'] == os.path.realpath(link)), None)
-                if device:
-                    ports.append({'port': str(link), 'name': f'{link} · fixed name of {device["port"]}', 'panel': device['panel']})
         pinned = host_runtime.stored_pin(self.path.parent)
-        # a udev link the user wrote is not in the list, yet the device behind it may be
-        present = bool(pinned) and any(item.device == device_name(pinned) for item in listed)
+        present = any(item.device == pinned for item in listed)
         return {'pinned': pinned, 'present': present, 'variable': os.environ.get('TESSERA_PORT', '').strip() or None,
                 'example': host_runtime.PORT_EXAMPLE, 'ports': ports}
 
@@ -398,8 +388,7 @@ class PanelFirmware:
     @staticmethod
     def usb_device(port):
         # The pyserial listing entry of `port` (vid, description), or None when it cannot be listed.
-        device = device_name(port)
-        return next((item for item in serial_ports() if item.device == device), None)
+        return next((item for item in serial_ports() if item.device == port), None)
 
     def detect_panel(self, restart=False):
         """What is on the USB port when the host has no panel: the board and firmware if it answers, otherwise the
@@ -614,7 +603,7 @@ class Editor(PanelFirmware):
             return dict(self.read(), grid=grid)
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
             raw = self._raw()
-            defaults = validate_config(config_store.migrate(json.loads(seed_path(ROOT / 'host').read_bytes())))
+            defaults = validate_config(config_store.migrate(json.loads((ROOT / 'host/profiles.default.json').read_bytes())))
             return {'config': defaults, 'revision': hashlib.sha256(raw).hexdigest(), 'grid': grid,
                     'error': f'profiles.json could not be read ({str(exc)[:200]}). Restore a backup or fix the file.'}
 
@@ -885,7 +874,7 @@ class Editor(PanelFirmware):
                 if not isinstance(state, dict):
                     raise ValueError
             except (OSError, ValueError):
-                seed = seed_path(self.path.parent)
+                seed = self.path.parent / 'profiles.default.json'
                 state = {'welcome_done': not seed.exists() or self._raw() != seed.read_bytes()}
                 changes = changes or {}
             state = {key: value for key, value in state.items() if type(value) is self.SETUP_KEYS.get(key)}
@@ -1341,7 +1330,7 @@ def show_running_editor(record, build, open_if_hidden=False):
 
     The editor's server answers a moment before its window is on screen, so the caller waits and asks again instead of
     opening a window of its own, which is how a double click made two. None says that case:
-    the editor answered, but its window could not be raised (yet, or ever on a Wayland desktop without focus).
+    the editor answered, but its window could not be raised.
     """
     import psutil
 
@@ -1402,7 +1391,7 @@ def another_editor_is_open(lock, record, build):
                 message = ('The editor could not open: the Tessera editor that is already running did not answer '
                            'within 20 seconds. Close it and start Tessera again.')
             print(message, file=sys.stderr, flush=True)
-            # pythonw and the tray throw stderr away, so a message box (a notification on Linux) says it too.
+            # pythonw and the tray throw stderr away, so a message box says it too.
             # Not the host log: on Windows the running host writes over lines other programs add to it.
             load('dialogs').tell(message)
             return True
@@ -1436,7 +1425,6 @@ def serve_with_window(server, opened_in_browser):
 
 
 def main():
-    load('processes').name_process('Tessera')  # so that `killall Tessera` finds it
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--terminal', action='store_true')
     parser.add_argument('--editor', action='store_true', help='Open the graphical drag-and-drop editor')
@@ -1457,10 +1445,6 @@ def main():
     lock = InstanceLock(ROOT / 'host/editor.local.lock')
     if not args.profiles and not args.no_browser and another_editor_is_open(lock, record, build):
         return
-    if not IS_WINDOWS:  # "Quit" in the tray stops an editor in a browser tab: shut down normally
-        def terminate(*_):
-            raise KeyboardInterrupt
-        signal.signal(signal.SIGTERM, terminate)
     editor = Editor(args.profiles, controller)
     if args.no_browser:  # nothing opens by itself: the T3 Code page shows the approval page's address instead
         editor.open_url = lambda address: None

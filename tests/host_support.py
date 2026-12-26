@@ -124,11 +124,10 @@ def run_until_stopped(test, daemon):
 class HostCase(unittest.TestCase):
     def setUp(self):
         """A test never opens a real file, folder or program (the host log in an editor, the data folder in the file
-        manager): the two launchers of the systems are replaced; `self.opened` lists what a test asked to open."""
+        manager): the launcher is replaced; `self.opened` lists what a test asked to open."""
         super().setUp()
         self.opened = Mock(name='opened')
-        for target in ('platform_linux.programs.launch', 'platform_windows.processes.open_path'):
-            self.enterContext(patch(target, self.opened))
+        self.enterContext(patch('platform_windows.processes.open_path', self.opened))
 
     def daemon(self, config=None):
         daemon = mock_daemon()

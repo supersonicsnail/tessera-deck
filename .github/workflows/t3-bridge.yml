@@ -14,9 +14,9 @@ on:
       - host/panel_link.py
       - host/panel_serial.py
       - host/platform_support.py
-      - host/platform_linux/__init__.py
-      - host/platform_linux/files.py
-      - host/platform_linux/labels.py
+      - host/platform_windows/__init__.py
+      - host/platform_windows/files.py
+      - host/platform_windows/labels.py
       - host/program_name.py
       - host/secrets_store.py
       - host/substitution.py
@@ -36,9 +36,9 @@ on:
       - host/panel_link.py
       - host/panel_serial.py
       - host/platform_support.py
-      - host/platform_linux/__init__.py
-      - host/platform_linux/files.py
-      - host/platform_linux/labels.py
+      - host/platform_windows/__init__.py
+      - host/platform_windows/files.py
+      - host/platform_windows/labels.py
       - host/program_name.py
       - host/secrets_store.py
       - host/substitution.py
@@ -58,15 +58,41 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  image:
-    name: Build (amd64, arm64) and publish from main
+  check:
+    name: Image (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:  # each on its own kind of machine: emulating arm64 took most of the time
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build
+        run: docker build -f docker/t3-bridge/Dockerfile --tag bridge .
+      - name: The image starts and finds its modules
+        run: |
+          docker run --rm bridge --help
+          # with no setup the bridge says so and stops (exit 2), instead of crashing
+          status=0; docker run --rm bridge run || status=$?
+          test "$status" = 2
+      - name: No secrets in the image
+        run: |
+          # the data folder is empty and no setup or sign-in file was baked in
+          docker run --rm --entrypoint sh bridge -c \
+            'test -z "$(ls -A /data)" && test -z "$(find / -xdev \( -name bridge.json -o -name t3.local.json -o -name link.local.json \) -print -quit)"'
+
+  publish:
+    name: Publish from main
+    needs: check
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write  # only used on main
+      packages: write
     env:
       IMAGE: ghcr.io/${{ github.repository_owner }}/tessera-t3-bridge
-      PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Emulate arm64 and set up buildx
@@ -75,26 +101,7 @@ jobs:
           docker run --privileged --rm tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install arm64
           docker buildx create --name bridge --driver docker-container --use
           docker buildx inspect --bootstrap
-      - name: Build both architectures
-        run: |
-          docker buildx build --platform linux/amd64,linux/arm64 -f docker/t3-bridge/Dockerfile \
-            --tag "${IMAGE,,}:ci" .
-      - name: The image starts and finds its modules (amd64 and arm64)
-        run: |
-          for arch in amd64 arm64; do
-            docker buildx build --platform "linux/$arch" -f docker/t3-bridge/Dockerfile --load --tag "bridge-$arch" .
-            docker run --rm --platform "linux/$arch" "bridge-$arch" --help
-            # with no setup the bridge says so and stops (exit 2), instead of crashing
-            status=0; docker run --rm --platform "linux/$arch" "bridge-$arch" run || status=$?
-            test "$status" = 2
-          done
-      - name: No secrets in the image
-        run: |
-          # the data folder is empty and no setup or sign-in file was baked in
-          docker run --rm --entrypoint sh bridge-amd64 -c \
-            'test -z "$(ls -A /data)" && test -z "$(find / -xdev \( -name bridge.json -o -name t3.local.json -o -name link.local.json \) -print -quit)"'
       - name: Publish
-        if: env.PUBLISH == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

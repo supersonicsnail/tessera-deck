@@ -14,7 +14,7 @@
 | Board | Waveshare ESP32-P4-WIFI6-DB (`-U` is the variant with unsoldered headers). ESP32-P4 revision v3.x, 32 MB PSRAM, 32 MB flash. The ESP32-C5 Wi-Fi chip on the board is not used. |
 | Display | Waveshare 10.1-DSI-TOUCH-A: 800 × 1280 MIPI-DSI panel (JD9365, two lanes) with GT9271 capacitive touch, turned to landscape. It connects to the board's DSI connector with the flat cable that comes with it. |
 | Cable | A USB-C cable that carries data, into the board's USB-C port. That port is a CH343 USB-UART bridge; it also powers the board and the screen. No Wi-Fi is needed. |
-| PC | Windows 10 or 11 and 64-bit (x64) Python 3.11 or newer; arm64 and 32-bit Python do not work. If no fitting Python is found, the first start installs Python 3.12 for your user with winget. On Linux: an X11 session and Python 3.12 or newer, see [Tessera on Linux](LINUX.md). |
+| PC | Windows 10 or 11 and 64-bit (x64) Python 3.11 or newer; arm64 and 32-bit Python do not work. If no fitting Python is found, the first start installs Python 3.12 for your user with winget. |
 
 ## Download and verify
 
@@ -83,8 +83,6 @@ environment variable `TESSERA_PORT` (for example `COM7`) does the same and wins 
 | `Tessera.cmd --no-browser` | Start without opening a browser window and print the editor address |
 | `Tessera.cmd --uninstall` | See [Uninstall](#uninstall) |
 
-On Linux, `./Tessera.sh` takes the same options, apart from the `--sensors` and `--wifi-firewall` ones. [Tessera on Linux](LINUX.md) has the rest.
-
 ## Flash the panel
 
 Use **Panel → Panel firmware and updates …** in the editor. The installer checks the package, the board and the
@@ -98,7 +96,6 @@ protocol before it writes anything, stops the host while it writes and starts it
 Under the package list the dialog says when the panel already has that version, when the package is older than the firmware on the panel (installing it goes back), and when the folder has no package for this Tessera version. *Check for updates* then downloads it.
 
 - A new board without Tessera firmware does not answer. The dialog then asks the chip itself what it is: esptool reads it from the ROM bootloader, and that restarts the board. The board's USB-C port is a CH343 USB serial adapter, and a device behind such an adapter could also be an Arduino or a 3D printer, so the dialog names it and asks before it restarts it. On Windows the device is then left alone after *Cancel*, and *Install* refuses it as well until you have said yes in a new look. On Linux it may restart anyway, see the next point.
-- On Linux, opening the port of a USB serial adapter raises DTR and RTS (see [Tessera on Linux](LINUX.md#the-panel-link)), and a board that has those lines wired to its reset restarts: this board, an Arduino, most 3D printer boards. The dialog has to open the port to see whether a panel answers. So on Linux such a device restarts before the question comes up, again at every new look, and when you choose *Install* after *Cancel*; *Cancel* only keeps esptool away from it. Unplug a 3D printer or another device on a CH340 or CH343 before you open the dialog on Linux.
 - The dialog shows what it found, for example `New panel on COM7: ESP32-P4 revision v3.1`, and chooses the package. Tessera runs only on the ESP32-P4 v3.x of this board; any other chip is refused before anything is written. *Look for the panel again* repeats the look after you plug the board in. *Install* then asks once before it writes everything.
 - The `firmware` folder of the release zip already has the package, `tessera-firmware-<version>.zip`. *Check for updates* asks GitHub for the latest release of this fork and can download the package; it is kept only if its SHA-256 matches `SHA256SUMS`. You can also put the package from the Releases page in the `firmware` folder and choose it in the dialog.
 - The flash has two 8 MB app slots for rollback. If a new firmware crashes or hangs before its first handshake with the host (or before it has run for 60 s), the bootloader goes back to the previous one on the next reset. The details are in [RELEASING.md](RELEASING.md).
@@ -140,11 +137,9 @@ your icon library and the panel you used last). [Releasing](RELEASING.md) lists 
 
 If you unpacked the new version to a new folder and Start with Windows was on, start the new copy once with `Tessera.cmd`. When the panel connects, its tray asks whether Start with Windows should start the new copy instead.
 
-On Linux the steps are the same, with `./Tessera.sh`.
-
 ## Autostart
 
-Choose **Start with Windows** in the tray menu, or tick *Start the USB host automatically when I sign in* in **Program settings** in the editor. After the panel first connects, the tray asks once whether to start with Windows. On Linux the tray entry is *Start with the desktop*.
+Choose **Start with Windows** in the tray menu, or tick *Start the USB host automatically when I sign in* in **Program settings** in the editor. After the panel first connects, the tray asks once whether to start with Windows.
 
 ## Uninstall
 
