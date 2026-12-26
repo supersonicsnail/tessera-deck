@@ -1164,6 +1164,55 @@ int deck_model_t3_text(const char *id, char *out, size_t size, uint32_t *version
     return length;
 }
 
+static deck_discord_t discord_state;
+
+void deck_model_discord(deck_discord_t *out)
+{
+    model_lock();
+    *out = discord_state;
+    model_unlock();
+}
+
+bool deck_model_discord_from_json(const char *json_text)
+{
+    const cJSON *list = NULL;
+    cJSON *json = list_from_json(json_text, "users", DECK_DISCORD_MAX, &list);
+    if (!json) return false;
+    deck_discord_t state = {0};
+    copy_text(state.title, sizeof(state.title), text_of(json, "title"));
+    state.ready = cJSON_IsTrue(cJSON_GetObjectItem(json, "ready"));
+    state.mute = cJSON_IsTrue(cJSON_GetObjectItem(json, "mute"));
+    state.deaf = cJSON_IsTrue(cJSON_GetObjectItem(json, "deaf"));
+    state.self_speaking = cJSON_IsTrue(cJSON_GetObjectItem(json, "selfSpeaking"));
+    const cJSON *page = cJSON_GetObjectItem(json, "page"), *pages = cJSON_GetObjectItem(json, "pages");
+    state.page = page ? page->valueint : 1;
+    state.pages = pages ? pages->valueint : 1;
+    const cJSON *channels = cJSON_GetObjectItem(json, "channels");
+    for (int i = 0; i < 3; ++i) {
+        const cJSON *name = cJSON_GetArrayItem(channels, i);
+        if (cJSON_IsString(name)) copy_text(state.channels[i], sizeof(state.channels[i]), name->valuestring);
+    }
+    for (const cJSON *item = list->child; item; item = item->next) {
+        const char *id = text_of(item, "id");
+        const cJSON *level = cJSON_GetObjectItem(item, "level");
+        if (!*id || strlen(id) > 20 || strspn(id, "0123456789") != strlen(id)
+            || !cJSON_IsNumber(level) || level->valuedouble < 0 || level->valuedouble > 200) {
+            cJSON_Delete(json);
+            return false;
+        }
+        int i = state.count++;
+        copy_text(state.users[i].id, sizeof(state.users[i].id), id);
+        copy_text(state.users[i].name, sizeof(state.users[i].name), text_of(item, "name"));
+        state.users[i].level = level->valueint;
+        state.users[i].speaking = cJSON_IsTrue(cJSON_GetObjectItem(item, "speaking"));
+    }
+    cJSON_Delete(json);
+    model_lock();
+    discord_state = state;
+    model_unlock();
+    return true;
+}
+
 bool deck_model_faders_from_json(const char *json_text)
 {
     const cJSON *list = NULL;
@@ -1377,13 +1426,13 @@ bool deck_model_rail_from_json(const char *json_text)
     if (!json) return false;
     deck_rail_item_t parsed[DECK_RAIL_MAX];
     memset(parsed, 0, sizeof(parsed));
-    static const char *const kinds[] = {"keys", "t3", "mixer", "status", "page", "act", "todo", "agents"};
+    static const char *const kinds[] = {"keys", "t3", "mixer", "status", "page", "act", "todo", "agents", "discord"};
     int count = 0;
     bool valid = true;
     for (const cJSON *item = list->child; item; item = item->next) {
         const char *kind = text_of(item, "k");
         int found = -1;
-        for (int i = 0; i < 8; ++i) if (!strcmp(kind, kinds[i])) found = i;
+        for (int i = 0; i < 9; ++i) if (!strcmp(kind, kinds[i])) found = i;
         if (found == 7) found = 1;  /* "agents": an older host's name for the screen the T3 screen replaced */
         if (found < 0) { valid = false; break; }
         parsed[count].kind = (uint8_t)found;

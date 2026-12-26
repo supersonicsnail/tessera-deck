@@ -281,6 +281,16 @@ typedef struct {
     uint32_t color;
     bool warn;
 } deck_stat_t;
+#define DECK_DISCORD_MAX 6
+typedef struct {
+    char title[64], channels[3][36];
+    bool ready, mute, deaf, self_speaking;
+    int page, pages, count;
+    struct { char id[21], name[48]; int level; bool speaking; } users[DECK_DISCORD_MAX];
+} deck_discord_t;
+bool deck_model_discord_from_json(const char *json_text);
+void deck_model_discord(deck_discord_t *out);
+
 bool deck_model_faders_from_json(const char *json_text);  /* {"faders":[{id,name,level,muted,mic,color}]} */
 bool deck_model_stats_from_json(const char *json_text);   /* {"stats":[{name,value,unit,p,color,warn}]} */
 int deck_model_faders(deck_fader_t *out, int max_out);
