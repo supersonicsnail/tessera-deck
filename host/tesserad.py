@@ -1016,7 +1016,7 @@ class Daemon(DisplayMixin, BackgroundMixin, PressMixin, WifiMixin):
                             self.enqueue(('mute', message['id'][:80]))
                         elif message.get('type') == 't3' and message.get('do') in T3_ACTIONS and isinstance(message.get('id', ''), str):
                             self.last_activity = time.monotonic()
-                            self.t3.act({key: message[key] for key in ('do', 'id', 'a', 'r') if key in message})
+                            self.t3.act({key: message[key] for key in ('do', 'id', 'a', 'r', 'w', 'for') if key in message})
                         elif message.get('type') == 'todo':
                             self.todo.act(message)
                         elif message.get('type') == 'info' and message.get('bootId') != self.device_info.get('bootId'):

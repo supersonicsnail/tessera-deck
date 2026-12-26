@@ -132,7 +132,7 @@ def serve_panel(panel, service: t3_service.T3Service, stop: threading.Event) -> 
                     message = json.loads(line)
                 except ValueError:
                     continue
-                service.act({key: message[key] for key in ('do', 'id', 'a', 'r') if key in message})
+                service.act({key: message[key] for key in ('do', 'id', 'a', 'r', 'w', 'for') if key in message})
     finally:
         service.detach()
         panel.close()

@@ -840,7 +840,7 @@ class T3Screen(PanelCase):
         self.panel.sleep(200)
         self.panel.tap_text('Pick the scroll approach')
         opened = self.link.json('t3')
-        self.assertEqual(opened, {'type': 't3', 'do': 'open', 'id': '0000000a'})
+        self.assertEqual(opened, {'type': 't3', 'do': 'open', 'id': '0000000a', 'w': 626})
         self.assertEqual(self.link.request('AD_T3_DETAIL ' + T3_QUESTION, 'AD_T3_DETAIL '), 'AD_T3_DETAIL OK')
         for line in t3_text_lines('0000000a', T3_LONG):
             self.assertEqual(self.link.request(line, 'AD_T3_TEXT '), 'AD_T3_TEXT OK')
@@ -944,7 +944,7 @@ class T3Screen(PanelCase):
         self.panel.advance(4000)  # no heartbeat: the host is gone
         self.panel.sleep(100)
         self.link.heartbeat()
-        self.assertEqual(self.link.json('t3'), {'type': 't3', 'do': 'open', 'id': '0000000a'})
+        self.assertEqual(self.link.json('t3'), {'type': 't3', 'do': 'open', 'id': '0000000a', 'w': 626})
 
 
 
